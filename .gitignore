@@ -9,3 +9,5 @@ signing/
 keystore-info.txt
 *.apk
 .idea/
+__pycache__/
+*.pyc

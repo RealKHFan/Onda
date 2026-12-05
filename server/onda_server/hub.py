@@ -1,0 +1,147 @@
+"""Everyone's Proton sessions and libraries, and the background work: checks, scans and reading tags."""
+import os
+import shutil
+import threading
+import time
+
+from .library import Cache, Library
+from .proton import Failed, Session
+
+SCAN_EVERY = 6 * 3600
+CHECK_EVERY = 30 * 60
+
+
+class Hub:
+    def __init__(self, store, cli, data, cache_dir, cache_bytes, own_store=True):
+        self.store, self.cli, self.data, self.own_store = store, cli, data, own_store
+        self.cache = Cache(cache_dir, cache_bytes)
+        self._sessions, self._libraries, self._status = {}, {}, {}
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._busy, self._wanted = set(), set()
+        self._interrupt = {}
+
+    def session(self, name):
+        with self._lock:
+            s = self._sessions.get(name)
+            if s is None:
+                s = self._sessions[name] = Session(self.cli, os.path.join(self.data, "users", name), self.own_store)
+            return s
+
+    def library(self, name):
+        with self._lock:
+            lib = self._libraries.get(name)
+            if lib is None:
+                lib = self._libraries[name] = Library(self, name)
+            return lib
+
+    def status(self, name):
+        """Proton Drive for this user: connected, signedOut, problem or unknown (not checked yet), plus a sign-in in progress."""
+        st = dict(self._status.get(name) or {"proton": "unknown", "problem": None, "checked": 0})
+        s = self._sessions.get(name)
+        if s and s.sign_in_state == "waiting":
+            st.update(proton="waiting", signInUrl=s.sign_in_url)
+        return st
+
+    def check(self, name):
+        try:
+            state, problem = ("connected" if self.session(name).signed_in() else "signedOut"), None
+        except Failed as e:
+            state, problem = "problem", str(e)
+        self._status[name] = {"proton": state, "problem": problem, "checked": time.time()}
+        return state
+
+    # ---------- signing in and out ----------
+
+    def connect(self, name):
+        url = self.session(name).start_sign_in()
+
+        def after():
+            s = self.session(name)
+            while s.sign_in_state == "waiting":
+                time.sleep(1)
+            if s.sign_in_state == "done" and self.check(name) == "connected":
+                self.work(name)
+
+        threading.Thread(target=after, daemon=True).start()
+        return url
+
+    def disconnect(self, name):
+        self.session(name).sign_out()
+        self._status[name] = {"proton": "signedOut", "problem": None, "checked": time.time()}
+
+    def remove(self, name):
+        with self._lock:
+            s = self._sessions.pop(name, None)
+            self._libraries.pop(name, None)
+        if s:
+            s.sign_out()
+            s.stop()
+        self._status.pop(name, None)
+        shutil.rmtree(os.path.join(self.data, "users", name), ignore_errors=True)
+        shutil.rmtree(os.path.join(self.cache.root, name), ignore_errors=True)
+
+    # ---------- scans and tags, in the background ----------
+
+    def work(self, name):
+        """Scan now (stopping a tag pass in progress for it) and read tags after."""
+        self._wanted.add(name)
+        ev = self._interrupt.get(name)
+        if ev:
+            ev.set()
+        threading.Thread(target=self._run, args=(name,), daemon=True).start()
+
+    def _run(self, name):
+        with self._lock:
+            if name in self._busy:
+                return
+            self._busy.add(name)
+        try:
+            lib = self.library(name)
+            while name in self._wanted and self.store.user(name):
+                self._wanted.discard(name)
+                if not self.store.settings(name)["folders"]:
+                    break
+                try:
+                    lib.scan()
+                    stop = self._interrupt[name] = threading.Event()
+                    lib.index(stop)
+                except Failed as e:
+                    if e.signed_out:
+                        self._status[name] = {"proton": "signedOut", "problem": None, "checked": time.time()}
+                    break
+        finally:
+            with self._lock:
+                self._busy.discard(name)
+                self._interrupt.pop(name, None)
+                again = name in self._wanted
+            if again:
+                self.work(name)
+
+    def start(self):
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+        for s in list(self._sessions.values()):
+            s.stop()
+
+    def _loop(self):
+        time.sleep(5)
+        while not self._stop.is_set():
+            for u in self.store.users():
+                name = u["name"]
+                st = self._status.get(name)
+                if st is None or time.time() - st["checked"] > (120 if st["proton"] == "problem" else CHECK_EVERY):
+                    if self.check(name) != "connected":
+                        continue
+                if self._status[name]["proton"] == "connected" and self.store.settings(name)["folders"]:
+                    lib = self.library(name)
+                    if time.time() - lib.scanned > SCAN_EVERY:
+                        self.work(name)
+                    else:
+                        lib.send_index()
+            self._wake.wait(60)
+            self._wake.clear()

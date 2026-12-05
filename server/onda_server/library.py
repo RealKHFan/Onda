@@ -1,0 +1,455 @@
+"""
+A user's songs in their Proton Drive folders: listed by name, then filled in from each file's own tags in the background.
+The details are kept here and in one index file in the user's Drive (Onda/onda-library.json), and details a file lacks
+are written into it (as a new revision, so Drive keeps the old one). Songs stream while they download, then stay cached.
+"""
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+
+from . import tags
+from .proton import IMAGES, ROOT, Failed, is_audio
+
+DRIVE_FOLDER = "Onda"
+DRIVE_INDEX = "onda-library.json"
+FIELDS = ("title", "artist", "album", "albumArtist", "genre", "track", "disc", "year", "duration", "bitRate")
+
+
+def song_id(owner, uid):
+    return hashlib.sha1(f"{owner}\0{uid}".encode()).hexdigest()[:20]
+
+
+def _write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+class Download:
+    """A song coming from Drive: readers follow the file while it grows, then it's moved into the cache."""
+
+    def __init__(self, size):
+        self.size = size
+        self.file = None
+        self.error = None
+        self.done = threading.Event()
+
+
+class Library:
+    def __init__(self, hub, owner):
+        self.hub, self.owner = hub, owner
+        self.dir = os.path.join(hub.data, "users", owner)
+        self.cache_dir = os.path.join(hub.cache.root, owner)
+        self.covers = os.path.join(self.dir, "covers")
+        for d in (self.dir, self.cache_dir, self.covers):
+            os.makedirs(d, exist_ok=True)
+        self.index_file = os.path.join(self.dir, "library.json")
+        self.songs, self.images, self.scanned = {}, {}, 0
+        try:
+            with open(self.index_file, encoding="utf-8") as f:
+                saved = json.load(f)
+            self.songs = {s["id"]: s for s in saved.get("songs", [])}
+            self.images, self.scanned = saved.get("images", {}), saved.get("scanned", 0)
+        except (OSError, ValueError):
+            pass
+        self.scanning = self.indexing = False
+        self.problem = None
+        self._lock = threading.RLock()
+        self._work = threading.Lock()  # one scan or index pass at a time
+        self._downloads = {}
+        self._dirty_drive = False
+        self._drive_sent = 0
+
+    # ---------- the list ----------
+
+    def save(self):
+        with self._lock:
+            _write_json(self.index_file, {"songs": list(self.songs.values()), "images": self.images, "scanned": self.scanned})
+
+    def list(self):
+        with self._lock:
+            return list(self.songs.values())
+
+    def get(self, sid):
+        return self.songs.get(sid)
+
+    def stats(self):
+        with self._lock:
+            songs = list(self.songs.values())
+        return {"songs": len(songs), "withDetails": sum(1 for s in songs if s.get("tagged") == s["rev"]), "scanned": self.scanned,
+                "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem}
+
+    def _new(self, uid, path, rel, parent, node):
+        s = {"id": song_id(self.owner, uid), "uid": uid, "path": path, "rel": rel, "parent": parent, "size": node.size, "rev": node.rev,
+             "suffix": rel.rsplit(".", 1)[-1].lower(), "genre": None, "disc": 0, "year": 0, "duration": 0, "bitRate": 0, "cover": False,
+             "tagged": "", "added": int(time.time())}
+        s.update(tags.from_names(rel))
+        return s
+
+    def scan(self):
+        """Walks the chosen folders (by name only, nothing is downloaded) and updates the list."""
+        session = self.hub.session(self.owner)
+        folders = self.hub.store.settings(self.owner)["folders"]
+        found, images = {}, {}
+
+        def walk(root, path, depth):
+            if depth > 12 or len(found) >= 50_000:
+                return
+            try:
+                nodes = session.list(path)
+            except Failed as e:
+                if e.signed_out or path == root:
+                    raise
+                return  # a folder that can't be read is skipped
+            for n in sorted(nodes, key=lambda n: n.name.lower()):
+                p = f"{path}/{n.name}"
+                if n.folder:
+                    walk(root, p, depth + 1)
+                elif is_audio(n.name):
+                    found.setdefault(n.uid, (n, p, p[len(root) + 1:], path))
+                elif n.name.lower() in IMAGES:
+                    images.setdefault(path, p)
+
+        with self._work:
+            self.scanning, self.problem = True, None
+            try:
+                for f in folders:
+                    walk(f, f, 0)
+                adopted = self._from_drive() if not self.songs and found else {}
+                with self._lock:
+                    old = self.songs
+                    new = {}
+                    for uid, (n, p, rel, parent) in found.items():
+                        sid = song_id(self.owner, uid)
+                        s = dict(old[sid]) if sid in old else self._new(uid, p, rel, parent, n)
+                        if sid not in old and uid in adopted and adopted[uid].get("rev") == n.rev:
+                            s.update({k: adopted[uid][k] for k in FIELDS if k in adopted[uid]})
+                            s["cover"] = bool(adopted[uid].get("cover"))
+                            s["tagged"] = n.rev
+                        s.update(path=p, rel=rel, parent=parent, size=n.size, rev=n.rev)
+                        new[sid] = s
+                    for sid in old.keys() - new.keys():
+                        self._forget(old[sid])
+                    changed = new != old
+                    self.songs, self.images, self.scanned = new, images, int(time.time())
+                    self._dirty_drive |= changed
+                self.save()
+            except Failed as e:
+                self.problem = str(e)
+                raise
+            finally:
+                self.scanning = False
+
+    def _forget(self, s):
+        for f in (self._cover_file(s), self._cached_name(s)):
+            if f and os.path.exists(f):
+                os.unlink(f)
+
+    # ---------- files: cached, or streamed while they download ----------
+
+    def _cached_name(self, s):
+        return os.path.join(self.cache_dir, f"{s['id']}-{hashlib.sha1(s['rev'].encode()).hexdigest()[:8]}.{s['suffix']}")
+
+    def cached(self, s):
+        f = self._cached_name(s)
+        if os.path.isfile(f) and os.path.getsize(f) > 0:
+            os.utime(f)  # the cache keeps what was used last
+            return f
+        return None
+
+    def busy(self):
+        return bool(self._downloads)
+
+    def fetch(self, s):
+        """The cached file's path, or a [Download] in progress (started now if needed)."""
+        f = self.cached(s)
+        if f:
+            return f
+        key = s["id"] + s["rev"]
+        with self._lock:
+            d = self._downloads.get(key)
+            if d:
+                return d
+            d = self._downloads[key] = Download(s["size"])
+        threading.Thread(target=self._download, args=(s, d, key), daemon=True).start()
+        return d
+
+    def _download(self, s, d, key):
+        tmp = tempfile.mkdtemp(prefix=".dl-", dir=self.cache_dir)
+        try:
+            session = self.hub.session(self.owner)
+            p = session.download(s["path"], tmp)
+            while p.poll() is None:
+                if d.file is None:
+                    d.file = next((os.path.join(tmp, n) for n in os.listdir(tmp) if os.path.isfile(os.path.join(tmp, n))), None)
+                time.sleep(0.05)
+            session.finish(p)
+            got = next((os.path.join(tmp, n) for n in os.listdir(tmp) if os.path.isfile(os.path.join(tmp, n))), None)
+            if not got or os.path.getsize(got) == 0:
+                d.error = Failed(f"Proton Drive sent nothing for {s['rel']}.")
+            else:
+                d.file = got
+                d.size = os.path.getsize(got)
+                os.replace(got, self._cached_name(s))
+        except Exception as e:  # noqa: BLE001 — any failure ends this download for its listeners
+            d.error = e if isinstance(e, Failed) else Failed(str(e))
+        finally:
+            d.done.set()
+            with self._lock:
+                self._downloads.pop(key, None)
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.hub.cache.trim()
+
+    def wait_file(self, s, timeout=900):
+        """The whole file (downloaded now if needed)."""
+        got = self.fetch(s)
+        if isinstance(got, str):
+            return got
+        if not got.done.wait(timeout):
+            raise Failed("Proton Drive took too long.")
+        if got.error:
+            raise got.error
+        f = self.cached(s)
+        if not f:
+            raise Failed("The song isn't in the cache any more.")
+        return f
+
+    def chunks(self, s, start, end):
+        """Bytes [start]..[end] of the song as they arrive: from the cache, or following the download while it runs."""
+        got = self.fetch(s)
+        d = None if isinstance(got, str) else got
+        f, pos, idle = None, start, 0.0
+        try:
+            while pos <= end:
+                if f is None:
+                    path = got if d is None else (self.cached(s) if d.done.is_set() and not d.error else d.file)
+                    if d is not None and d.error:
+                        raise d.error
+                    try:
+                        f = open(path, "rb") if path else None
+                    except FileNotFoundError:
+                        f = None  # just moved into the cache
+                    if f is None:
+                        if idle > 120:
+                            raise Failed("Proton Drive didn't start sending the song.")
+                        time.sleep(0.05)
+                        idle += 0.05
+                        continue
+                    f.seek(pos)
+                data = f.read(min(65536, end + 1 - pos))
+                if not data and d is not None and d.done.is_set():
+                    if d.error:
+                        raise d.error
+                    data = f.read(min(65536, end + 1 - pos))  # the last bytes written just before it finished
+                    if not data:
+                        return
+                if data:
+                    yield data
+                    pos += len(data)
+                    idle = 0.0
+                elif d is None:
+                    return
+                else:
+                    if idle > 120:
+                        raise Failed("Proton Drive stopped sending the song.")
+                    time.sleep(0.05)
+                    idle += 0.05
+        finally:
+            if f:
+                f.close()
+
+    # ---------- details from the files themselves ----------
+
+    def _cover_file(self, s):
+        for ext in ("jpg", "png"):
+            f = os.path.join(self.covers, f"{s['id']}.{ext}")
+            if os.path.exists(f):
+                return f
+        return None
+
+    def cover(self, s):
+        """The song's cover file here, or None (one the list knows of but isn't here yet comes with the next index pass)."""
+        return self._cover_file(s)
+
+    def _read_tags(self, s, path):
+        info = tags.read(path)
+        names = tags.from_names(s["rel"])
+        with self._lock:
+            for k in FIELDS:
+                v = info.get(k)
+                s[k] = v if v else (names.get(k) if k in names else s.get(k))
+            if info["cover"]:
+                data, mime = info["cover"]
+                old = self._cover_file(s)
+                if old:
+                    os.unlink(old)
+                with open(os.path.join(self.covers, f"{s['id']}.{'png' if mime == 'image/png' else 'jpg'}"), "wb") as f:
+                    f.write(data)
+            s["cover"] = bool(info["cover"])
+        return info
+
+    def _folder_cover(self, parent):
+        p = self.images.get(parent)
+        if not p:
+            return None
+        f = os.path.join(self.covers, "folder-" + hashlib.sha1(p.encode()).hexdigest()[:12])
+        if not os.path.exists(f):
+            tmp = tempfile.mkdtemp(prefix=".img-", dir=self.cache_dir)
+            try:
+                session = self.hub.session(self.owner)
+                try:
+                    session.finish(session.download(p, tmp), timeout=300)
+                except Failed:
+                    return None
+                got = next((os.path.join(tmp, n) for n in os.listdir(tmp)), None)
+                if not got:
+                    return None
+                os.replace(got, f)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        with open(f, "rb") as fh:
+            data = fh.read()
+        return data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
+
+    def _write_missing(self, s, path, info):
+        """Writes what the file lacks into a copy and uploads it as the song's new revision."""
+        add = tags.missing(info, tags.from_names(s["rel"]), self._folder_cover(s["parent"]))
+        if not add:
+            return
+        session = self.hub.session(self.owner)
+        tmp = tempfile.mkdtemp(prefix=".tag-", dir=self.cache_dir)
+        try:
+            copy = os.path.join(tmp, s["path"].rsplit("/", 1)[-1])
+            shutil.copyfile(path, copy)
+            try:
+                if not tags.write(copy, add):
+                    return
+            except Exception:  # noqa: BLE001 — a file mutagen can't write stays as it is
+                return
+            session.upload(copy, s["parent"])
+            node = next((n for n in session.list(s["parent"]) if n.uid == s["uid"]), None)
+            if node is None or node.rev == s["rev"]:
+                return  # nothing changed on Drive (same content), keep what we have
+            old = self._cached_name(s)
+            with self._lock:
+                s["rev"], s["size"] = node.rev, node.size or os.path.getsize(copy)
+            os.replace(copy, self._cached_name(s))
+            if os.path.exists(old):
+                os.unlink(old)
+            self._read_tags(s, self._cached_name(s))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def index(self, stop=None):
+        """Reads the tags of every song not read yet (one at a time, pausing while someone streams), then updates the Drive index."""
+        with self._work:
+            self.indexing = True
+            try:
+                done = 0
+                for sid in [s["id"] for s in self.list() if s.get("tagged") != s["rev"] or (s.get("cover") and not self._cover_file(s))]:
+                    if stop is not None and stop.is_set():
+                        break
+                    waited = 0
+                    while self.busy() and waited < 300:
+                        time.sleep(1)
+                        waited += 1
+                    s = self.songs.get(sid)
+                    if s is None:
+                        continue
+                    try:
+                        path = self.wait_file(s)
+                        info = self._read_tags(s, path)
+                        if self.hub.store.settings(self.owner).get("writeTags", True):
+                            self._write_missing(s, path, info)
+                    except Failed as e:
+                        if e.signed_out:
+                            self.problem = str(e)
+                            raise
+                        continue  # this song stays as it was; tried again next time
+                    with self._lock:
+                        s["tagged"] = s["rev"]
+                        self._dirty_drive = True
+                    done += 1
+                    if done % 10 == 0:
+                        self.save()
+                self.save()
+                self.send_index()
+            finally:
+                self.indexing = False
+
+    # ---------- the index file in the user's Drive ----------
+
+    def send_index(self, force=False):
+        """Puts the details in Onda/onda-library.json on Drive (at most every 30 minutes unless [force])."""
+        if not self._dirty_drive or (not force and time.time() - self._drive_sent < 1800):
+            return
+        with self._lock:
+            songs = [{"uid": s["uid"], "rev": s["rev"], "path": s["path"], "cover": s.get("cover", False), **{k: s.get(k) for k in FIELDS}}
+                     for s in self.songs.values() if s.get("tagged") == s["rev"]]
+            self._dirty_drive = False
+        session = self.hub.session(self.owner)
+        tmp = tempfile.mkdtemp(prefix=".idx-", dir=self.cache_dir)
+        try:
+            _write_json(os.path.join(tmp, DRIVE_INDEX), {"app": "Onda", "version": 1, "updated": int(time.time()), "songs": songs})
+            session.make_folder(ROOT, DRIVE_FOLDER)
+            session.upload(os.path.join(tmp, DRIVE_INDEX), f"{ROOT}/{DRIVE_FOLDER}")
+            self._drive_sent = time.time()
+        except Failed:
+            self._dirty_drive = True
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _from_drive(self):
+        """The details kept in Drive's index file (uid -> details), so a new server doesn't read every song again."""
+        session = self.hub.session(self.owner)
+        tmp = tempfile.mkdtemp(prefix=".idx-", dir=self.cache_dir)
+        try:
+            session.finish(session.download(f"{ROOT}/{DRIVE_FOLDER}/{DRIVE_INDEX}", tmp), timeout=300)
+            f = os.path.join(tmp, DRIVE_INDEX)
+            if not os.path.isfile(f):
+                return {}
+            with open(f, encoding="utf-8") as fh:
+                data = json.load(fh)
+            return {e["uid"]: e for e in data.get("songs", []) if isinstance(e, dict) and e.get("uid")}
+        except (OSError, ValueError, Failed):
+            return {}
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class Cache:
+    """Downloaded songs, all users together, kept under [limit] bytes; the least recently played go first."""
+
+    def __init__(self, root, limit):
+        self.root, self.limit = root, limit
+        os.makedirs(root, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def trim(self):
+        with self._lock:
+            files = []
+            for d in os.listdir(self.root):
+                full = os.path.join(self.root, d)
+                if not os.path.isdir(full):
+                    continue
+                for n in os.listdir(full):
+                    f = os.path.join(full, n)
+                    if not n.startswith(".") and os.path.isfile(f):
+                        st = os.stat(f)
+                        files.append((st.st_mtime, st.st_size, f))
+            total = sum(f[1] for f in files)
+            for mtime, size, f in sorted(files):
+                if total <= self.limit:
+                    break
+                if time.time() - mtime < 600:
+                    continue  # probably playing right now
+                try:
+                    os.unlink(f)
+                    total -= size
+                except OSError:
+                    pass

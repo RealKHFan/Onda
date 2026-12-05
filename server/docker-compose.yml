@@ -1,0 +1,66 @@
+# Onda Server for CasaOS: App Store → Custom Install → Import (paste this file), then Install.
+name: onda-server
+services:
+  onda-server:
+    image: ghcr.io/realkhfan/onda-server:latest
+    container_name: onda-server
+    restart: unless-stopped
+    network_mode: bridge
+    privileged: false
+    ports:
+      - target: 4747
+        published: "4747"
+        protocol: tcp
+    environment:
+      ONDA_CACHE_GB: "5"
+      TZ: $TZ
+    volumes:
+      - type: bind
+        source: /DATA/AppData/$AppID/data
+        target: /data
+      - type: bind
+        source: /DATA/AppData/$AppID/cache
+        target: /cache
+    x-casaos:
+      envs:
+        - container: ONDA_CACHE_GB
+          description:
+            en_US: How many GB of songs the server keeps after playing them (oldest go first)
+        - container: TZ
+          description:
+            en_US: Time zone
+      volumes:
+        - container: /data
+          description:
+            en_US: Users, Proton sign-ins (encrypted) and the song lists. Back this up.
+        - container: /cache
+          description:
+            en_US: Songs downloaded from Proton Drive, kept for replaying
+      ports:
+        - container: "4747"
+          description:
+            en_US: Web page and the API Onda uses
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: onda-server
+  author: RealKHFan
+  developer: RealKHFan
+  category: Media
+  title:
+    en_US: Onda Server
+  tagline:
+    en_US: Your Proton Drive music for Onda, without your PC on
+  description:
+    en_US: >-
+      Streams the music in your Proton Drive to Onda on your phone and PC. Each user signs in to their own Proton
+      account on Proton's page (the server never sees a Proton password), and you can let users listen to each other's
+      libraries. Song details come from the files' tags and are kept in Onda/onda-library.json in your Drive.
+      Speaks the Subsonic API, so other Subsonic apps work too.
+  icon: https://raw.githubusercontent.com/RealKHFan/Onda/main/server/onda_server/web/icon.png
+  index: /
+  port_map: "4747"
+  scheme: http
+  store_app_id: onda-server

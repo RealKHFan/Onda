@@ -1,0 +1,42 @@
+# Onda Server
+
+Your Proton Drive music for Onda on your phone and PC, from a home server (a Raspberry Pi with CasaOS, for example), so your PC doesn't need to be on.
+
+- **Your own sign-in per person.** The first account is the admin; the admin adds the others.
+- **Each user connects their own Proton Drive** on Proton's own sign-in page (a link the server gives you). The server uses Proton's official [Drive CLI](https://proton.me/support/drive-cli) and never sees a Proton password. Each user's Proton sign-in is kept in that user's own password store (the CLI's `pass` option, encrypted with a key of that user's).
+- **Shared libraries.** The admin can let a user also listen to another user's songs (read-only).
+- **Song details from the files.** Songs are listed by name right away; then the server reads each file's tags (title, artist, album, track, year, genre, length, cover) one at a time in the background, pausing while someone listens. Details a file lacks (from its file and folder names, and a `cover.jpg` in its folder) are written into it and uploaded as a new revision, so Drive keeps the old version (you can turn this off). Everything also goes into `Onda/onda-library.json` in your Drive, so a new server doesn't have to read every song again.
+- **Streams while it downloads.** A song starts playing while it still comes from Proton Drive, then stays cached (5 GB by default; the least recently played go first). Several people can listen at once.
+- **Subsonic API.** Onda's "Music server" setting connects to it like to Navidrome; other Subsonic apps work too (JSON responses).
+
+It's for your home network and VPN (WireGuard): it speaks plain HTTP, like Navidrome, so don't open its port to the internet.
+
+## Install on CasaOS
+1. In CasaOS: **App Store → Custom Install** (the + at the top right) **→ Import**, paste [docker-compose.yml](docker-compose.yml), then **Install**.
+2. Open Onda Server from the CasaOS dashboard (or `http://<your server>:4747`) and create the admin account.
+3. **Connect Proton Drive**, then **Open Proton sign-in** and sign in on Proton's page. Back on the server's page it shows "Connected".
+4. **Add a folder**: pick the Drive folder with your music. Songs show up within seconds; their details fill in over the next hours (each song is downloaded once for that).
+5. In Onda (phone and PC): **Settings → Music server**: the address (`http://10.0.0.2:4747`, say), your name and password.
+
+To add someone: **Users → Add a user**. They sign in on the same page and connect their own Proton Drive. Tick "Also listens to" to share a library.
+
+## Without CasaOS
+```
+docker run -d --name onda-server --restart unless-stopped -p 4747:4747 \
+  -v /srv/onda/data:/data -v /srv/onda/cache:/cache ghcr.io/realkhfan/onda-server:latest
+```
+
+## Settings
+| Variable | Default | |
+|---|---|---|
+| `ONDA_CACHE_GB` | 5 | Songs kept after playing, in GB |
+| `ONDA_PORT` | 4747 | Port inside the container |
+
+## Good to know
+- `/data` holds the users (passwords encrypted with a key in the same folder), everyone's Proton sign-ins and the song lists. Back it up and keep it private.
+- Songs stream in their original format. A lower quality set in Onda isn't applied (the server doesn't convert).
+- Playlists stay in Onda (and sync between phone and PC); the server has none.
+- The image is built for amd64 and arm64 (Raspberry Pi 4/5 with a 64-bit OS) and contains Proton's Drive CLI 0.9.0, checked against its SHA-512.
+
+## Development
+`python3 -m unittest discover -s server/tests` runs the tests against a stand-in for Proton's CLI (needs `mutagen` and `cryptography`).

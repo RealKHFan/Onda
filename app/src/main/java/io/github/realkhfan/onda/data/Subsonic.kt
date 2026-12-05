@@ -59,6 +59,9 @@ object Subsonic {
 
     fun coverUrl(c: Config, coverArt: String): String = url(c, "getCoverArt", "id=${Http.enc(coverArt)}&size=600")
 
+    /** Onda Server (your Proton Drive music, set up on its own web page) says type "onda"; it streams the original files. */
+    fun isOnda(r: JSONObject): Boolean = r.optString("type") == "onda"
+
     /** The inner response object; throws [ApiError] with the server's reason when it says no. */
     fun unwrap(json: String): JSONObject {
         val r = JSONObject(json).optJSONObject("subsonic-response") ?: throw IOException("Not a Subsonic/Navidrome server")

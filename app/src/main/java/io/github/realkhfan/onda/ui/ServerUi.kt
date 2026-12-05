@@ -30,7 +30,7 @@ import io.github.realkhfan.onda.data.Server
 import io.github.realkhfan.onda.data.Subsonic
 import kotlinx.coroutines.launch
 
-/** Settings section for the Navidrome / OpenSubsonic server. */
+/** Settings section for your music server: Onda Server (your Proton Drive), Navidrome or another OpenSubsonic server. */
 @Composable
 internal fun ServerSection() {
     val ctx = LocalContext.current
@@ -40,9 +40,11 @@ internal fun ServerSection() {
     val syncing by Server.syncing.collectAsState()
     val problem by Server.problem.collectAsState()
     val kbps by Server.kbps.collectAsState()
+    val onda by Server.onda.collectAsState()
+    val links = androidx.compose.ui.platform.LocalUriHandler.current
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionLabel("Music server (Navidrome)", Modifier.padding(0.dp))
+        SectionLabel("Music server", Modifier.padding(0.dp))
         val c = cfg
         if (c == null) {
             var url by rememberSaveable { mutableStateOf("") }
@@ -51,13 +53,13 @@ internal fun ServerSection() {
             var connecting by remember { mutableStateOf(false) }
             var error by remember { mutableStateOf<String?>(null) }
             Text(
-                "Stream your whole library in full from Navidrome (or another OpenSubsonic server) on your Pi or NAS: " +
-                    "at home, or anywhere through WireGuard.",
+                "Stream your whole library in full from your own server, at home or anywhere through WireGuard: Onda Server " +
+                    "(your Proton Drive music, without your PC on), Navidrome or another OpenSubsonic server.",
                 color = TextDim, fontSize = 13.sp,
             )
             OutlinedTextField(
                 url, { url = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                label = { Text("Server address") }, placeholder = { Text("192.168.1.20:4533") },
+                label = { Text("Server address") }, placeholder = { Text("192.168.1.20:4747") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
             OutlinedTextField(user, { user = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), label = { Text("Username") })
@@ -80,7 +82,7 @@ internal fun ServerSection() {
             error?.let { Text(it, color = ErrorRed, fontSize = 13.sp) }
             Text("Onda keeps a login token, not your password.", color = TextDim, fontSize = 12.sp)
         } else {
-            Text("Connected to ${c.url} as ${c.user}", color = TextMain)
+            Text("Connected to ${if (onda) "Onda Server" else c.url} as ${c.user}", color = TextMain)
             Text(
                 when {
                     syncing -> "Syncing your library…"
@@ -100,16 +102,25 @@ internal fun ServerSection() {
                 Button(onClick = { Server.sync() }, enabled = !syncing) { Text("Sync now") }
                 OutlinedButton(onClick = { Server.disconnect(ctx) }) { Text("Disconnect") }
             }
-            Text("Streaming quality", color = TextMain)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "Original", 320 to "320 kbps", 128 to "128 kbps").forEach { (k, label) ->
-                    Chip(label, kbps == k) { Server.setKbps(ctx, k) }
+            if (onda) {
+                Text(
+                    "Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
+                        "Songs play in their original quality.",
+                    color = TextDim, fontSize = 12.sp,
+                )
+                OutlinedButton(onClick = { runCatching { links.openUri(c.url) } }) { Text("Open the server page") }
+            } else {
+                Text("Streaming quality", color = TextMain)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Original", 320 to "320 kbps", 128 to "128 kbps").forEach { (k, label) ->
+                        Chip(label, kbps == k) { Server.setKbps(ctx, k) }
+                    }
                 }
+                Text(
+                    "Lower uses less mobile data; your server converts on the fly. Applies to songs you start after changing it.",
+                    color = TextDim, fontSize = 12.sp,
+                )
             }
-            Text(
-                "Lower uses less mobile data; your server converts on the fly. Applies to songs you start after changing it.",
-                color = TextDim, fontSize = 12.sp,
-            )
         }
     }
 }

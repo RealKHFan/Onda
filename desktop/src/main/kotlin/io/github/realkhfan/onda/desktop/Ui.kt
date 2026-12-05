@@ -25,6 +25,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.FindReplace
+import androidx.compose.material.icons.rounded.TextDecrease
+import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -755,7 +759,8 @@ private fun ProtonSettings(ctx: Ctx) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Songs in the Proton Drive folders you choose, listed by their file and folder names (“Artist - Title”, or " +
             "Artist/Album/Title). A song is downloaded when it plays and kept for next time; your phone plays them through this PC. " +
-            "Onda uses Proton's official Drive tool: you sign in with it in your browser, Onda never sees your password.",
+            "Onda uses Proton's official Drive tool: you sign in with it in your browser, Onda never sees your password. " +
+            "To listen without this PC on, run Onda Server on your home server and add it under Music server.",
             color = TextDim, fontSize = 13.sp)
         val cli = state.protonCli
         when {
@@ -1212,7 +1217,7 @@ private fun HomePage(ctx: Ctx, open: (View) -> Unit) {
                 }
             }
         }
-        if (s.library.isEmpty() && !s.scanning) item { Note("Add your music folder or your Navidrome server: tap the person icon at the top left.") }
+        if (s.library.isEmpty() && !s.scanning) item { Note("Add your music folder or your music server: tap the person icon at the top left.") }
     }
 }
 
@@ -1371,7 +1376,7 @@ private fun Songs(ctx: Ctx) {
     var filter by remember { mutableStateOf("") }
     val all = remember(state.library) { Grouping.songsSorted(state.library) }
     val shown = remember(all, filter) { if (filter.isBlank()) all else AutoTree.search(all, filter, limit = 5000) }
-    if (all.isEmpty() && !state.scanning) return Note("No music yet. Add a folder or your Navidrome server in Settings.")
+    if (all.isEmpty() && !state.scanning) return Note("No music yet. Add a folder or your music server in Settings.")
     Column {
         Row(Modifier.padding(24.dp, 16.dp, 24.dp, 0.dp)) {
             TextBox(filter, { filter = it }, placeholder = { Text("Filter your songs") }, singleLine = true, modifier = Modifier.width(360.dp))
@@ -1757,27 +1762,36 @@ private fun SettingsPage(ctx: Ctx) {
                 folderNote?.let { Text(it, color = TextDim, fontSize = 13.sp) }
             }
         }
-        item { Section("Music server (Navidrome)") }
+        item { Section("Music server") }
         item {
             val cfg = state.settings.server
             if (cfg != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Connected to ${cfg.url} as ${cfg.user} · ${state.serverSongs.size} songs, ${state.serverPlaylists.size} playlists", color = TextMain)
+                    Text("Connected to ${if (state.serverIsOnda) "Onda Server" else cfg.url} as ${cfg.user} · ${state.serverSongs.size} songs" +
+                        if (state.serverIsOnda) "" else ", ${state.serverPlaylists.size} playlists", color = TextMain)
                     state.serverNote?.let { Text(it, color = TextDim) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { state.sync() }, enabled = !state.syncing) { Text("Sync now") }
                         TextButton(onClick = { state.disconnect() }) { Text("Disconnect", color = TextDim) }
                     }
-                    Text("Streaming quality", color = TextDim)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0 to "Original", 320 to "320 kbps", 192 to "192 kbps", 128 to "128 kbps").forEach { (k, label) ->
-                            FilterChip(state.settings.kbps == k, { state.setKbps(k) }, { Text(label) })
+                    if (state.serverIsOnda) {
+                        Text("Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
+                            "Songs play in their original quality.", color = TextDim, fontSize = 13.sp)
+                        OutlinedButton(onClick = { runCatching { ProcessBuilder("xdg-open", cfg.url).start() } }) { Text("Open the server page") }
+                    } else {
+                        Text("Streaming quality", color = TextDim)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0 to "Original", 320 to "320 kbps", 192 to "192 kbps", 128 to "128 kbps").forEach { (k, label) ->
+                                FilterChip(state.settings.kbps == k, { state.setKbps(k) }, { Text(label) })
+                            }
                         }
                     }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextBox(url, { url = it }, label = { Text("Server address") }, placeholder = { Text("http://192.168.1.20:4533") }, singleLine = true, modifier = Modifier.width(420.dp))
+                    Text("Onda Server (your Proton Drive music, without this PC on), Navidrome or another OpenSubsonic server, at home or " +
+                        "through WireGuard.", color = TextDim, fontSize = 13.sp)
+                    TextBox(url, { url = it }, label = { Text("Server address") }, placeholder = { Text("http://192.168.1.20:4747") }, singleLine = true, modifier = Modifier.width(420.dp))
                     TextBox(user, { user = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.width(420.dp))
                     TextBox(password, { password = it }, label = { Text("Password") }, singleLine = true, modifier = Modifier.width(420.dp),
                         visualTransformation = PasswordVisualTransformation())
@@ -2191,21 +2205,26 @@ private fun LyricsTools(state: AppState, player: Player, ls: LyricsState, big: B
     val (picked, shift) = state.lyricsPick(cur.id)
     var choosing by remember { mutableStateOf(false) }
     val tint = TextMain.copy(alpha = 0.8f) // on the cover's colour
-    Row(Modifier.padding(if (big) 44.dp else 12.dp, 0.dp, 12.dp, 0.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (ls.lyrics?.synced?.isNotEmpty() == true) {
+    @Composable fun Tool(what: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) =
+        Tip(what) { IconButton(onClick = onClick, Modifier.size(36.dp)) { Icon(icon, what, tint = tint, modifier = Modifier.size(20.dp)) } }
+    // Groups wrap whole onto a second line when the panel is narrow, never squeezed.
+    FlowRow(Modifier.padding(if (big) 44.dp else 12.dp, 0.dp, 12.dp, 0.dp)) {
+        if (ls.lyrics?.synced?.isNotEmpty() == true) Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { state.setLyricsPick(cur.id, picked, shift + 500) }) { Text("Earlier", color = tint, fontSize = 12.sp) }
             Text(if (shift == 0L) "in time" else "%+.1f s".format(shift / 1000.0), color = tint, fontSize = 12.sp)
             TextButton(onClick = { state.setLyricsPick(cur.id, picked, shift - 500) }) { Text("Later", color = tint, fontSize = 12.sp) }
         }
-        TextButton(onClick = { choosing = true }) { Text("Other lyrics…", color = tint, fontSize = 12.sp) }
-        ls.lyrics?.let { l ->
-            val text = l.synced.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.text } ?: l.plain
-            if (!text.isNullOrBlank()) TextButton(onClick = {
-                java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection("${cur.title} — ${cur.artist}\n\n$text"), null)
-            }) { Text("Copy", color = tint, fontSize = 12.sp) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Tool("Other lyrics…", Icons.Rounded.FindReplace) { choosing = true }
+            ls.lyrics?.let { l ->
+                val text = l.synced.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.text } ?: l.plain
+                if (!text.isNullOrBlank()) Tool("Copy the lyrics", Icons.Rounded.ContentCopy) {
+                    java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection("${cur.title} — ${cur.artist}\n\n$text"), null)
+                }
+            }
+            Tool("Smaller lyrics", Icons.Rounded.TextDecrease) { state.setLyricsScale(state.settings.lyricsScale - 0.1f) }
+            Tool("Bigger lyrics", Icons.Rounded.TextIncrease) { state.setLyricsScale(state.settings.lyricsScale + 0.1f) }
         }
-        TextButton(onClick = { state.setLyricsScale(state.settings.lyricsScale - 0.1f) }) { Text("A−", color = tint, fontSize = 12.sp) }
-        TextButton(onClick = { state.setLyricsScale(state.settings.lyricsScale + 0.1f) }) { Text("A+", color = tint, fontSize = 14.sp) }
     }
     if (choosing) LyricsChoiceDialog(state, cur, picked, shift) { choosing = false }
 }
@@ -2285,7 +2304,8 @@ private fun LyricsLines(state: AppState, player: Player, ls: LyricsState, big: B
         ls.failed -> Note("Couldn't load lyrics. Check your connection.")
         ls.lyrics == null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(24.dp), color = Accent, trackColor = Raised)
         ls.lyrics.instrumental -> Note("Instrumental")
-        lines.isNotEmpty() -> LazyColumn(state = list, contentPadding = PaddingValues(if (big) 48.dp else 16.dp, 8.dp, 16.dp, 240.dp)) {
+        // As wide as the panel: sized to its (unscaled) lines, the list would cut off the grown one.
+        lines.isNotEmpty() -> LazyColumn(Modifier.fillMaxWidth(), state = list, contentPadding = PaddingValues(if (big) 48.dp else 16.dp, 8.dp, 16.dp, 240.dp)) {
             itemsIndexed(lines) { i, l ->
                 // Like the phone: sung white, sung before dim, still to come in between; fading, not switching.
                 val color by animateColorAsState(when { i == active -> TextMain; i < active -> TextMain.copy(alpha = 0.45f); else -> TextMain.copy(alpha = 0.7f) }, tween(300))

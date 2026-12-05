@@ -20,6 +20,7 @@ import io.github.realkhfan.onda.core.Track
 import io.github.realkhfan.onda.data.Deezer
 import io.github.realkhfan.onda.data.FreeCatalogs
 import io.github.realkhfan.onda.data.FullCopies
+import io.github.realkhfan.onda.data.Http
 import io.github.realkhfan.onda.data.ListenBrainz
 import io.github.realkhfan.onda.data.Lrclib
 import io.github.realkhfan.onda.data.Overrides
@@ -50,6 +51,8 @@ class AppState(private val scope: CoroutineScope) {
     var scanning by mutableStateOf(false); private set
     var syncing by mutableStateOf(false); private set
     var serverNote by mutableStateOf<String?>(null)
+    /** The server is Onda Server (your Proton Drive music): set up on its own page, streams original files. */
+    var serverIsOnda by mutableStateOf(false); private set
     var recent by mutableStateOf(Store.recent()); private set
     var mixes by mutableStateOf(Store.mixes()); private set
     var building by mutableStateOf(setOf<Discovery.Kind>()); private set
@@ -968,7 +971,7 @@ class AppState(private val scope: CoroutineScope) {
 
     fun disconnect() {
         update(settings.copy(server = null))
-        serverSongs = emptyList(); serverPlaylists = emptyList()
+        serverSongs = emptyList(); serverPlaylists = emptyList(); serverIsOnda = false
         Store.saveServerSongs(emptyList()); Store.saveServerPlaylists(emptyList())
     }
 
@@ -981,6 +984,9 @@ class AppState(private val scope: CoroutineScope) {
         syncing = true; serverNote = null
         scope.launch {
             try {
+                serverIsOnda = withContext(Dispatchers.IO) {
+                    Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000)))
+                }
                 val songs = Navidrome.songs(cfg)
                 serverSongs = songs
                 withContext(Dispatchers.IO) { Store.saveServerSongs(songs) }

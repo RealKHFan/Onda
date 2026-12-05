@@ -12,6 +12,7 @@ Onda is offline-first: it plays music you own or can legally stream, and works f
 
 ## What it does
 - **Your music:** local folders (Storage Access Framework, no storage permission) and your own Navidrome / OpenSubsonic server, including its playlists ([setup note](docs/navidrome.md)).
+- **Proton Drive:** songs in your Proton Drive folders, through Proton's official Drive CLI (you sign in on Proton's page; Onda never sees your Proton password). On the PC directly, or for every device from **[Onda Server](server/README.md)** on your home server (a Raspberry Pi with CasaOS, say): a sign-in per person, shared libraries, song details read from the files, and no PC needed to listen.
 - **Free full songs:** Audius, Jamendo, Openverse (Creative Commons: Wikimedia, ccMixter) and the Internet Archive (netlabels and the Live Music Archive). A Deezer preview plays as a free full copy when the artist's own account has one.
 - **Discover:** search the Deezer and Apple catalogs with 30-second previews, artist and album pages, a "Want to listen" list (export it as a text file, "Artist - Title" per line), Daily 10 and Weekly 30 mixes (similar artists from Deezer and ListenBrainz), similar songs when the queue ends, and new-release notifications for your artists.
 - **Library:** playlists (rename, drag to reorder), Liked Songs, followed artists, saved albums, "not interested", metadata matching, synced lyrics (LRCLIB), renaming files from tags, backup and restore.

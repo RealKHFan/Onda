@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""A stand-in for Proton's proton-drive tool in tests: "My files" is the folder in ONDA_FAKE_DRIVE; output mimics the tool's JSON."""
+import hashlib
+import json
+import os
+import shutil
+import sys
+import time
+
+ROOT = os.environ["ONDA_FAKE_DRIVE"]
+SESSION = os.path.join(os.environ.get("PROTON_DRIVE_CACHE_DIR", "/tmp"), "fake-session")
+SLOW = float(os.environ.get("ONDA_FAKE_SLOW", "0"))
+
+
+def local(path):
+    if path != "/my-files" and not path.startswith("/my-files/"):
+        fail("Invalid path")
+    return os.path.join(ROOT, path[len("/my-files/"):]) if path != "/my-files" else ROOT
+
+
+def fail(message, code=1):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def node(path, name):
+    full = os.path.join(path, name)
+    rel = os.path.relpath(full, ROOT)
+    o = {"uid": "vol~" + hashlib.sha1(rel.encode()).hexdigest()[:16], "name": {"ok": True, "value": name},
+         "type": "folder" if os.path.isdir(full) else "file"}
+    if not os.path.isdir(full):
+        with open(full, "rb") as f:
+            data = f.read()
+        o["activeRevision"] = {"uid": "rev~" + hashlib.sha1(data).hexdigest()[:12], "claimedSize": len(data),
+                               "claimedDigests": {"sha1": hashlib.sha1(data).hexdigest(), "sha1Verified": True}}
+    return o
+
+
+def main(args):
+    args = [a for a in args if a not in ("--json", "-j")]
+    if args[:2] == ["auth", "login"]:
+        print(json.dumps({"signInUrl": "https://account.proton.me/desktop/login?app=drive#payload=fake"}), flush=True)
+        approve = os.path.join(os.path.dirname(ROOT), "approve")
+        for _ in range(600):
+            if os.path.exists(approve):
+                os.makedirs(os.path.dirname(SESSION), exist_ok=True)
+                open(SESSION, "w").close()
+                print(json.dumps({"loggedIn": True}))
+                return
+            time.sleep(0.1)
+        fail("Timed out")
+    if args[:2] == ["auth", "logout"]:
+        if os.path.exists(SESSION):
+            os.unlink(SESSION)
+        return
+    if not os.path.exists(SESSION):
+        fail("You need to login first")
+    cmd, rest = args[1], args[2:]
+    if cmd == "list":
+        path = local(rest[0])
+        if not os.path.isdir(path):
+            fail(f"Node not found: {rest[0]}")
+        print("[" + ",".join(json.dumps(node(path, n)) for n in sorted(os.listdir(path))) + "]")
+    elif cmd == "download":
+        src, dest = local(rest[0]), rest[1]
+        if not os.path.isfile(src):
+            fail(f"Node not found: {rest[0]}")
+        with open(src, "rb") as f, open(os.path.join(dest, os.path.basename(src)), "wb") as out:
+            while True:
+                chunk = f.read(4096)
+                if not chunk:
+                    break
+                out.write(chunk)
+                out.flush()
+                time.sleep(SLOW)
+    elif cmd == "upload":
+        src, parent = rest[0], local(rest[1])
+        if not os.path.isdir(parent):
+            fail(f"Node not found: {rest[1]}")
+        shutil.copyfile(src, os.path.join(parent, os.path.basename(src)))
+        with open(os.path.join(os.path.dirname(ROOT), "uploads.log"), "a") as log:
+            log.write(rest[1] + "/" + os.path.basename(src) + "\n")
+    elif cmd == "create-folder":
+        target = os.path.join(local(rest[0]), rest[1])
+        if os.path.exists(target):
+            fail("A file or folder with that name already exists")
+        os.mkdir(target)
+    else:
+        fail(f"Unknown command {cmd}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
