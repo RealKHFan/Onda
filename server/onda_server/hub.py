@@ -131,17 +131,21 @@ class Hub:
     def _loop(self):
         time.sleep(5)
         while not self._stop.is_set():
-            for u in self.store.users():
-                name = u["name"]
-                st = self._status.get(name)
-                if st is None or time.time() - st["checked"] > (120 if st["proton"] == "problem" else CHECK_EVERY):
-                    if self.check(name) != "connected":
-                        continue
-                if self._status[name]["proton"] == "connected" and self.store.settings(name)["folders"]:
-                    lib = self.library(name)
-                    if time.time() - lib.scanned > SCAN_EVERY:
-                        self.work(name)
-                    else:
-                        lib.send_index()
+            self.tick()
             self._wake.wait(60)
             self._wake.clear()
+
+    def tick(self):
+        """Once a minute: check Proton for each user when due, rescan old lists, and send a waiting Drive index."""
+        for u in self.store.users():
+            name = u["name"]
+            st = self._status.get(name)
+            if st is None or time.time() - st["checked"] > (120 if st["proton"] == "problem" else CHECK_EVERY):
+                if self.check(name) != "connected":
+                    continue
+            if self._status[name]["proton"] == "connected" and self.store.settings(name)["folders"]:
+                lib = self.library(name)
+                if time.time() - lib.scanned > SCAN_EVERY:
+                    self.work(name)
+                elif not lib.indexing:
+                    lib.send_index()

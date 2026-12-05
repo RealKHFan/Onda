@@ -943,13 +943,8 @@ fun OndaApp(player: PlayerState?) {
         ) {
             if (p != null) {
                 val remote = currentRemote(p)
-                // While the PC plays, its song has the PC's id: Liked Songs here holds this phone's copy, or the PC song by name.
                 val likeId = remember(p.currentId, p.title, p.artist, byId, tracks) {
-                    p.currentId?.let { id ->
-                        if (id in byId || !io.github.realkhfan.onda.player.Remote.on.value) id
-                        else LinkSync.Library(tracks, everyTrack, emptyMap()).local(LinkSync.idOf(p.artist, p.title))
-                            ?: (LinkSync.Library.PLACEHOLDER + p.artist + '\u001F' + p.title)
-                    }
+                    likeIdFor(p.currentId, p.title, p.artist, io.github.realkhfan.onda.player.Remote.on.value, byId, tracks, everyTrack)
                 }
                 FullPlayer(
                     player = p,
@@ -1186,6 +1181,15 @@ fun OndaApp(player: PlayerState?) {
     }
 
     if (showDevices) PlayOnSheet(player, tracks, byId, ::toast) { showDevices = false }
+}
+
+/**
+ * The id Liked Songs keeps for the song playing. While this phone controls the PC ([remote]), [id] is the PC's own: then it's
+ * this phone's copy of the song, else the PC song by name (the ids the Liked sync stores).
+ */
+internal fun likeIdFor(id: String?, title: String, artist: String, remote: Boolean, byId: Map<String, Track>, library: List<Track>, every: List<Track>): String? {
+    if (id == null || id in byId || !remote) return id
+    return LinkSync.Library(library, every, emptyMap()).local(LinkSync.idOf(artist, title)) ?: (LinkSync.Library.PLACEHOLDER + artist + '\u001F' + title)
 }
 
 private fun currentRemote(p: PlayerState): RemoteTrack? = p.currentId?.let { remoteOf(it, p.title, p.artist, p.album, p.artUri) }

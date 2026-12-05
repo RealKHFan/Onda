@@ -5,7 +5,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.runComposeUiTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -119,6 +124,19 @@ class ProtonTest {
             val fallback = runBlocking { s.resolve(glass) }.uri
             assertTrue(fallback, fallback.startsWith("file:"))
             assertEquals("fLaC-song-bytes", File(java.net.URI(fallback)).readText())
+
+            // Settings shows the server's page, not a quality choice it wouldn't apply.
+            @OptIn(ExperimentalTestApi::class)
+            runComposeUiTest {
+                setContent { MusicServerSettings(s) }
+                onNodeWithText("Open the server page").assertIsDisplayed()
+                onNodeWithText("Streaming quality").assertDoesNotExist()
+            }
+            // Known at the next start before any sync, and forgotten with the server.
+            assertTrue(onUi { AppState(CoroutineScope(ui)) }.serverIsOnda)
+            onUi { s.disconnect() }
+            assertFalse(File(Store.data, "server-onda").exists())
+            assertFalse(onUi { AppState(CoroutineScope(ui)) }.serverIsOnda)
         } finally {
             http.stop(0)
             onUi { s.disconnect(); s.removeProtonFolder("/my-files/Music").join() }

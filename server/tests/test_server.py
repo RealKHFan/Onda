@@ -73,6 +73,7 @@ class StoreTest(unittest.TestCase):
         self.store = Store(self.dir)
 
     def tearDown(self):
+        self.store.close()
         shutil.rmtree(self.dir)
 
     def test_users_passwords_tokens_and_shares(self):
@@ -96,7 +97,9 @@ class StoreTest(unittest.TestCase):
         self.assertRaises(Refused, s.delete_user, "tim")
         s.delete_user("anna")
         self.assertIsNone(s.user("anna"))
-        self.assertEqual(Store(self.dir).password("tim"), "long enough", "the key is kept, so passwords survive a restart")
+        again = Store(self.dir)
+        self.assertEqual(again.password("tim"), "long enough", "the key is kept, so passwords survive a restart")
+        again.close()
         with open(os.path.join(self.dir, "onda.db"), "rb") as f:
             self.assertNotIn(b"long enough", f.read(), "passwords aren't stored in the clear")
 
@@ -122,6 +125,7 @@ class ServerTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
             hub.stop()
+            hub.store.close()
         shutil.rmtree(self.tmp)
 
     def start(self, data):

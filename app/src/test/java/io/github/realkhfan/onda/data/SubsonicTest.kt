@@ -62,4 +62,10 @@ class SubsonicTest {
             "http://raspberrypi:4533", "http://pi.local:4533", "http://[fd00::5]:4533").forEach { assertTrue(it, Subsonic.isPrivateHost(it)) }
         listOf("http://203.0.113.9:4533", "http://music.example.org", "http://172.40.1.1").forEach { assertFalse(it, Subsonic.isPrivateHost(it)) }
     }
+
+    @Test fun ondaServerIsRecognised() {
+        assertTrue(Subsonic.isOnda(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","version":"1.16.1","type":"onda","serverVersion":"0.1.0"}}""")))
+        assertFalse(Subsonic.isOnda(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome"}}""")))
+        assertFalse(Subsonic.isOnda(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","version":"1.16.1"}}""")))
+    }
 }

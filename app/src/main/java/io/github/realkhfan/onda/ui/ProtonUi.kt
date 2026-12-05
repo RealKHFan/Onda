@@ -95,8 +95,10 @@ internal fun ProtonScreen(
                     Text(
                         when {
                             fromServer && onPc.isEmpty() -> "These play from Onda Server, at home or over your VPN."
-                            fromServer -> "These play from Onda Server, at home or over your VPN. ${songCount(onPc.size)} only on " +
-                                "${pc?.name ?: "your PC"}'s Drive folders play through it."
+                            fromServer -> (pc?.name ?: "Your PC").let { name ->
+                                "These play from Onda Server, at home or over your VPN. Songs only in $name's Drive folders " +
+                                    "(${songCount(onPc.size)}) play through $name."
+                            }
                             pc == null -> "Link your PC (Settings → Your PC) to play these."
                             reachable == null -> "Checking ${pc.name}…"
                             reachable == true -> "These play through ${pc.name}. To have one away from home too: ⋮ → Get it from ${pc.name}."

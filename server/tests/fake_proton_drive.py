@@ -39,6 +39,8 @@ def node(path, name):
 def main(args):
     args = [a for a in args if a not in ("--json", "-j")]
     if args[:2] == ["auth", "login"]:
+        if os.environ.get("ONDA_FAKE_NO_LINK"):
+            fail("Unable to connect. Is the computer able to access the url?")
         print(json.dumps({"signInUrl": "https://account.proton.me/desktop/login?app=drive#payload=fake"}), flush=True)
         approve = os.path.join(os.path.dirname(ROOT), "approve")
         for _ in range(600):
@@ -65,7 +67,9 @@ def main(args):
         src, dest = local(rest[0]), rest[1]
         if not os.path.isfile(src):
             fail(f"Node not found: {rest[0]}")
-        with open(src, "rb") as f, open(os.path.join(dest, os.path.basename(src)), "wb") as out:
+        broken = os.environ.get("ONDA_FAKE_FAIL")
+        target = os.path.join(dest, os.path.basename(src))
+        with open(src, "rb") as f, open(target, "wb") as out:
             while True:
                 chunk = f.read(4096)
                 if not chunk:
@@ -73,6 +77,10 @@ def main(args):
                 out.write(chunk)
                 out.flush()
                 time.sleep(SLOW)
+                if broken and broken in src and f.tell() > 8192:
+                    out.close()
+                    os.unlink(target)  # like the tool: a failed download leaves nothing
+                    fail("Download failed: the file didn't match its checksum")
     elif cmd == "upload":
         src, parent = rest[0], local(rest[1])
         if not os.path.isdir(parent):

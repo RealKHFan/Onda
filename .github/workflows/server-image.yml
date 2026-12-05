@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Tests
         run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg pass  # so the tag-format and password-store tests run too
           python3 -m pip install --break-system-packages mutagen cryptography
           python3 -m unittest discover -s server/tests
       - name: Version

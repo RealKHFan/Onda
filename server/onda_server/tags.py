@@ -70,7 +70,10 @@ def read(path):
     """Everything found in the file: text tags, numbers, length, bit rate, and the cover (bytes, mime) or None."""
     out = {"title": None, "artist": None, "album": None, "albumArtist": None, "genre": None, "track": 0, "disc": 0, "year": 0,
            "duration": 0, "bitRate": 0, "cover": None}
-    f = mutagen.File(path)
+    try:
+        f = mutagen.File(path)
+    except mutagen.MutagenError:
+        return out  # not readable as audio: the names have to do
     if f is None:
         return out
     if f.info:
@@ -100,7 +103,10 @@ def missing(found, names, folder_cover):
 
 def write(path, add):
     """Writes [add] (title, artist, album, track, cover) into the file; False when this kind of file can't take them."""
-    easy = mutagen.File(path, easy=True)
+    try:
+        easy = mutagen.File(path, easy=True)
+    except mutagen.MutagenError:
+        return False
     if easy is None:
         return False
     if easy.tags is None:

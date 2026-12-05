@@ -44,6 +44,9 @@ class Store:
                 create table if not exists shares(owner text not null, viewer text not null, primary key(owner, viewer));
             """)
 
+    def close(self):
+        self._db.close()
+
     def _q(self, sql, *args):
         with self._lock, self._db:
             return self._db.execute(sql, args).fetchall()

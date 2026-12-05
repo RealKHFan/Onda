@@ -43,6 +43,7 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.1.0")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
+    testImplementation(compose.desktop.uiTestJUnit4) // settings and lyrics controls checked by what they show
 }
 
 compose.desktop {
@@ -51,7 +52,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Rpm)
             packageName = "Onda"
-            packageVersion = "0.23.1"
+            packageVersion = "0.23.2"
             description = "Privacy-first music player"
             modules("java.instrument", "jdk.unsupported", "jdk.security.auth", "jdk.crypto.ec", "java.naming", "java.sql", "jdk.httpserver")
             linux { iconFile.set(project.file("src/main/resources/onda.png")) }

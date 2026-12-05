@@ -39,4 +39,4 @@ docker run -d --name onda-server --restart unless-stopped -p 4747:4747 \
 - The image is built for amd64 and arm64 (Raspberry Pi 4/5 with a 64-bit OS) and contains Proton's Drive CLI 0.9.0, checked against its SHA-512.
 
 ## Development
-`python3 -m unittest discover -s server/tests` runs the tests against a stand-in for Proton's CLI (needs `mutagen` and `cryptography`).
+`python3 -m unittest discover -s server/tests` runs the tests against a stand-in for Proton's CLI (needs `mutagen` and `cryptography`; with `ffmpeg`, `gpg` and `pass` installed, the tag-format and password-store tests run too).
