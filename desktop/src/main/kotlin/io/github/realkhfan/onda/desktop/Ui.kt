@@ -364,7 +364,9 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         View.Rename -> RenamePage(ctx, back)
                         View.Liked -> SongList(ctx, "Liked Songs", "Playlist", state.likedTracks, back = back, onMove = state::moveLiked) { GetFromPhone(ctx, state.likedTracks) }
                         View.Want -> WantPage(ctx, back)
-                        View.Proton -> SongList(ctx, "Proton Drive", "Your Drive folders · downloaded when they play", state.protonLibrary, back = back) {
+                        View.Proton -> SongList(ctx, "Proton Drive",
+                            if (state.serverIsOnda) "From Onda Server · this PC's own Drive sign-in is the fallback" else "Your Drive folders · downloaded when they play",
+                            state.driveLibrary, back = back) {
                             ProtonStatus(ctx)
                         }
                         is View.Playlist -> {
@@ -762,6 +764,12 @@ private fun ProtonSettings(ctx: Ctx) {
             "Onda uses Proton's official Drive tool: you sign in with it in your browser, Onda never sees your password. " +
             "To listen without this PC on, run Onda Server on your home server and add it under Music server.",
             color = TextDim, fontSize = 13.sp)
+        if (state.serverIsOnda) Text(
+            if (state.proton.folders.isEmpty()) "Onda Server brings your Drive songs, so this PC doesn't need its own sign-in. Add a folder here only " +
+                "if you want this PC to play them itself when the server can't be reached."
+            else "Onda Server brings these songs, so each shows once. This PC's own sign-in is the fallback: it plays a song from Drive " +
+                "itself only when the server can't be reached.",
+            color = TextMain, fontSize = 13.sp)
         val cli = state.protonCli
         when {
             cli == null -> {
@@ -865,12 +873,17 @@ private fun ProtonFolderDialog(state: AppState, onPick: (String) -> Unit, onClos
 @Composable
 private fun ProtonStatus(ctx: Ctx) {
     val state = ctx.state
-    val off = state.protonCli == null || state.protonSignedIn == false || state.protonProblem != null
-    if (off) Tip(state.protonProblem?.let { "Proton Drive can't be reached right now: $it" } ?: "Set up Proton Drive in Settings") {
+    val own = state.proton.folders.isNotEmpty()
+    val off = if (state.serverIsOnda) state.serverNote != null && (!own || state.protonCli == null || state.protonSignedIn == false || state.protonProblem != null)
+        else state.protonCli == null || state.protonSignedIn == false || state.protonProblem != null
+    if (off) Tip(if (state.serverIsOnda) "Onda Server can't be reached right now" else state.protonProblem?.let { "Proton Drive can't be reached right now: $it" } ?: "Set up Proton Drive in Settings") {
         IconButton(onClick = { ctx.push(View.Settings) }) { Icon(Icons.Rounded.CloudOff, "Proton Drive is out of reach", tint = ErrorRed) }
     }
-    Tip(if (state.protonBusy) "Looking for songs…" else "Look for new songs") {
-        IconButton(onClick = { state.protonScan() }, enabled = !state.protonBusy) { Icon(Icons.Rounded.Refresh, "Look for new songs", tint = TextDim) }
+    val busy = state.protonBusy || (state.serverIsOnda && state.syncing)
+    Tip(if (busy) "Looking for songs…" else "Look for new songs") {
+        IconButton(onClick = { if (state.serverIsOnda) state.sync(); if (own) state.protonScan() }, enabled = !busy) {
+            Icon(Icons.Rounded.Refresh, "Look for new songs", tint = TextDim)
+        }
     }
 }
 
@@ -1048,7 +1061,7 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
             Entry(View.Albums, "Albums", Icons.Rounded.Album)
             Entry(View.Artists, "Artists", Icons.Rounded.Person)
             if (state.settings.folders.isNotEmpty()) Entry(View.Folder(null), "Folders", Icons.Rounded.Folder)
-            if (state.proton.folders.isNotEmpty()) Entry(View.Proton, "Proton Drive", Icons.Rounded.Cloud)
+            if (state.proton.folders.isNotEmpty() || state.serverIsOnda) Entry(View.Proton, "Proton Drive", Icons.Rounded.Cloud)
             Spacer(Modifier.height(8.dp))
             Entry(View.Smart, "Smart playlists", Icons.Rounded.AutoAwesome)
             Entry(View.Want, "Want to listen", Icons.Rounded.Bookmark)

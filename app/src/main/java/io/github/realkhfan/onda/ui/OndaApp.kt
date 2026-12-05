@@ -302,6 +302,12 @@ fun OndaApp(player: PlayerState?) {
     val playlistFolders by PlaylistStore.folders.collectAsState()
     val linkedPc by Link.pc.collectAsState()
     val protonSongs by Link.proton.collectAsState()
+    val onda by Server.onda.collectAsState()
+    // Library → Proton Drive: Onda Server's songs (with meta edits, not hidden) plus what only the PC's Drive folders have.
+    val drive = remember(onda, everyTrack, tracks, serverTracks, protonSongs, hidden) {
+        val ids = serverTracks.mapTo(HashSet()) { it.id }
+        driveTracks(if (onda) everyTrack.filter { it.id in ids && it.id !in hidden } else emptyList(), protonTracks(protonSongs, tracks))
+    }
     var editMany by remember { mutableStateOf<List<Track>?>(null) }
     val keptWant = remember { mutableSetOf<String>() }
     var exporting by remember { mutableStateOf<PlaylistStore.Playlist?>(null) }
@@ -739,7 +745,7 @@ fun OndaApp(player: PlayerState?) {
                         )
                         WantRoute -> WantScreen(want, rowCtx, onBack = { pop() }, onPlay = { playRemote(it, "Playlist", "Want to listen") })
                         ProtonRoute -> ProtonScreen(
-                            protonSongs, tracks, linkedPc, player, onBack = { pop() },
+                            drive, onda, linkedPc, player, onBack = { pop() },
                             onMenu = { menuFor = MenuFor(it, null, false) }, onQueue = ::queue,
                             onGetAll = { list -> download(list.mapNotNull(Downloads::forMissing)) },
                         )
@@ -897,7 +903,7 @@ fun OndaApp(player: PlayerState?) {
                                 onImport = { importFile.launch(arrayOf("*/*")) },
                                 playlistFolders = playlistFolders, onOpenPlaylistFolder = { push(FolderRoute(it)) }, onNewPlaylistFolder = { newFolder = true },
                                 onMovePlaylist = movePlaylist,
-                                likedCount = likedShown.size, wantCount = want.size, protonCount = protonSongs.size, onOpenProton = { push(ProtonRoute) },
+                                likedCount = likedShown.size, wantCount = want.size, protonCount = drive.size, protonFromServer = onda, onOpenProton = { push(ProtonRoute) },
                                 albums = albums, artists = artists, folders = folderGroups, songs = songs,
                                 savedAlbums = savedAlbums, followed = followed,
                                 serverPlaylists = serverPlaylists,
@@ -937,13 +943,21 @@ fun OndaApp(player: PlayerState?) {
         ) {
             if (p != null) {
                 val remote = currentRemote(p)
+                // While the PC plays, its song has the PC's id: Liked Songs here holds this phone's copy, or the PC song by name.
+                val likeId = remember(p.currentId, p.title, p.artist, byId, tracks) {
+                    p.currentId?.let { id ->
+                        if (id in byId || !io.github.realkhfan.onda.player.Remote.on.value) id
+                        else LinkSync.Library(tracks, everyTrack, emptyMap()).local(LinkSync.idOf(p.artist, p.title))
+                            ?: (LinkSync.Library.PLACEHOLDER + p.artist + '\u001F' + p.title)
+                    }
+                }
                 FullPlayer(
                     player = p,
                     tint = tint,
-                    saved = if (remote != null) remote.key in wantKeys else liked.contains(p.currentId),
+                    saved = if (remote != null) remote.key in wantKeys else liked.contains(likeId),
                     onClose = { fullPlayer = false },
                     onSave = {
-                        if (remote != null) PlaylistStore.toggleWant(remote) else p.currentId?.let { PlaylistStore.toggleLike(it) }
+                        if (remote != null) PlaylistStore.toggleWant(remote) else likeId?.let { PlaylistStore.toggleLike(it) }
                     },
                     onMenu = {
                         if (remote != null) remoteMenu = remote
@@ -1337,6 +1351,7 @@ internal fun LibraryScreen(
     onOpenWant: () -> Unit,
     onOpenSmart: () -> Unit,
     protonCount: Int = 0,
+    protonFromServer: Boolean = false,
     onOpenProton: () -> Unit = {},
     onOpenPlaylist: (String) -> Unit,
     onOpenAlbum: (Album) -> Unit,
@@ -1439,7 +1454,9 @@ internal fun LibraryScreen(
                             }
                         }
                         if (protonCount > 0) item {
-                            GroupRow("Proton Drive", "On your PC · ${songCount(protonCount)}", onOpenProton) { IconTile(Icons.Rounded.Cloud, 52.dp, CardBg, Accent) }
+                            GroupRow("Proton Drive", (if (protonFromServer) "Onda Server · " else "On your PC · ") + songCount(protonCount), onOpenProton) {
+                                IconTile(Icons.Rounded.Cloud, 52.dp, CardBg, Accent)
+                            }
                         }
                         item { GroupRow("Smart playlists", "Most played, On repeat, Never played, Forgotten favourites", onOpenSmart) { IconTile(Icons.Rounded.AutoAwesome, 52.dp, CardBg, Accent) } }
                         if (playlists.size > 1) item {

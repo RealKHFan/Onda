@@ -41,6 +41,12 @@ object Server {
     /** The server is Onda Server: set up on its own page, and it streams original files (no quality choice). */
     private val _onda = MutableStateFlow(false)
     val onda: StateFlow<Boolean> = _onda.asStateFlow()
+    private var ondaFile: File? = null // kept, so it's known before the first sync (and with the server out of reach)
+
+    private fun setOnda(on: Boolean) {
+        _onda.value = on
+        ondaFile?.let { runCatching { if (on) it.createNewFile() else it.delete() } }
+    }
 
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
@@ -55,9 +61,11 @@ object Server {
 
     fun load(ctx: Context) {
         cache = File(ctx.filesDir, "server_songs.json")
+        ondaFile = File(ctx.filesDir, "server_onda")
         _config.value = Prefs.server(ctx)
         _kbps.value = Prefs.streamKbps(ctx)
         _songs.value = if (_config.value != null) readCache() else emptyList()
+        _onda.value = _config.value != null && ondaFile?.exists() == true
         playlistCache = File(ctx.filesDir, "server_playlists.json")
         _playlists.value = if (_config.value != null) readPlaylists() else emptyList()
     }
@@ -67,7 +75,7 @@ object Server {
         val salt = ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val cfg = Subsonic.Config(Subsonic.normalizeUrl(url), user.trim(), salt, Subsonic.token(password, salt))
         return try {
-            _onda.value = withContext(Dispatchers.IO) { Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping")))) }
+            withContext(Dispatchers.IO) { setOnda(Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"))))) }
             Prefs.saveServer(ctx, cfg)
             _config.value = cfg
             sync()
@@ -105,7 +113,7 @@ object Server {
     private fun forget() {
         job?.cancel()
         _config.value = null
-        _onda.value = false
+        setOnda(false)
         _songs.value = emptyList()
         _playlists.value = emptyList()
         _problem.value = null
@@ -126,7 +134,7 @@ object Server {
             _syncing.value = true
             _problem.value = null
             try {
-                _onda.value = withContext(Dispatchers.IO) { Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000))) }
+                withContext(Dispatchers.IO) { setOnda(Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000)))) }
                 val all = LinkedHashMap<String, Subsonic.Song>()
                 var offset = 0
                 while (true) {

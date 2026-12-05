@@ -51,8 +51,13 @@ class AppState(private val scope: CoroutineScope) {
     var scanning by mutableStateOf(false); private set
     var syncing by mutableStateOf(false); private set
     var serverNote by mutableStateOf<String?>(null)
-    /** The server is Onda Server (your Proton Drive music): set up on its own page, streams original files. */
-    var serverIsOnda by mutableStateOf(false); private set
+    /** The server is Onda Server (your Proton Drive music): set up on its own page, streams original files. Kept, so it's known before the first sync. */
+    private val ondaMark = java.io.File(Store.data, "server-onda")
+    var serverIsOnda by mutableStateOf(settings.server != null && ondaMark.isFile); private set
+    private fun markOnda(on: Boolean) {
+        serverIsOnda = on
+        runCatching { if (on) { Store.data.mkdirs(); ondaMark.createNewFile() } else ondaMark.delete() }
+    }
     var recent by mutableStateOf(Store.recent()); private set
     var mixes by mutableStateOf(Store.mixes()); private set
     var building by mutableStateOf(setOf<Discovery.Kind>()); private set
@@ -110,9 +115,32 @@ class AppState(private val scope: CoroutineScope) {
         }
     }
 
-    /** Your files, server songs and Proton Drive songs; a local copy wins. */
-    /** Hidden songs (duplicates you hid) stay out of the library; playlists that hold them still play them. */
-    val library by derivedStateOf { Overrides.apply(Match.mergeLibrary(local, serverTracks + protonTracks), meta).filterNot { it.id in collection.hidden } }
+    /**
+     * Your files, server songs and Proton Drive songs, each song once: a local copy wins, then the server's (with Onda Server
+     * that's the same Drive, so this PC's own Drive copy is only its fallback, see [resolve]).
+     * Hidden songs (duplicates you hid) stay out of the library; playlists that hold them still play them.
+     */
+    val library by derivedStateOf {
+        Overrides.apply(Match.mergeLibrary(Match.mergeLibrary(local, serverTracks), protonTracks), meta).filterNot { it.id in collection.hidden }
+    }
+
+    /** The Proton Drive page: Onda Server's songs and the ones only this PC's Drive folders have; else this PC's. */
+    val driveLibrary by derivedStateOf { if (serverIsOnda) Overrides.apply(Match.mergeLibrary(serverTracks, protonTracks), meta) else protonLibrary }
+
+    /** This PC's own Drive copy of a server song, for when the server can't be reached. */
+    private fun protonTwin(i: Player.Item): String? =
+        protonTracks.firstOrNull { Match.same(it.title, it.artist, i.title, i.artist) }?.id?.takeIf { !protonOff(it) }
+
+    @Volatile internal var serverSeen = 0L to true // when the server was last asked, and whether it answered
+
+    /** Whether the music server answers (asked at most once a minute). */
+    private suspend fun serverUp(cfg: Subsonic.Config): Boolean = withContext(Dispatchers.IO) {
+        val (at, up) = serverSeen
+        if (System.currentTimeMillis() - at < 60_000) return@withContext up
+        val ok = runCatching { Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 3000)) }.isSuccess
+        serverSeen = System.currentTimeMillis() to ok
+        ok
+    }
 
     /** Every song by id, server and Drive copies of your files included, so saved ids always resolve. */
     val byId by derivedStateOf { Overrides.apply(serverTracks + protonTracks + local, meta).associateBy { it.id } }
@@ -971,7 +999,7 @@ class AppState(private val scope: CoroutineScope) {
 
     fun disconnect() {
         update(settings.copy(server = null))
-        serverSongs = emptyList(); serverPlaylists = emptyList(); serverIsOnda = false
+        serverSongs = emptyList(); serverPlaylists = emptyList(); markOnda(false)
         Store.saveServerSongs(emptyList()); Store.saveServerPlaylists(emptyList())
     }
 
@@ -984,9 +1012,7 @@ class AppState(private val scope: CoroutineScope) {
         syncing = true; serverNote = null
         scope.launch {
             try {
-                serverIsOnda = withContext(Dispatchers.IO) {
-                    Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000)))
-                }
+                markOnda(withContext(Dispatchers.IO) { Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000))) })
                 val songs = Navidrome.songs(cfg)
                 serverSongs = songs
                 withContext(Dispatchers.IO) { Store.saveServerSongs(songs) }
@@ -1209,9 +1235,15 @@ class AppState(private val scope: CoroutineScope) {
 
     suspend fun resolve(i: Player.Item): Player.Resolved = coroutineScope {
         if (i.id.startsWith(Proton.PREFIX)) return@coroutineScope Player.Resolved(protonFile(i.id).toURI().toString())
-        if (i.id.startsWith(Navidrome.PREFIX) && settings.cache) {
-            SongCache.get(i.id)?.let { return@coroutineScope Player.Resolved(it.toURI().toString()) }
-            SongCache.keep(scope, i.id, i.uri) // streams now; kept for next time
+        if (i.id.startsWith(Navidrome.PREFIX)) {
+            if (settings.cache) SongCache.get(i.id)?.let { return@coroutineScope Player.Resolved(it.toURI().toString()) }
+            // The server out of reach: this PC's own Proton sign-in plays the same song from Drive, if it has it.
+            val cfg = settings.server
+            val twin = protonTwin(i)
+            if (cfg != null && twin != null && !serverUp(cfg)) {
+                return@coroutineScope Player.Resolved(withContext(Dispatchers.IO) { protonFile(twin) }.toURI().toString())
+            }
+            if (settings.cache) SongCache.keep(scope, i.id, i.uri) // streams now; kept for next time
         }
         if (i.deezerId <= 0) return@coroutineScope Player.Resolved(i.uri)
         val full = fullCopy(i.deezerId)

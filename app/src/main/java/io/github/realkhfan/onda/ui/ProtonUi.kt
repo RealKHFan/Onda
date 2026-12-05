@@ -47,16 +47,22 @@ internal fun protonTracks(songs: List<LinkSync.Song>, library: List<Track>): Lis
 }
 
 /**
- * The songs in your PC's Proton Drive folders. The phone can't reach Proton Drive itself, so they play through your PC
- * while both are on your Wi-Fi (the PC downloads each one from Drive); away from home they're greyed out, except the ones
- * you got onto this phone (⋮ → Get it, or Get all).
+ * Your Proton Drive songs: with Onda Server, its songs (they play from your home server), then the PC's Drive songs it
+ * doesn't have; without it, the PC's ([pc]).
+ */
+internal fun driveTracks(server: List<Track>, pc: List<Track>): List<Track> =
+    if (server.isEmpty()) pc else io.github.realkhfan.onda.core.Match.mergeLibrary(server, pc).distinctBy { it.id }
+
+/**
+ * The songs in your Proton Drive. From Onda Server ([fromServer]) they play from your home server. The PC's play through
+ * your PC while both are on your Wi-Fi (the PC downloads each one from Drive); away from home they're greyed out, except
+ * the ones you got onto this phone (⋮ → Get it, or Get all).
  */
 @Composable
 internal fun ProtonScreen(
-    songs: List<LinkSync.Song>, library: List<Track>, pc: Link.Pc?, player: PlayerState?,
+    tracks: List<Track>, fromServer: Boolean, pc: Link.Pc?, player: PlayerState?,
     onBack: () -> Unit, onMenu: (Track) -> Unit, onQueue: (Track) -> Unit, onGetAll: (List<Track>) -> Unit,
 ) {
-    val tracks = remember(songs, library) { protonTracks(songs, library) }
     var reachable by remember { mutableStateOf<Boolean?>(null) }
     // The PC is asked while this page is open (the link's own listening runs only while music plays).
     LaunchedEffect(pc) {
@@ -73,7 +79,7 @@ internal fun ProtonScreen(
             }
         }
         val at = items.indexOfFirst { it.first == i }.takeIf { it >= 0 } ?: items.indices.firstOrNull() ?: return
-        player?.playItems(items.map { it.second }, at, "Proton Drive", pc?.name ?: "Your PC", shuffled = false)
+        player?.playItems(items.map { it.second }, at, "Proton Drive", if (fromServer) "Onda Server" else pc?.name ?: "Your PC", shuffled = false)
     }
     Column(Modifier.fillMaxSize()) {
         BackTopBar("Proton Drive", onBack)
@@ -83,10 +89,14 @@ internal fun ProtonScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconTile(Icons.Rounded.Cloud, 72.dp)
                         Spacer(Modifier.width(12.dp))
-                        Text(songCount(tracks.size) + " · on ${pc?.name ?: "your PC"}'s Proton Drive", color = TextDim, fontSize = 13.sp)
+                        Text(songCount(tracks.size) + if (fromServer) " · from Onda Server" else " · on ${pc?.name ?: "your PC"}'s Proton Drive",
+                            color = TextDim, fontSize = 13.sp)
                     }
                     Text(
                         when {
+                            fromServer && onPc.isEmpty() -> "These play from Onda Server, at home or over your VPN."
+                            fromServer -> "These play from Onda Server, at home or over your VPN. ${songCount(onPc.size)} only on " +
+                                "${pc?.name ?: "your PC"}'s Drive folders play through it."
                             pc == null -> "Link your PC (Settings → Your PC) to play these."
                             reachable == null -> "Checking ${pc.name}…"
                             reachable == true -> "These play through ${pc.name}. To have one away from home too: ⋮ → Get it from ${pc.name}."
@@ -108,7 +118,11 @@ internal fun ProtonScreen(
                 }
             }
             if (tracks.isEmpty()) item {
-                Text("No songs yet: choose Proton Drive folders on your PC (Settings → Proton Drive), then sync.", color = TextDim, modifier = Modifier.padding(24.dp))
+                Text(
+                    if (fromServer) "No songs yet: choose your Drive folders on the server's page (Settings → Music server → Open the server page)."
+                    else "No songs yet: choose Proton Drive folders on your PC (Settings → Proton Drive), then sync.",
+                    color = TextDim, modifier = Modifier.padding(24.dp),
+                )
             }
             itemsIndexed(tracks) { i, t ->
                 val here = !LinkSync.isMissing(t.id)

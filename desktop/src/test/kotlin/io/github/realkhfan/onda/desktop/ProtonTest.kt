@@ -1,10 +1,17 @@
 package io.github.realkhfan.onda.desktop
 
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.util.concurrent.Executors
 
 class ProtonTest {
     /** A stand-in for Proton's Drive tool: answers like it does (JSON lists, downloads into a folder, "login first"). */
@@ -68,5 +75,54 @@ class ProtonTest {
         assertEquals(listOf("Tides", "Lumen Trio", "", "0"), t("Lumen Trio/Tides.mp3")) // one folder: the artist's
         assertEquals(listOf("2026!", "Unknown artist", "", "0"), t("2026!.mp3")) // a number that's the title stays
         assertEquals(listOf("Glass", "Dunes", "Singles", "0"), t("Singles/Dunes - Glass.m4a"))
+    }
+
+    @Test fun withOndaServerEachSongShowsOnceAndThisPcsDriveIsTheFallback() {
+        val ui = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        fun <T> onUi(block: suspend () -> T): T = runBlocking { withContext(ui) { block() } }
+        fun waitFor(what: String, check: () -> Boolean) {
+            val until = System.currentTimeMillis() + 10_000
+            while (!check()) { assertTrue(what, System.currentTimeMillis() < until); Thread.sleep(50) }
+        }
+        // A stand-in Onda Server with one song: "Glass" by Dunes (this PC's Drive folder has it too, plus "Sombrero").
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        fun ok(body: String) = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"onda"$body}}"""
+        http.createContext("/rest/") { ex ->
+            val body = when (ex.requestURI.path.removePrefix("/rest/")) {
+                "search3" -> if ("songOffset=0" in ex.requestURI.rawQuery)
+                    ok(""","searchResult3":{"song":[{"id":"s1","title":"Glass","artist":"Dunes","album":"Singles","duration":200}]}""")
+                    else ok(""","searchResult3":{"song":[]}""")
+                "getPlaylists" -> ok(""","playlists":{"playlist":[]}""")
+                else -> ok("")
+            }.toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
+        }
+        http.start()
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        val cli = fakeCli()
+        try {
+            onUi { s.setProtonCli(cli.path).join(); s.addProtonFolder("/my-files/Music").join() }
+            waitFor("Drive listed") { s.proton.songs.size == 2 && !s.protonBusy }
+            assertEquals(null, onUi { s.connect("http://127.0.0.1:${http.address.port}", "tim", "secret") })
+            waitFor("server synced") { s.serverSongs.size == 1 && s.serverIsOnda && !s.syncing }
+
+            // Each song once: Glass from the server, Sombrero only from this PC's Drive.
+            val lib = onUi { s.library }.filter { it.title in setOf("Glass", "Sombrero") }
+            assertEquals(listOf("srv:s1", "proton:v~6"), lib.map { it.id }.sorted().reversed())
+            assertEquals(listOf("Glass", "Sombrero"), onUi { s.driveLibrary }.map { it.title })
+
+            // The server answers: Glass streams from it. It doesn't: this PC fetches Glass from Drive itself.
+            val glass = onUi { s.item(s.library.first { it.id == "srv:s1" }) }
+            assertTrue(runBlocking { s.resolve(glass) }.uri.startsWith("http://127.0.0.1"))
+            http.stop(0)
+            s.serverSeen = 0L to true
+            val fallback = runBlocking { s.resolve(glass) }.uri
+            assertTrue(fallback, fallback.startsWith("file:"))
+            assertEquals("fLaC-song-bytes", File(java.net.URI(fallback)).readText())
+        } finally {
+            http.stop(0)
+            onUi { s.disconnect(); s.removeProtonFolder("/my-files/Music").join() }
+            SongCache.get("proton:v~3")?.delete()
+        }
     }
 }
