@@ -338,6 +338,7 @@ class SubsonicTest(Base):
         got = self.sub("getSong", "tim", "secret pass", id=song["id"])[0]["song"]
         self.assertEqual((got["artist"], got["album"], got["suffix"], got["contentType"], got["coverArt"]),
                          ("The Band", "Tags", "mp3", "audio/mpeg", song["id"]))
+        self.assertEqual(got["ondaDriveId"], self.hub.library("tim").get(song["id"])["uid"], "apps can tell it's the same Drive file")
         self.assertGreater(got["duration"], 0)
         self.assertEqual(len(self.sub("getRandomSongs", "tim", "secret pass", size=2)[0]["randomSongs"]["song"]), 2)
         self.assertEqual(self.sub("getPlaylists", "tim", "secret pass")[0]["playlists"], {"playlist": []})

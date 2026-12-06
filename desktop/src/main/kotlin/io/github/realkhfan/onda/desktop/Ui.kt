@@ -372,16 +372,17 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         is View.Playlist -> {
                             val pl = state.collection.playlists.firstOrNull { it.id == v.id }
                             if (pl == null) LaunchedEffect(Unit) { go(View.Songs) } else {
-                                SongList(ctx, pl.name, pl.description.ifBlank { "Playlist" }, state.playlistTracks(pl.id), art = pl.cover, back = back, inPlaylist = pl.id,
+                                val tracks = remember(pl, state.library, state.collection) { state.playlistTracks(pl.id) }
+                                SongList(ctx, pl.name, pl.description.ifBlank { "Playlist" }, tracks, art = pl.cover, back = back, inPlaylist = pl.id,
                                     mosaic = pl.cover == null, onMove = { from, to -> state.movePlaylistTrack(pl.id, from, to) },
                                     below = { recommendations(ctx, pl.id) }) {
                                     IconButton(onClick = { state.togglePin(pl.id) }) { Icon(Icons.Rounded.PushPin, if (pl.id in state.settings.pinned) "Unpin" else "Pin to the top", tint = if (pl.id in state.settings.pinned) Accent else TextDim) }
                                     Tip("Duplicate playlist") { IconButton(onClick = { state.duplicatePlaylist(pl.id)?.let { push(View.Playlist(it)); toast = "Made “${pl.name} (copy)”"; undo = null } }) { Icon(Icons.Rounded.ContentCopy, "Duplicate playlist", tint = TextDim) } }
                                     Tip("Edit playlist") { IconButton(onClick = { naming = Naming.EditPlaylist(pl.id) }) { Icon(Icons.Rounded.Edit, "Edit playlist", tint = TextDim) } }
                                     Tip("Delete playlist") { IconButton(onClick = { naming = Naming.Delete(pl.id, pl.name) }) { Icon(Icons.Rounded.Delete, "Delete playlist", tint = TextDim) } }
-                                    DownloadAll(ctx, state.playlistTracks(pl.id))
-                                    GetFromPhone(ctx, state.playlistTracks(pl.id))
-                                    Tip("Save as playlist file (M3U)") { IconButton(onClick = { ctx.exportM3u(pl.name, state.playlistTracks(pl.id)) }) { Icon(Icons.Rounded.SaveAlt, "Save as playlist file (M3U)", tint = TextDim) } }
+                                    DownloadAll(ctx, tracks)
+                                    GetFromPhone(ctx, tracks)
+                                    Tip("Save as playlist file (M3U)") { IconButton(onClick = { ctx.exportM3u(pl.name, tracks) }) { Icon(Icons.Rounded.SaveAlt, "Save as playlist file (M3U)", tint = TextDim) } }
                                 }
                             }
                         }
@@ -1132,13 +1133,23 @@ private fun HomePage(ctx: Ctx, open: (View) -> Unit) {
     val hour = java.time.LocalTime.now().hour
     val hello = when (hour) { in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Good evening" }
     data class Tile(val label: String, val art: String?, val icon: ImageVector?, val onClick: () -> Unit)
-    val tiles = buildList {
-        add(Tile("Liked Songs", null, Icons.Rounded.Favorite) { open(View.Liked) })
-        add(Tile("Want to listen", null, Icons.Rounded.Bookmark) { open(View.Want) })
-        add(Tile("Shuffle all", null, Icons.Rounded.Shuffle) { s.library.shuffled().takeIf { it.isNotEmpty() }?.let { ctx.play(it, 0) } })
-        s.collection.playlists.forEach { pl -> add(Tile(pl.name, s.playlistTracks(pl.id).firstNotNullOfOrNull { it.artUri }, null) { open(View.Playlist(pl.id)) }) }
-        s.serverPlaylists.forEach { sp -> add(Tile(sp.name, s.serverPlaylistTracks(sp).firstNotNullOfOrNull { it.artUri }, null) { open(View.ServerPlaylist(sp)) }) }
-    }.take(8)
+    // Only the 8 tiles shown are worked out, each cover only as far as its first one.
+    val tiles = remember(s.collection, s.library, s.serverPlaylists) {
+        buildList {
+            add(Tile("Liked Songs", null, Icons.Rounded.Favorite) { open(View.Liked) })
+            add(Tile("Want to listen", null, Icons.Rounded.Bookmark) { open(View.Want) })
+            add(Tile("Shuffle all", null, Icons.Rounded.Shuffle) { s.library.shuffled().takeIf { it.isNotEmpty() }?.let { ctx.play(it, 0) } })
+            s.collection.playlists.take(5).forEach { pl -> add(Tile(pl.name, s.playlistArt(pl.id), null) { open(View.Playlist(pl.id)) }) }
+            s.serverPlaylists.take(8 - size).forEach { sp -> add(Tile(sp.name, s.serverPlaylistTracks(sp).firstNotNullOfOrNull { it.artUri }, null) { open(View.ServerPlaylist(sp)) }) }
+        }.take(8)
+    }
+    val tops = remember(s.plays, s.collection) { s.topArtists(6) }
+    val topArt = remember(tops, s.library, s.artistPics) {
+        val byArtist = tops.associateBy { Match.norm(it) }
+        val found = HashMap<String, String?>()
+        for (t in s.library) { val k = Match.norm(t.artist); if (k in byArtist && k !in found) found[k] = t.artUri; if (found.size == tops.size) break }
+        tops.associateWith { name -> s.artistPics[name.lowercase()]?.ifBlank { null } ?: found[Match.norm(name)] }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { Text(hello, color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(24.dp, 24.dp, 24.dp, 16.dp)) }
         items(tiles.chunked(4)) { row ->
@@ -1171,7 +1182,6 @@ private fun HomePage(ctx: Ctx, open: (View) -> Unit) {
                 }
             }
         }
-        val tops = s.topArtists(6)
         if (tops.isNotEmpty()) {
             item { Section("Your top mixes") }
             item {
@@ -1179,7 +1189,7 @@ private fun HomePage(ctx: Ctx, open: (View) -> Unit) {
                     items(tops) { name ->
                         Column(Modifier.width(180.dp).clip(RoundedCornerShape(8.dp)).clickable { open(View.ArtistMix(name)) }.padding(8.dp)) {
                             Box(contentAlignment = Alignment.BottomStart) {
-                                Art(s.artistPics[name.lowercase()]?.ifBlank { null } ?: s.library.firstOrNull { Match.norm(it.artist) == Match.norm(name) }?.artUri, 164)
+                                Art(topArt[name], 164)
                                 Text("$name Mix", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.width(164.dp).background(Color(0xAA000000)).padding(8.dp))
                             }

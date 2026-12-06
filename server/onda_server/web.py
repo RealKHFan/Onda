@@ -56,7 +56,7 @@ def subsonic_song(s, owner):
            "artist": s.get("artist") or "", "displayAlbumArtist": s.get("albumArtist") or s.get("artist") or "",
            "track": s.get("track") or 0, "discNumber": s.get("disc") or 0, "year": s.get("year") or 0, "genre": s.get("genre") or "",
            "size": s.get("size") or 0, "suffix": s.get("suffix") or "", "duration": s.get("duration") or 0,
-           "bitRate": s.get("bitRate") or 0, "path": s["rel"], "type": "music",
+           "bitRate": s.get("bitRate") or 0, "path": s["rel"], "type": "music", "ondaDriveId": s["uid"],
            "contentType": mimetypes.types_map.get("." + (s.get("suffix") or ""), "audio/mpeg")}
     if s.get("cover"):
         out["coverArt"] = s["id"]

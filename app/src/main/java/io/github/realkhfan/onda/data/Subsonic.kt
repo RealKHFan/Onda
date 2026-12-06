@@ -19,6 +19,8 @@ object Subsonic {
         val track: Int,
         val durationSec: Int,
         val coverArt: String?,
+        /** Onda Server only: the song's file in Proton Drive, to know it's the same file as a Drive song the PC lists. */
+        val driveId: String? = null,
     )
 
     /** A playlist on the server: its songs as server song ids, in order. */
@@ -87,6 +89,7 @@ object Subsonic {
                 track = o.optInt("track"),
                 durationSec = o.optInt("duration"),
                 coverArt = o.str("coverArt"),
+                driveId = o.str("ondaDriveId"),
             )
         }
     }

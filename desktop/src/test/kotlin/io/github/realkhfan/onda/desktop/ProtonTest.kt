@@ -143,4 +143,52 @@ class ProtonTest {
             SongCache.get("proton:v~3")?.delete()
         }
     }
+
+    @Test fun theSameDriveFileIsOneSongWhateverTheNamesSay() {
+        val ui = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        fun <T> onUi(block: suspend () -> T): T = runBlocking { withContext(ui) { block() } }
+        fun waitFor(what: String, check: () -> Boolean) {
+            val until = System.currentTimeMillis() + 10_000
+            while (!check()) { assertTrue(what, System.currentTimeMillis() < until); Thread.sleep(50) }
+        }
+        // The server read the tags ("Glass (Live)" by The Dune Collective); this PC named the same file "Glass" by Dunes.
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        fun ok(body: String) = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"onda"$body}}"""
+        http.createContext("/rest/") { ex ->
+            val body = when (ex.requestURI.path.removePrefix("/rest/")) {
+                "search3" -> if ("songOffset=0" in ex.requestURI.rawQuery) ok(""","searchResult3":{"song":[
+                    {"id":"s3","title":"Glass (Live)","artist":"The Dune Collective","duration":200,"ondaDriveId":"v~3"},
+                    {"id":"s6","title":"Sombrero","artist":"Night Kites","duration":200,"ondaDriveId":"v~6"}]}""")
+                    else ok(""","searchResult3":{"song":[]}""")
+                "getPlaylists" -> ok(""","playlists":{"playlist":[]}""")
+                else -> ok("")
+            }.toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
+        }
+        http.start()
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        try {
+            onUi { s.setProtonCli(fakeCli().path).join(); s.addProtonFolder("/my-files/Music").join() }
+            waitFor("Drive listed") { s.proton.songs.size == 2 && !s.protonBusy }
+            assertEquals(null, onUi { s.connect("http://127.0.0.1:${http.address.port}", "tim", "secret") })
+            waitFor("server synced") { s.serverSongs.size == 2 && s.serverIsOnda && !s.syncing }
+            assertEquals(listOf("v~3", "v~6"), Store.serverSongs().map { it.driveId }) // kept for the next start
+
+            val ids = onUi { s.library }.map { it.id }.filter { it.startsWith("srv:") || it.startsWith("proton:") }.sorted()
+            assertEquals(listOf("srv:s3", "srv:s6"), ids)
+            assertEquals(listOf("Glass (Live)", "Sombrero"), onUi { s.driveLibrary }.map { it.title }.sorted())
+            // The phone gets the same Drive ids with the PC's list, so it can tell the files apart too.
+            assertEquals(listOf("v~3", "v~6"), onUi { s.linkSnapshot(emptyMap(), HashMap()) }.proton!!.mapNotNull { it.drive }.sorted())
+
+            // With the server gone, the PC plays that very file from Drive itself.
+            http.stop(0)
+            s.serverSeen = 0L to true
+            val glass = onUi { s.item(s.library.first { it.id == "srv:s3" }) }
+            assertEquals("fLaC-song-bytes", File(java.net.URI(runBlocking { s.resolve(glass) }.uri)).readText())
+        } finally {
+            http.stop(0)
+            onUi { s.disconnect(); s.removeProtonFolder("/my-files/Music").join() }
+            SongCache.get("proton:v~3")?.delete()
+        }
+    }
 }

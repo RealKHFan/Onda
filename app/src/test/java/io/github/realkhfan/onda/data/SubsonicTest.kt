@@ -68,4 +68,10 @@ class SubsonicTest {
         assertFalse(Subsonic.isOnda(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome"}}""")))
         assertFalse(Subsonic.isOnda(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","version":"1.16.1"}}""")))
     }
+
+    @Test fun ondaServerSaysWhichDriveFileEachSongIs() {
+        val r = Subsonic.unwrap("""{"subsonic-response":{"status":"ok","version":"1.16.1","type":"onda","searchResult3":{"song":[
+            {"id":"a","title":"Glass","artist":"Dunes","ondaDriveId":"vol~abc"},{"id":"b","title":"Tides","artist":"Lumen Trio"}]}}}""")
+        assertEquals(listOf("vol~abc", null), Subsonic.parseSongs(r).map { it.driveId })
+    }
 }

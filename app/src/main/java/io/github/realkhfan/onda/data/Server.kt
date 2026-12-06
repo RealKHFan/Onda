@@ -197,6 +197,7 @@ object Server {
             Subsonic.Song(
                 o.getString("id"), o.getString("title"), o.optString("artist"), o.optString("album"),
                 o.optString("albumArtist"), o.optInt("track"), o.optInt("duration"), o.optString("cover").ifBlank { null },
+                o.optString("drive").ifBlank { null },
             )
         }
     } catch (_: Exception) {
@@ -225,7 +226,7 @@ object Server {
         val arr = JSONArray()
         songs.forEach { s ->
             arr.put(JSONObject().put("id", s.id).put("title", s.title).put("artist", s.artist).put("album", s.album)
-                .put("albumArtist", s.albumArtist).put("track", s.track).put("duration", s.durationSec).put("cover", s.coverArt))
+                .put("albumArtist", s.albumArtist).put("track", s.track).put("duration", s.durationSec).put("cover", s.coverArt).put("drive", s.driveId))
         }
         val tmp = File(f.path + ".tmp")
         tmp.writeText(arr.toString())

@@ -50,4 +50,25 @@ class MatchTest {
         assertFalse(Match.same("Dopa", "takayan", "Dopa", "Someone Else"))
         assertFalse(Match.same("", "takayan", "", "takayan"))
     }
+
+    @Test fun titlesFindsWhatComparingEverySongFinds() {
+        val library = (0 until 3000).map { i ->
+            Track("id$i", "u$i", if (i % 3 == 0) "Song ${i / 3} (Remastered)" else "Song ${i / 3}", "Artist ${i % 50}", "", "", 0, 0, "", null)
+        }
+        val titles = Match.Titles(library)
+        val asks = (0 until 1200).map { i -> "song ${i}" to "artist ${(i * 3) % 50}" } + listOf("Nothing" to "Nobody", "" to "")
+        for ((title, artist) in asks) {
+            assertEquals("$title / $artist", library.firstOrNull { Match.same(it.title, it.artist, title, artist) }, titles.find(title, artist))
+        }
+    }
+
+    @Test fun titlesIsQuickForBigPlaylists() {
+        // Opening Home looked up every playlist song against every song: 2000 lookups in a 2500-song library froze the PC for 16 s.
+        val library = (0 until 2500).map { i -> Track("id$i", "u$i", "Song $i", "Artist ${i % 300}", "", "", 0, 0, "", null) }
+        val start = System.nanoTime()
+        val titles = Match.Titles(library)
+        repeat(2000) { titles.find("Remote Song $it", "Remote Artist ${it % 200}") }
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue("took $ms ms", ms < 1500)
+    }
 }

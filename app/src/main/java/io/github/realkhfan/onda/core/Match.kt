@@ -21,6 +21,15 @@ object Match {
         return local + server.filter { s -> byTitle[norm(s.title)]?.none { same(it.title, it.artist, s.title, s.artist) } ?: true }
     }
 
+    /**
+     * Your song for a title and artist (by [same]), the first in [library] order. Songs are grouped by title once, so a
+     * lookup compares against the few with that title instead of the whole library (a 2000-song playlist took seconds).
+     */
+    class Titles(library: List<Track>) {
+        private val byTitle = library.groupBy { norm(it.title) }
+        fun find(title: String, artist: String): Track? = byTitle[norm(title)]?.firstOrNull { same(it.title, it.artist, title, artist) }
+    }
+
     /** [primary] first, then the songs from [extra] it doesn't already have. */
     fun mergeTracks(primary: List<RemoteTrack>, extra: List<RemoteTrack>): List<RemoteTrack> =
         primary + extra.filter { e -> primary.none { same(it.title, it.artist, e.title, e.artist) } }

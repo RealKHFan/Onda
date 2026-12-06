@@ -50,6 +50,12 @@ internal fun protonTracks(songs: List<LinkSync.Song>, library: List<Track>): Lis
  * Your Proton Drive songs: with Onda Server, its songs (they play from your home server), then the PC's Drive songs it
  * doesn't have; without it, the PC's ([pc]).
  */
+/** The PC's Drive songs that aren't files Onda Server already has (the same Drive file, whatever their names or tags). */
+internal fun notOnServer(pc: List<LinkSync.Song>, server: List<io.github.realkhfan.onda.data.Subsonic.Song>): List<LinkSync.Song> {
+    val onServer = server.mapNotNullTo(HashSet()) { it.driveId }
+    return if (onServer.isEmpty()) pc else pc.filterNot { it.drive != null && it.drive in onServer }
+}
+
 internal fun driveTracks(server: List<Track>, pc: List<Track>): List<Track> =
     if (server.isEmpty()) pc else io.github.realkhfan.onda.core.Match.mergeLibrary(server, pc).distinctBy { it.id }
 

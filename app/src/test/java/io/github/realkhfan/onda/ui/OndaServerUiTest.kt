@@ -48,6 +48,12 @@ class OndaServerUiTest {
         assertFalse("disconnecting forgets it", marker.exists())
     }
 
+    @Test fun eachSongsDriveFileIsKeptWithTheList() {
+        File(ctx.filesDir, "server_songs.json").writeText("""[{"id":"a","title":"Glass","artist":"Dunes","drive":"vol~g"},{"id":"b","title":"Tides","artist":"Lumen Trio"}]""")
+        connected(onda = true)
+        assertTrue(Server.songs.value.map { it.driveId } == listOf("vol~g", null))
+    }
+
     @Test fun anotherServerKeepsItsQualityChoice() {
         connected(onda = false)
         assertFalse(Server.onda.value)

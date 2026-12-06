@@ -121,15 +121,23 @@ class AppState(private val scope: CoroutineScope) {
      * Hidden songs (duplicates you hid) stay out of the library; playlists that hold them still play them.
      */
     val library by derivedStateOf {
-        Overrides.apply(Match.mergeLibrary(Match.mergeLibrary(local, serverTracks), protonTracks), meta).filterNot { it.id in collection.hidden }
+        Overrides.apply(Match.mergeLibrary(Match.mergeLibrary(local, serverTracks), protonOnlyHere), meta).filterNot { it.id in collection.hidden }
     }
 
-    /** The Proton Drive page: Onda Server's songs and the ones only this PC's Drive folders have; else this PC's. */
-    val driveLibrary by derivedStateOf { if (serverIsOnda) Overrides.apply(Match.mergeLibrary(serverTracks, protonTracks), meta) else protonLibrary }
+    /** Server song id → this PC's Drive song id, for the same file in Drive (Onda Server says which file each song is). */
+    private val serverDrive by derivedStateOf {
+        val here = protonTracks.mapTo(HashSet()) { it.id }
+        serverSongs.mapNotNull { s -> s.driveId?.let { Proton.PREFIX + it }?.takeIf { it in here }?.let { Navidrome.PREFIX + s.id to it } }.toMap()
+    }
+    /** This PC's Drive songs that aren't the server's files (names still catch the rest, as for any two sources). */
+    private val protonOnlyHere by derivedStateOf { serverDrive.values.toSet().let { same -> protonTracks.filterNot { it.id in same } } }
 
-    /** This PC's own Drive copy of a server song, for when the server can't be reached. */
+    /** The Proton Drive page: Onda Server's songs and the ones only this PC's Drive folders have; else this PC's. */
+    val driveLibrary by derivedStateOf { if (serverIsOnda) Overrides.apply(Match.mergeLibrary(serverTracks, protonOnlyHere), meta) else protonLibrary }
+
+    /** This PC's own Drive copy of a server song (the same file, else the same name), for when the server can't be reached. */
     private fun protonTwin(i: Player.Item): String? =
-        protonTracks.firstOrNull { Match.same(it.title, it.artist, i.title, i.artist) }?.id?.takeIf { !protonOff(it) }
+        (serverDrive[i.id] ?: protonTracks.firstOrNull { Match.same(it.title, it.artist, i.title, i.artist) }?.id)?.takeIf { !protonOff(it) }
 
     @Volatile internal var serverSeen = 0L to true // when the server was last asked, and whether it answered
 
@@ -374,7 +382,7 @@ class AppState(private val scope: CoroutineScope) {
     /** Songs from Want to listen that are now in your library (a download, a scan, a match) leave the list. */
     fun cleanWant(): List<RemoteTrack> {
         if (library.isEmpty() || collection.want.isEmpty()) return emptyList()
-        val got = collection.want.filter { w -> library.any { Match.same(it.title, it.artist, w.title, w.artist) } }
+        val got = collection.want.filter { w -> own(w) != null }
         if (got.isNotEmpty()) change(collection.copy(want = collection.want - got.toSet()))
         return got
     }
@@ -542,22 +550,25 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     /** A saved catalog song as a list row: your own copy once you have it, else the preview. */
-    fun trackFor(id: String): Track? = byId[id] ?: collection.remote.firstOrNull { it.key == id }?.let { r -> own(r) ?: asTrack(r) }
+    fun trackFor(id: String): Track? = byId[id] ?: remoteByKey[id]?.let { r -> own(r) ?: asTrack(r) }
 
-    private fun own(r: RemoteTrack) = library.firstOrNull { Match.same(it.title, it.artist, r.title, r.artist) }
+    /** Lookups made once per change, not per song: your songs by title, saved catalog songs by key. */
+    private val titles by derivedStateOf { Match.Titles(library) }
+    private val remoteByKey by derivedStateOf { collection.remote.associateBy { it.key } }
+    private fun own(r: RemoteTrack) = titles.find(r.title, r.artist)
     fun asTrack(r: RemoteTrack) = Track(r.key, "", r.title, r.artist, r.album, r.artist, 0, r.durationSec * 1000L, PREVIEW, r.cover)
     fun isPreviewRow(t: Track) = t.folderName == PREVIEW && t.uri.isEmpty()
 
     /** Can the heart / playlists hold this id? (Your songs, or a catalog song seen this run.) */
     /** The catalog song behind a row: a saved preview, or the Deezer match you accepted for a file. */
-    fun remoteFor(t: Track): RemoteTrack? = collection.remote.firstOrNull { it.key == t.id } ?: seen[t.id]
+    fun remoteFor(t: Track): RemoteTrack? = remoteByKey[t.id] ?: seen[t.id]
         ?: meta[t.id]?.deezerId?.takeIf { it > 0 }?.let { RemoteTrack(it, t.title, t.artist, t.album, null, null, 0) }
 
     fun remember(r: RemoteTrack) { seen[r.key] = r }
     /** A song from the catalog you don't have (a preview): saving it goes to Want to listen, as on the phone. */
-    fun catalogSong(id: String): RemoteTrack? = if (byId.containsKey(id)) null else collection.remote.firstOrNull { it.key == id } ?: seen[id]
+    fun catalogSong(id: String): RemoteTrack? = if (byId.containsKey(id)) null else remoteByKey[id] ?: seen[id]
 
-    fun canSave(id: String) = byId.containsKey(id) || seen.containsKey(id) || collection.remote.any { it.key == id } || LinkSync.isMissing(id)
+    fun canSave(id: String) = byId.containsKey(id) || seen.containsKey(id) || remoteByKey.containsKey(id) || LinkSync.isMissing(id)
 
     private fun withRemote(id: String, c: Store.Collection): Store.Collection {
         val r = seen[id] ?: return c
@@ -695,7 +706,7 @@ class AppState(private val scope: CoroutineScope) {
             restores = Overrides.restoresForSync(rawTracks),
             names = Overrides.names.value,
             // Your Proton Drive songs, for the phone to list and play through this PC.
-            proton = protonLibrary.take(20_000).map { LinkSync.Song(null, it.title, it.artist, it.album, it.durationMs) },
+            proton = protonLibrary.take(20_000).map { LinkSync.Song(null, it.title, it.artist, it.album, it.durationMs, drive = it.id.removePrefix(Proton.PREFIX)) },
         ).also { known += lib.learned }
     }
 
@@ -1087,6 +1098,8 @@ class AppState(private val scope: CoroutineScope) {
         change(collection.copy(playlists = collection.playlists.map { if (it.id == id) it.copy(trackIds = it.trackIds - trackId) else it }))
 
     fun playlistTracks(id: String): List<Track> = collection.playlists.firstOrNull { it.id == id }?.trackIds?.mapNotNull(::listed).orEmpty()
+    /** The playlist's first cover, looking only as far as needed. */
+    fun playlistArt(id: String): String? = collection.playlists.firstOrNull { it.id == id }?.trackIds?.asSequence()?.mapNotNull(::listed)?.firstNotNullOfOrNull { it.artUri }
     fun serverPlaylistTracks(p: Subsonic.Playlist): List<Track> = p.songIds.mapNotNull { byId[Navidrome.PREFIX + it] }
 
     fun isWanted(r: RemoteTrack) = collection.want.any { it.key == r.key }
@@ -1099,14 +1112,14 @@ class AppState(private val scope: CoroutineScope) {
 
     fun item(t: Track): Player.Item {
         // a preview row may be a saved song or one only shown on a page (a mix, an artist): both are in seen or the collection
-        if (isPreviewRow(t)) (collection.remote.firstOrNull { it.key == t.id } ?: seen[t.id])?.let { r -> item(r)?.let { return it } }
+        if (isPreviewRow(t)) (remoteByKey[t.id] ?: seen[t.id])?.let { r -> item(r)?.let { return it } }
         return Player.Item(t.id, t.title, t.artist, t.album, t.artUri, t.uri, durationMs = t.durationMs)
     }
 
     /** A catalog song: your own copy if you have one, a free full song, or a Deezer preview (link fetched when it plays). */
     fun item(r: RemoteTrack): Player.Item? {
         seen[r.key] = r
-        library.firstOrNull { Match.same(it.title, it.artist, r.title, r.artist) }?.let { return item(it) }
+        own(r)?.let { return item(it) }
         if (r.source == Source.DEEZER) {
             return Player.Item(r.key, r.title, r.artist, r.album, r.cover, "", preview = true, deezerId = r.id, durationMs = r.durationSec * 1000L)
         }
