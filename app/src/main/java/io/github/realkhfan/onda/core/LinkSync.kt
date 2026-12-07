@@ -10,8 +10,7 @@ import org.json.JSONObject
  */
 object LinkSync {
     /** A song both sides can find: a catalog key ("dz:123"), or a song of your library by its artist and title. */
-    /** [drive]: a Proton Drive song's file id (in the PC's Drive list), so Onda Server's copy of the same file is known. */
-    data class Song(val key: String?, val title: String, val artist: String, val album: String = "", val ms: Long = 0, val drive: String? = null) {
+    data class Song(val key: String?, val title: String, val artist: String, val album: String = "", val ms: Long = 0) {
         val id: String get() = key ?: idOf(artist, title)
     }
 
@@ -417,9 +416,8 @@ object LinkSync {
     fun songsToJson(m: Map<String, Song>) = JSONObject().apply { m.forEach { (k, v) -> put(k, song(v)) } }
     fun songsFromJson(o: JSONObject?): Map<String, Song> = o?.let { j -> j.keys().asSequence().associateWith { song(j.getJSONObject(it)) } }.orEmpty()
 
-    private fun song(s: Song) = JSONObject().put("k", s.key).put("t", s.title).put("a", s.artist).put("al", s.album).put("ms", s.ms).put("d", s.drive)
-    private fun song(o: JSONObject) = Song(o.optString("k").ifBlank { null }, o.optString("t"), o.optString("a"), o.optString("al"), o.optLong("ms"),
-        o.optString("d").ifBlank { null })
+    private fun song(s: Song) = JSONObject().put("k", s.key).put("t", s.title).put("a", s.artist).put("al", s.album).put("ms", s.ms)
+    private fun song(o: JSONObject) = Song(o.optString("k").ifBlank { null }, o.optString("t"), o.optString("a"), o.optString("al"), o.optLong("ms"))
 
     private fun track(r: RemoteTrack) = JSONObject().put("id", r.id).put("title", r.title).put("artist", r.artist).put("album", r.album)
         .put("cover", r.cover).put("duration", r.durationSec).put("src", r.source.name).put("ref", r.ref).put("dl", r.canDownload)

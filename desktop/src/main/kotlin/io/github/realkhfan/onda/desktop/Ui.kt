@@ -364,9 +364,11 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         View.Rename -> RenamePage(ctx, back)
                         View.Liked -> SongList(ctx, "Liked Songs", "Playlist", state.likedTracks, back = back, onMove = state::moveLiked) { GetFromPhone(ctx, state.likedTracks) }
                         View.Want -> WantPage(ctx, back)
-                        View.Proton -> SongList(ctx, "Proton Drive",
-                            if (state.serverIsOnda) "From Onda Server · this PC's own Drive sign-in is the fallback" else "Your Drive folders · downloaded when they play",
-                            state.driveLibrary, back = back) {
+                        View.Proton -> SongList(ctx, "Proton Drive", when {
+                            !state.serverIsOnda -> "Your Drive folders · downloaded when they play"
+                            state.driveOnlyHere > 0 -> "From Onda Server, plus ${state.driveOnlyHere} only in this PC's Drive folders"
+                            else -> "From Onda Server · this PC's own Drive sign-in is the fallback"
+                        }, state.driveLibrary, back = back, findOpen = true) {
                             ProtonStatus(ctx)
                         }
                         is View.Playlist -> {
@@ -1311,11 +1313,11 @@ internal fun select(selected: Set<String>, list: List<Track>, anchor: Int, i: In
 @Composable
 private fun SongList(
     ctx: Ctx, title: String, subtitle: String, tracks: List<Track>, art: String? = null, back: (() -> Unit)? = null,
-    inPlaylist: String? = null, onMove: ((Int, Int) -> Unit)? = null, mosaic: Boolean = false, filterable: Boolean = true,
+    inPlaylist: String? = null, onMove: ((Int, Int) -> Unit)? = null, mosaic: Boolean = false, filterable: Boolean = true, findOpen: Boolean = false,
     above: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
     below: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null, actions: @Composable () -> Unit = {},
 ) {
-    var filter by remember(title) { mutableStateOf<String?>(null) }
+    var filter by remember(title) { mutableStateOf(if (findOpen) "" else null) }
     val listState = rememberLazyListState()
     val scroller = rememberDragScroller(listState) // a dragged song scrolls the list at its edges
     val reorder = remember(scroller) { ReorderState(scroller) }
@@ -1772,7 +1774,7 @@ private fun SettingsPage(ctx: Ctx) {
     var typedFolder by remember { mutableStateOf("") }
     var folderNote by remember { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Header("Settings", "Onda for Linux · no account, no tracking") }
+        item { Header("Settings", "Onda for Linux ${System.getProperty("jpackage.app-version") ?: "(debug build)"} · no account, no tracking") }
         item { Section("Profile picture") }
         item {
             var note by remember { mutableStateOf<String?>(null) }

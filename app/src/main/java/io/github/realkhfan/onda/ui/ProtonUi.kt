@@ -5,18 +5,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.realkhfan.onda.core.LinkSync
+import io.github.realkhfan.onda.core.Match
 import io.github.realkhfan.onda.core.Track
 import io.github.realkhfan.onda.data.Link
 import io.github.realkhfan.onda.player.LinkDataSource
@@ -47,19 +53,6 @@ internal fun protonTracks(songs: List<LinkSync.Song>, library: List<Track>): Lis
 }
 
 /**
- * Your Proton Drive songs: with Onda Server, its songs (they play from your home server), then the PC's Drive songs it
- * doesn't have; without it, the PC's ([pc]).
- */
-/** The PC's Drive songs that aren't files Onda Server already has (the same Drive file, whatever their names or tags). */
-internal fun notOnServer(pc: List<LinkSync.Song>, server: List<io.github.realkhfan.onda.data.Subsonic.Song>): List<LinkSync.Song> {
-    val onServer = server.mapNotNullTo(HashSet()) { it.driveId }
-    return if (onServer.isEmpty()) pc else pc.filterNot { it.drive != null && it.drive in onServer }
-}
-
-internal fun driveTracks(server: List<Track>, pc: List<Track>): List<Track> =
-    if (server.isEmpty()) pc else io.github.realkhfan.onda.core.Match.mergeLibrary(server, pc).distinctBy { it.id }
-
-/**
  * The songs in your Proton Drive. From Onda Server ([fromServer]) they play from your home server. The PC's play through
  * your PC while both are on your Wi-Fi (the PC downloads each one from Drive); away from home they're greyed out, except
  * the ones you got onto this phone (⋮ → Get it, or Get all).
@@ -76,8 +69,13 @@ internal fun ProtonScreen(
         while (true) { reachable = Link.state() != null; delay(20_000) }
     }
     val onPc = tracks.filter { LinkSync.isMissing(it.id) }
+    var find by remember { mutableStateOf("") }
+    val shown = remember(tracks, find) {
+        val f = Match.norm(find)
+        if (f.isEmpty()) tracks else tracks.filter { Match.norm("${it.title} ${it.artist} ${it.album}").contains(f) }
+    }
     fun play(i: Int) {
-        val items = tracks.mapIndexedNotNull { j, t ->
+        val items = shown.mapIndexedNotNull { j, t ->
             when {
                 !LinkSync.isMissing(t.id) -> j to t.toMediaItem()
                 reachable == true -> j to LinkDataSource.item(t)
@@ -100,11 +98,7 @@ internal fun ProtonScreen(
                     }
                     Text(
                         when {
-                            fromServer && onPc.isEmpty() -> "These play from Onda Server, at home or over your VPN."
-                            fromServer -> (pc?.name ?: "Your PC").let { name ->
-                                "These play from Onda Server, at home or over your VPN. Songs only in $name's Drive folders " +
-                                    "(${songCount(onPc.size)}) play through $name."
-                            }
+                            fromServer -> "These play from Onda Server, at home or over your VPN."
                             pc == null -> "Link your PC (Settings → Your PC) to play these."
                             reachable == null -> "Checking ${pc.name}…"
                             reachable == true -> "These play through ${pc.name}. To have one away from home too: ⋮ → Get it from ${pc.name}."
@@ -114,7 +108,7 @@ internal fun ProtonScreen(
                         color = TextDim, fontSize = 13.sp,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { play(0) }, enabled = tracks.any { !LinkSync.isMissing(it.id) } || reachable == true,
+                        Button(onClick = { play(0) }, enabled = shown.any { !LinkSync.isMissing(it.id) } || reachable == true,
                             colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
                             Icon(Icons.Rounded.PlayArrow, null); Spacer(Modifier.width(6.dp)); Text("Play")
                         }
@@ -125,6 +119,15 @@ internal fun ProtonScreen(
                     }
                 }
             }
+            if (tracks.size > 1) item {
+                OutlinedTextField(find, { find = it }, placeholder = { Text("Search Proton Drive") }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Rounded.Search, null, tint = TextDim) },
+                    trailingIcon = { if (find.isNotEmpty()) IconButton(onClick = { find = "" }) { Icon(Icons.Rounded.Close, "Clear the search", tint = TextDim) } },
+                    modifier = Modifier.fillMaxWidth().padding(16.dp, 4.dp, 16.dp, 8.dp))
+            }
+            if (tracks.isNotEmpty() && shown.isEmpty()) item {
+                Text("No song here matches “$find”.", color = TextDim, modifier = Modifier.padding(24.dp))
+            }
             if (tracks.isEmpty()) item {
                 Text(
                     if (fromServer) "No songs yet: choose your Drive folders on the server's page (Settings → Music server → Open the server page)."
@@ -132,7 +135,7 @@ internal fun ProtonScreen(
                     color = TextDim, modifier = Modifier.padding(24.dp),
                 )
             }
-            itemsIndexed(tracks) { i, t ->
+            itemsIndexed(shown) { i, t -> // no row keys: two of the PC's Drive songs can share a name, and so an id
                 val here = !LinkSync.isMissing(t.id)
                 SwipeTrackRow(
                     t, player?.currentId == t.id,

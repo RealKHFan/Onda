@@ -132,8 +132,12 @@ class AppState(private val scope: CoroutineScope) {
     /** This PC's Drive songs that aren't the server's files (names still catch the rest, as for any two sources). */
     private val protonOnlyHere by derivedStateOf { serverDrive.values.toSet().let { same -> protonTracks.filterNot { it.id in same } } }
 
-    /** The Proton Drive page: Onda Server's songs and the ones only this PC's Drive folders have; else this PC's. */
-    val driveLibrary by derivedStateOf { if (serverIsOnda) Overrides.apply(Match.mergeLibrary(serverTracks, protonOnlyHere), meta) else protonLibrary }
+    /** The Proton Drive page: Onda Server's songs (as the phone lists them) and the ones only this PC's Drive folders have; else this PC's. */
+    val driveLibrary by derivedStateOf {
+        if (serverIsOnda) Overrides.apply(Match.mergeLibrary(serverTracks, protonOnlyHere), meta).filterNot { it.id in collection.hidden } else protonLibrary
+    }
+    /** How many songs of the Proton Drive page the phone doesn't list: Onda Server doesn't have them, only this PC's Drive folders. */
+    val driveOnlyHere by derivedStateOf { if (serverIsOnda) driveLibrary.count { !it.id.startsWith(Navidrome.PREFIX) } else 0 }
 
     /** This PC's own Drive copy of a server song (the same file, else the same name), for when the server can't be reached. */
     private fun protonTwin(i: Player.Item): String? =
@@ -706,7 +710,7 @@ class AppState(private val scope: CoroutineScope) {
             restores = Overrides.restoresForSync(rawTracks),
             names = Overrides.names.value,
             // Your Proton Drive songs, for the phone to list and play through this PC.
-            proton = protonLibrary.take(20_000).map { LinkSync.Song(null, it.title, it.artist, it.album, it.durationMs, drive = it.id.removePrefix(Proton.PREFIX)) },
+            proton = protonLibrary.take(20_000).map { LinkSync.Song(null, it.title, it.artist, it.album, it.durationMs) },
         ).also { known += lib.learned }
     }
 

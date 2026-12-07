@@ -115,6 +115,7 @@ class ProtonTest {
             val lib = onUi { s.library }.filter { it.title in setOf("Glass", "Sombrero") }
             assertEquals(listOf("srv:s1", "proton:v~6"), lib.map { it.id }.sorted().reversed())
             assertEquals(listOf("Glass", "Sombrero"), onUi { s.driveLibrary }.map { it.title })
+            assertEquals(1, onUi { s.driveOnlyHere }) // Sombrero: the page says the phone won't list it
 
             // The server answers: Glass streams from it. It doesn't: this PC fetches Glass from Drive itself.
             val glass = onUi { s.item(s.library.first { it.id == "srv:s1" }) }
@@ -177,8 +178,7 @@ class ProtonTest {
             val ids = onUi { s.library }.map { it.id }.filter { it.startsWith("srv:") || it.startsWith("proton:") }.sorted()
             assertEquals(listOf("srv:s3", "srv:s6"), ids)
             assertEquals(listOf("Glass (Live)", "Sombrero"), onUi { s.driveLibrary }.map { it.title }.sorted())
-            // The phone gets the same Drive ids with the PC's list, so it can tell the files apart too.
-            assertEquals(listOf("v~3", "v~6"), onUi { s.linkSnapshot(emptyMap(), HashMap()) }.proton!!.mapNotNull { it.drive }.sorted())
+            assertEquals(0, onUi { s.driveOnlyHere }) // the same Drive files: the phone lists exactly these
 
             // With the server gone, the PC plays that very file from Drive itself.
             http.stop(0)

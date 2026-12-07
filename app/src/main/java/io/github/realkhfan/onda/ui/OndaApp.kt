@@ -303,11 +303,11 @@ fun OndaApp(player: PlayerState?) {
     val linkedPc by Link.pc.collectAsState()
     val protonSongs by Link.proton.collectAsState()
     val onda by Server.onda.collectAsState()
-    // Library → Proton Drive: Onda Server's songs (with meta edits, not hidden) plus what only the PC's Drive folders have.
-    val drive = remember(onda, everyTrack, tracks, serverTracks, serverSongs, protonSongs, hidden) {
+    // Library → Proton Drive: with Onda Server, exactly its songs (with your edits, not hidden), as the PC sees them through
+    // it; the PC's own Drive list (named from files, so often not matching the tags) only without it.
+    val drive = remember(onda, everyTrack, tracks, serverTracks, protonSongs, hidden) {
         val ids = serverTracks.mapTo(HashSet()) { it.id }
-        driveTracks(if (onda) everyTrack.filter { it.id in ids && it.id !in hidden } else emptyList(),
-            protonTracks(if (onda) notOnServer(protonSongs, serverSongs) else protonSongs, tracks))
+        if (onda) everyTrack.filter { it.id in ids && it.id !in hidden } else protonTracks(protonSongs, tracks)
     }
     var editMany by remember { mutableStateOf<List<Track>?>(null) }
     val keptWant = remember { mutableSetOf<String>() }

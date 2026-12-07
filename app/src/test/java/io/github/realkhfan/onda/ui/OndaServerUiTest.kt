@@ -3,7 +3,9 @@ package io.github.realkhfan.onda.ui
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import io.github.realkhfan.onda.core.LinkSync
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import io.github.realkhfan.onda.core.Track
 import io.github.realkhfan.onda.data.Prefs
 import io.github.realkhfan.onda.data.Server
@@ -64,14 +66,21 @@ class OndaServerUiTest {
     }
 
     @Test fun theProtonDrivePageListsTheServersSongs() {
-        fun t(id: String, title: String, artist: String) = Track(id, id, title, artist, "", artist, 0, 0, "Music server", null)
-        val tracks = driveTracks(listOf(t("srv:1", "Glass", "Dunes")), listOf(LinkSync.missingTrack(LinkSync.Library.PLACEHOLDER + "Night Kites\u001FSombrero")!!))
+        fun t(id: String, title: String, artist: String, album: String = "") = Track(id, id, title, artist, album, artist, 0, 0, "Music server", null)
+        val tracks = listOf(t("srv:1", "Glass", "Dunes"), t("srv:2", "Sombrero", "Night Kites", "Hats"), t("srv:3", "Tides", "Lumen Trio"))
         rule.setContent { ProtonScreen(tracks, fromServer = true, pc = null, player = null, onBack = {}, onMenu = {}, onQueue = {}, onGetAll = {}) }
-        rule.onNodeWithText("2 songs · from Onda Server").assertIsDisplayed()
-        rule.onNodeWithText("These play from Onda Server, at home or over your VPN. Songs only in Your PC's Drive folders (1 song) play through Your PC.")
-            .assertIsDisplayed()
+        rule.onNodeWithText("3 songs · from Onda Server").assertIsDisplayed()
+        rule.onNodeWithText("These play from Onda Server, at home or over your VPN.").assertIsDisplayed()
         rule.onNodeWithText("Glass").assertIsDisplayed()
+        // Search: title, artist or album, any case and accents.
+        rule.onNodeWithText("Search Proton Drive").performTextInput("hats")
         rule.onNodeWithText("Sombrero").assertIsDisplayed()
+        rule.onNodeWithText("Glass").assertDoesNotExist()
+        rule.onNodeWithText("Tides").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Clear the search").performClick()
+        rule.onNodeWithText("Tides").assertIsDisplayed()
+        rule.onNodeWithText("Search Proton Drive").performTextInput("zzz")
+        rule.onNodeWithText("No song here matches “zzz”.").assertIsDisplayed()
     }
 
     @Test fun anEmptyServerSaysWhereToChooseFolders() {
