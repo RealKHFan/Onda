@@ -239,6 +239,7 @@ private data class QueueRoute(val fromPlayer: Boolean) : Route
 private data object SettingsRoute : Route
 private data object MatchRoute : Route
 private data object RenameRoute : Route
+private data object WriteTagsRoute : Route
 /** Your songs with Spotify's details, from an export you picked ([plan]: only songs whose details differ). */
 private data class SpotifyDetailsRoute(val plan: List<io.github.realkhfan.onda.core.SpotifyImport.Details>) : Route
 private data object StatsRoute : Route
@@ -667,6 +668,7 @@ fun OndaApp(player: PlayerState?) {
                             onMatch = { onlyNew -> Matcher.start(tracks, onlyNew); push(MatchRoute) },
                             onViewMatch = { push(MatchRoute) },
                             onRename = { push(RenameRoute) },
+                            onWriteTags = { push(WriteTagsRoute) },
                             onImport = { uris -> SpotifyImporter.start(ctx, uris, tracks) },
                             onSpotifyDetails = { uris ->
                                 scope.launch {
@@ -684,11 +686,18 @@ fun OndaApp(player: PlayerState?) {
                             getAllFromPc = getMissing((playlists.flatMap { it.trackIds } + liked).distinct().mapNotNull(LinkSync::missingTrack)).firstOrNull(),
                         ) { pop() }
                         MatchRoute -> MatchScreen(onBack = { pop() }, onRename = { push(RenameRoute) })
-                        is SpotifyDetailsRoute -> SpotifyDetailsScreen(d.plan, onBack = { pop() }, onRename = { pop(); push(RenameRoute) })
+                        is SpotifyDetailsRoute -> SpotifyDetailsScreen(d.plan, onBack = { pop() }, onRename = { pop(); push(RenameRoute) },
+                            onWrite = { pop(); push(WriteTagsRoute) })
+                        WriteTagsRoute -> WriteTagsScreen(
+                            remember(serverTracks, serverSongs, meta, serverCfg, onda) {
+                                serverCfg?.takeIf { onda }?.let { Overrides.toWrite(Subsonic.driveFiles(serverTracks, serverSongs, it.user, Server.PREFIX), meta) }.orEmpty()
+                            },
+                            canWrite = Server.canWriteTags(), onBack = { pop() },
+                        )
                         RenameRoute -> RenameScreen(
                             localTracks = tracks.filter { it.fileName.isNotEmpty() }, folders = folders, onBack = { pop() },
                             driveTracks = remember(onda, everyTrack, serverSongs, serverCfg) {
-                                serverCfg?.takeIf { onda }?.let { Subsonic.driveFiles(everyTrack, serverSongs, it.user, Server.PREFIX) }.orEmpty()
+                                serverCfg?.takeIf { Server.canScanAndRename() }?.let { Subsonic.driveFiles(everyTrack, serverSongs, it.user, Server.PREFIX) }.orEmpty()
                             },
                             onReAddFolder = { LibraryActions.addFolder?.invoke() },
                             onRescan = { LibraryActions.rescan?.invoke() },
@@ -1837,6 +1846,7 @@ internal fun SettingsScreen(
     onViewMatch: () -> Unit,
     onRename: () -> Unit,
     onImport: (List<Uri>) -> Unit,
+    onWriteTags: () -> Unit = {},
     /** Picked a Spotify export for "Use Spotify's details for your songs". */
     onSpotifyDetails: (List<Uri>) -> Unit = {},
     library: List<Track> = emptyList(),
@@ -1920,6 +1930,7 @@ internal fun SettingsScreen(
                 }
             }
             OutlinedButton(onClick = onRename) { Text("Rename files from tags") }
+            if (Server.onda.collectAsState().value) OutlinedButton(onClick = onWriteTags) { Text("Write edits into your Drive files") }
             Text("Names your files “Artist - Title”. You see every change first, and can undo it.",
                 color = TextDim, fontSize = 12.sp)
             Spacer(Modifier.height(4.dp))

@@ -259,6 +259,7 @@ private sealed interface View {
     data class Mix(val kind: Discovery.Kind) : View
     data object Match : View
     data object Rename : View
+    data object WriteTags : View
     /** Your songs with Spotify's details, from an export you picked ([plan]: only songs whose details differ). */
     data class SpotifyDetails(val plan: List<io.github.realkhfan.onda.core.SpotifyImport.Details>) : View
     data object Stats : View
@@ -366,6 +367,7 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         View.Settings -> SettingsPage(ctx)
                         View.Match -> MatchPage(ctx, back)
                         View.Rename -> RenamePage(ctx, back)
+                        View.WriteTags -> WriteTagsPage(ctx, back)
                         is View.SpotifyDetails -> SpotifyDetailsPage(ctx, v.plan, back)
                         View.Liked -> SongList(ctx, "Liked Songs", "Playlist", state.likedTracks, back = back, onMove = state::moveLiked) { GetFromPhone(ctx, state.likedTracks) }
                         View.Want -> WantPage(ctx, back)
@@ -910,7 +912,7 @@ private fun ProtonStatus(ctx: Ctx) {
     val busy = state.protonBusy || (state.serverIsOnda && (state.syncing || state.serverScanning))
     // With Onda Server: it looks through your Drive now (not only at its next round), then its list is read again.
     Tip(if (busy) "Looking through Proton Drive…" else "Check Proton Drive for new songs") {
-        IconButton(onClick = { if (state.serverIsOnda) state.scanServer(); if (own) state.protonScan() }, enabled = !busy) {
+        IconButton(onClick = { if (state.canScanAndRename) state.scanServer() else if (state.serverIsOnda) state.sync(); if (own) state.protonScan() }, enabled = !busy) {
             Icon(Icons.Rounded.Refresh, "Check Proton Drive for new songs", tint = TextDim)
         }
     }
@@ -1755,17 +1757,20 @@ internal fun MusicServerSettings(state: AppState) {
     val cfg = state.settings.server
     if (cfg != null) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Connected to ${if (state.serverIsOnda) "Onda Server" else cfg.url} as ${cfg.user} · ${state.serverSongs.size} songs" +
+            Text("Connected to ${if (state.serverIsOnda) "Onda Server" + state.serverVersion.takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty() else cfg.url} as ${cfg.user} · ${state.serverSongs.size} songs" +
                 if (state.serverIsOnda) "" else ", ${state.serverPlaylists.size} playlists", color = TextMain)
             state.serverNote?.let { Text(it, color = TextDim) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { state.sync() }, enabled = !state.syncing) { Text("Sync now") }
                 // The server looks through Drive on its own every few hours; this asks it to now.
-                if (state.serverIsOnda) OutlinedButton(onClick = { state.scanServer() }, enabled = !state.serverScanning) {
+                if (state.canScanAndRename) OutlinedButton(onClick = { state.scanServer() }, enabled = !state.serverScanning) {
                     Text(if (state.serverScanning) "Checking Proton Drive…" else "Check Proton Drive now")
                 }
                 TextButton(onClick = { state.disconnect() }) { Text("Disconnect", color = TextDim) }
             }
+            if (state.serverIsOnda && state.serverVersion.isNotEmpty() && !state.canScanAndRename) Text(
+                "Update Onda Server to ${Subsonic.WRITE_TAGS} or newer for “Check Proton Drive now”, renaming your Drive files and writing details " +
+                    "into them: in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = TextDim, fontSize = 13.sp)
             if (state.serverIsOnda) {
                 Text("Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
                     "Songs play in their original quality.", color = TextDim, fontSize = 13.sp)
@@ -1880,6 +1885,7 @@ private fun SettingsPage(ctx: Ctx) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { ctx.push(View.Rename) }) { Text("Rename files from tags") }
+                    OutlinedButton(onClick = { ctx.push(View.WriteTags) }) { Text("Write your edits into the files") }
                     OutlinedButton(onClick = { ctx.push(View.Duplicates) }) { Text("Find duplicates") }
                 }
                 Text("Names your files “Artist - Title”. You see every change first, and can undo it.", color = TextDim, fontSize = 12.sp)
@@ -3055,6 +3061,21 @@ internal fun EditDialog(state: AppState, t: Track, close: () -> Unit) {
     var lookingForCovers by remember { mutableStateOf(false) }
     var broken by remember { mutableStateOf(emptySet<String>()) }
     var link by remember { mutableStateOf("") }
+    var pictureNote by remember { mutableStateOf<String?>(null) }
+    // A picture of yours: kept in Onda's data and synced to your phone.
+    fun choosePicture() = scope.launch {
+        when (val r = FolderPicker.file(false, System.getProperty("user.home") + "/Pictures", "Cover picture")) {
+            is FolderPicker.Result.Picked -> {
+                val name = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { java.io.File(r.path).takeIf { it.length() <= 20L * 1024 * 1024 }?.readBytes() }.getOrNull()?.let(Overrides::saveOwnCover)
+                }
+                if (name != null) { cover = name; pictureNote = null } else pictureNote = "That isn't a JPEG, PNG, WebP or GIF picture up to 20 MB."
+            }
+            FolderPicker.Result.NoPicker -> pictureNote = "No file picker found on this system."
+            FolderPicker.Result.Cancelled -> {}
+            is FolderPicker.Result.Remote -> pictureNote = r.message
+        }
+    }
     fun findCovers() {
         lookingForCovers = true; covers = null
         scope.launch {
@@ -3083,15 +3104,19 @@ internal fun EditDialog(state: AppState, t: Track, close: () -> Unit) {
                     TextBox(title, { title = it }, label = { Text("Title") })
                     TextBox(artist, { artist = it }, label = { Text("Artist") })
                     TextBox(album, { album = it }, label = { Text("Album") })
-                    Text("Shown in Onda; the file isn't changed. Right-click → Restore original tags undoes it.", color = TextDim, fontSize = 12.sp)
+                    Text("Shown in Onda; Settings → Write your edits into the files puts them into the file. Right-click → Restore original tags undoes it.", color = TextDim, fontSize = 12.sp)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Art(cover ?: picked?.cover ?: t.artUri, 56)
+                        Art(Overrides.coverUri(cover) ?: picked?.cover ?: t.artUri, 56)
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text("Cover", color = TextMain)
                             Text(if (cover != null) "The one you chose" else "From the song you pick, or find one", color = TextDim, fontSize = 12.sp)
                         }
-                        TextButton(onClick = ::findCovers, enabled = !lookingForCovers) { Text("Find a cover", color = Accent) }
                     }
+                    Row {
+                        TextButton(onClick = ::findCovers, enabled = !lookingForCovers) { Text("Find a cover", color = Accent) }
+                        TextButton(onClick = { choosePicture() }) { Text("Your picture…", color = Accent) }
+                    }
+                    pictureNote?.let { Text(it, color = ErrorRed, fontSize = 12.sp) }
                     val found = covers?.filter { it.thumb !in broken }
                     when {
                         lookingForCovers -> Text("Looking on Deezer, MusicBrainz${if (state.settings.apple) " and Apple" else ""}…", color = TextDim, fontSize = 12.sp)
@@ -3108,7 +3133,7 @@ internal fun EditDialog(state: AppState, t: Track, close: () -> Unit) {
                         }
                     }
                     if (covers != null) TextBox(link, { link = it; io.github.realkhfan.onda.data.Covers.pasted(it)?.let { u -> cover = u } },
-                        label = { Text("Or paste a picture link (https)") })
+                        label = { Text("Or a picture link (https)") })
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextBox(q, { q = it }, label = { Text("Find the song online") }, onEnter = ::search, modifier = Modifier.fillMaxWidth())
@@ -3622,7 +3647,9 @@ private fun MatchSide(label: String, art: String?, title: String, artist: String
 @Composable
 private fun RenamePage(ctx: Ctx, back: (() -> Unit)?) {
     val state = ctx.state
-    val plan = remember(state.library, state.serverSongs) { Renames.plan(state.library) + io.github.realkhfan.onda.core.FileNames.plan(state.driveFiles) }
+    val plan = remember(state.library, state.serverSongs, state.proton) {
+        Renames.plan(state.library) + io.github.realkhfan.onda.core.FileNames.plan(state.driveFiles + state.ownDriveFiles)
+    }
     var result by remember { mutableStateOf<Renames.Result?>(null) }
     var busy by remember { mutableStateOf(false) }
     fun run(p: List<io.github.realkhfan.onda.core.FileNames.Rename>, undo: Boolean) {
@@ -3652,7 +3679,7 @@ private fun RenamePage(ctx: Ctx, back: (() -> Unit)?) {
         }
         if (result == null && !busy) items(plan, key = { it.id }) { r ->
             Column(Modifier.padding(24.dp, 6.dp)) {
-                if (r.id.startsWith(Navidrome.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
+                if (r.id.startsWith(Navidrome.PREFIX) || r.id.startsWith(Proton.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
                 Text(r.from, color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("→ ${r.to}", color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -3684,24 +3711,68 @@ private fun SpotifyDetailsPage(ctx: Ctx, plan: List<io.github.realkhfan.onda.cor
                         else -> {
                             OutlinedButton(onClick = { Overrides.putBack(u); undo = null; ctx.toast("Put back the details from before") }) { Text("Undo") }
                             Button(onClick = { ctx.push(View.Rename) }) { Text("Rename files from these details") }
+                            OutlinedButton(onClick = { ctx.push(View.WriteTags) }) { Text("Write them into the files") }
                         }
                     }
                 }
             }
         }
         items(plan, key = { it.from.id }) { d ->
-            val on = d.from.id in selected
-            Row(Modifier.fillMaxWidth().clickable(enabled = undo == null) { selected = if (on) selected - d.from.id else selected + d.from.id }.padding(16.dp, 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(on, { selected = if (on) selected - d.from.id else selected + d.from.id }, enabled = undo == null,
-                    colors = CheckboxDefaults.colors(checkedColor = Accent))
-                Column(Modifier.weight(1f)) {
-                    if (d.from.id.startsWith(Navidrome.PREFIX) || d.from.id.startsWith(Proton.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
-                    Text("${d.from.artist} - ${d.from.title} · ${d.from.album}", color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)
-                    Text("${d.artist} - ${d.title} · ${d.album}", color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id }
+        }
+    }
+}
+
+/** One song in a list of changed details: what it was (struck through), what it becomes, ticked to take part. */
+@Composable
+private fun DetailsRow(d: io.github.realkhfan.onda.core.SpotifyImport.Details, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!on) }.padding(16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(on, onChange, enabled = enabled, colors = CheckboxDefaults.colors(checkedColor = Accent))
+        Column(Modifier.weight(1f)) {
+            if (d.from.id.startsWith(Navidrome.PREFIX) || d.from.id.startsWith(Proton.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
+            Text("${d.from.artist} - ${d.from.title} · ${d.from.album}", color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)
+            Text("${d.artist} - ${d.title} · ${d.album}", color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/**
+ * "Write your edits into the files": songs whose edited details (by hand, a match, Spotify's) aren't in their files. Your files here
+ * are written at once (a copy first, so a failure changes nothing); Proton Drive songs by Onda Server, as new revisions Drive keeps
+ * the old ones of.
+ */
+@Composable
+private fun WriteTagsPage(ctx: Ctx, back: (() -> Unit)?) {
+    val state = ctx.state
+    val plan = remember(state.local, state.serverSongs, state.meta) { state.toWrite }
+    var selected by remember(plan) { mutableStateOf(plan.map { it.from.id }.toSet()) }
+    var busy by remember { mutableStateOf(false) }
+    var done by remember { mutableStateOf<AppState.Written?>(null) }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { Header("Write your edits into the files", "Title, artist and album, so every app sees them · the audio stays as it is", back = back) }
+        item {
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.serverIsOnda && !state.canWriteTags) Text("Update Onda Server to ${Subsonic.WRITE_TAGS} or newer to write into your Proton Drive files too: " +
+                    "in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = TextDim, fontSize = 13.sp)
+                val d = done
+                when {
+                    busy -> LinearProgressIndicator(Modifier.width(480.dp), color = Accent, trackColor = Raised)
+                    d != null -> Text(listOfNotNull(
+                        "Wrote ${d.files} files here".takeIf { d.files > 0 || d.drive == 0 },
+                        "${d.drive} Proton Drive songs go to Onda Server, which writes them in the background".takeIf { d.drive > 0 },
+                        "${d.failed.size} couldn't be written (${d.failed.take(3).joinToString()})".takeIf { d.failed.isNotEmpty() },
+                    ).joinToString(". ") + ".", color = TextMain)
+                    plan.isEmpty() -> Text("Your files already say what Onda shows.", color = TextDim)
+                    else -> Button(onClick = {
+                        busy = true
+                        state.launch { done = state.writeTags(plan.filter { it.from.id in selected }); busy = false }
+                    }, enabled = selected.isNotEmpty()) { Text("Write into ${selected.size} files") }
                 }
             }
+        }
+        if (done == null && !busy) items(plan, key = { it.from.id }) { d ->
+            DetailsRow(d, d.from.id in selected, true) { selected = if (it) selected + d.from.id else selected - d.from.id }
         }
     }
 }

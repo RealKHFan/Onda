@@ -4,7 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
@@ -41,6 +41,7 @@ class SongMenuTest {
 
     private fun assertStill(tops: List<Float>) = assertEquals(tops.drop(2).toSet().toString(), 1, tops.drop(2).toSet().size)
 
+    @OptIn(com.github.takahirom.roborazzi.ExperimentalRoborazziApi::class)
     @Test fun looks() {
         menu(10)
         com.github.takahirom.roborazzi.captureScreenRoboImage("screenshots/menu.png")

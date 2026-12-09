@@ -94,6 +94,18 @@ object Proton {
 
     fun list(cli: File, path: String): List<Node> = parseList(run(cli, 120, "filesystem", "list", path))
 
+    /** Renames a song's file in Drive in place (it keeps its id); a name differing only in case goes through a temporary one. */
+    fun rename(cli: File, s: Song, name: String): Song {
+        var path = s.path
+        if (name.equals(path.substringAfterLast('/'), ignoreCase = true)) {
+            val temp = ".onda-${System.currentTimeMillis()}-$name"
+            run(cli, 120, "filesystem", "rename", path, temp)
+            path = path.substringBeforeLast('/') + "/" + temp
+        }
+        run(cli, 120, "filesystem", "rename", path, name)
+        return s.copy(path = s.path.substringBeforeLast('/') + "/" + name, rel = (s.rel.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }) + name)
+    }
+
     fun isAudio(name: String) = name.substringAfterLast('.', "").lowercase() in AUDIO
 
     /** Every song below [folders] (folders inside folders too), by name; a folder that can't be read is skipped. */

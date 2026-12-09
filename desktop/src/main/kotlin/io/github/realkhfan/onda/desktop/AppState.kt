@@ -55,10 +55,17 @@ class AppState(private val scope: CoroutineScope) {
     /** The server is Onda Server (your Proton Drive music): set up on its own page, streams original files. Kept, so it's known before the first sync. */
     private val ondaMark = java.io.File(Store.data, "server-onda")
     var serverIsOnda by mutableStateOf(settings.server != null && ondaMark.isFile); private set
-    private fun markOnda(on: Boolean) {
+    /** Onda Server's version ("" unknown: not asked yet, or another server), kept in the same mark file. */
+    var serverVersion by mutableStateOf(if (serverIsOnda) runCatching { ondaMark.readText().trim() }.getOrDefault("") else ""); private set
+    private fun markOnda(on: Boolean, version: String = "") {
         serverIsOnda = on
-        runCatching { if (on) { Store.data.mkdirs(); ondaMark.createNewFile() } else ondaMark.delete() }
+        serverVersion = if (on) version else ""
+        runCatching { if (on) { Store.data.mkdirs(); ondaMark.writeText(version) } else ondaMark.delete() }
     }
+    /** Onda Server can look through your Drive and rename its files when asked (0.1.3 or newer). */
+    val canScanAndRename get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.SCAN_AND_RENAME)
+    /** Onda Server can write details into your Drive files (0.1.4 or newer). */
+    val canWriteTags get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.WRITE_TAGS)
     var recent by mutableStateOf(Store.recent()); private set
     var mixes by mutableStateOf(Store.mixes()); private set
     var building by mutableStateOf(setOf<Discovery.Kind>()); private set
@@ -599,12 +606,15 @@ class AppState(private val scope: CoroutineScope) {
     fun coverHash(path: String): String? = coverHashes[path] ?: runCatching { LinkSync.hashOf(java.io.File(path).readBytes()) }.getOrNull()?.also { coverHashes[path] = it }
     fun coverFiles(): Map<String, String> = (java.io.File(Store.data, "playlist_covers").listFiles().orEmpty().map { it.path } + collection.playlists.mapNotNull { it.cover } +
         listOfNotNull(settings.picture)) // your profile picture travels the same way
-        .distinct().mapNotNull { p -> coverHash(p)?.let { it to p } }.toMap()
+        .distinct().mapNotNull { p -> coverHash(p)?.let { it to p } }.toMap() +
+        // and your own pictures as song covers (named by their hash already)
+        Overrides.ownCovers().mapNotNull { h -> Overrides.coverFile(h)?.let { h to it.path } }
     /** A cover the phone sent (checked against its hash). */
     fun saveCover(hash: String, bytes: ByteArray): Boolean {
         if (LinkSync.hashOf(bytes) != hash) return false
         val dir = java.io.File(Store.data, "playlist_covers").apply { mkdirs() }
         java.io.File(dir, "$hash.img").writeBytes(bytes)
+        Overrides.putCover(hash, bytes) // it may be a song's cover: the edit naming it comes with the sync after it (a non-picture is refused there)
         return true
     }
 
@@ -828,7 +838,8 @@ class AppState(private val scope: CoroutineScope) {
      * same (the newest rename wins); playlists, likes, history and the copy in the copy folder follow ([migrateIds]).
      */
     suspend fun renameFiles(plan: List<FileNames.Rename>, at: (FileNames.Rename) -> Long = { System.currentTimeMillis() }): Renames.Result {
-        val (drive, files) = plan.partition { it.id.startsWith(Navidrome.PREFIX) }
+        val (own, rest) = plan.partition { it.id.startsWith(Proton.PREFIX) }
+        val (drive, files) = rest.partition { it.id.startsWith(Navidrome.PREFIX) }
         val raw = local.associateBy { it.id } // own tags, before the rescan gives the files their new ids
         val r = withContext(Dispatchers.IO) { Renames.apply(files) }
         Overrides.knowNames(files.filter { it.id in r.moved }.mapNotNull { p -> raw[p.id]?.let { LinkSync.nameOf(it, p.to, at(p)) } }.toMap())
@@ -839,8 +850,23 @@ class AppState(private val scope: CoroutineScope) {
             drive.filter { runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, it.id.removePrefix(Navidrome.PREFIX), it.to), readTimeoutMs = 120_000)) }.isSuccess }
         }
         if (drive.isNotEmpty()) sync()
-        return Renames.Result(r.moved + inDrive.associate { it.id to it.id }, r.failed + drive.filterNot { it in inDrive }.map { it.from },
-            r.undo + inDrive.map { FileNames.Rename(it.id, it.to, it.from) })
+        // Drive songs only this PC's own sign-in lists (no Onda Server for them): its tool renames them, ids stay.
+        val renamedHere = renameOwnDrive(own)
+        val done = inDrive + renamedHere
+        return Renames.Result(r.moved + done.associate { it.id to it.id }, r.failed + (drive + own).filterNot { it in done }.map { it.from },
+            r.undo + done.map { FileNames.Rename(it.id, it.to, it.from) })
+    }
+
+    private suspend fun renameOwnDrive(plan: List<FileNames.Rename>): List<FileNames.Rename> {
+        val cli = protonCli ?: return emptyList()
+        if (plan.isEmpty()) return emptyList()
+        val byId = proton.songs.associateBy { Proton.PREFIX + it.uid }
+        val renamed = HashMap<String, Proton.Song>()
+        withContext(Dispatchers.IO) {
+            for (p in plan) byId[p.id]?.let { s -> runCatching { Proton.rename(cli, s, p.to) }.getOrNull()?.let { renamed[s.uid] = it } }
+        }
+        if (renamed.isNotEmpty()) saveProton(proton.copy(songs = proton.songs.map { renamed[it.uid] ?: it }))
+        return plan.filter { p -> renamed.keys.any { Proton.PREFIX + it == p.id } }
     }
 
     /** Your own songs as Onda shows them, each once: files here, Onda Server's and this PC's own Proton Drive songs. */
@@ -851,8 +877,59 @@ class AppState(private val scope: CoroutineScope) {
         if (settings.kbps > 0 && !serverIsOnda) "MP3 · ${settings.kbps} kbps" else s.quality
     }
 
+    /**
+     * Songs whose edited details aren't in their files yet, for "Write details into files": your files here, and Onda Server's songs in
+     * your own Drive (0.1.4 and newer).
+     */
+    val toWrite: List<io.github.realkhfan.onda.core.SpotifyImport.Details> get() {
+        val drive = settings.server?.takeIf { canWriteTags }?.let { Subsonic.driveFiles(serverTracks, serverSongs, it.user, Navidrome.PREFIX) }.orEmpty()
+        return Overrides.toWrite(local.filter { it.id.startsWith("file:") } + drive, Overrides.meta.value) // the newest edits, also right after one
+    }
+
+    class Written(val files: Int, val drive: Int, val failed: List<String>)
+
+    /**
+     * Writes the details into the files: yours here at once (their copy in the copy folder too, so your backup gets them), Drive songs
+     * through Onda Server (it writes them in the background, as new revisions).
+     */
+    suspend fun writeTags(changes: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): Written {
+        val (drive, files) = changes.partition { it.from.id.startsWith(Navidrome.PREFIX) }
+        val dir = settings.copyDir?.let { java.io.File(it).absoluteFile }
+        val roots = settings.folders.map { java.io.File(it).absoluteFile }
+        val failed = ArrayList<String>()
+        var written = 0
+        withContext(Dispatchers.IO) {
+            for (c in files) {
+                val f = runCatching { java.io.File(java.net.URI(c.from.id)) }.getOrNull()
+                if (f == null || !TagWriter.write(f, c.title, c.artist, c.album)) { failed += c.from.title; continue }
+                written++
+                dir?.let { copyOf(f.absoluteFile, roots, it) }?.takeIf { it.isFile }?.let { copy ->
+                    // Whole first, then in its place, as the copy folder always does: a backup never sees half a song.
+                    val part = java.io.File(copy.parentFile, ".${copy.name}.part")
+                    runCatching {
+                        java.nio.file.Files.copy(f.toPath(), part.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        java.nio.file.Files.move(part.toPath(), copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    }.onFailure { part.delete() }
+                }
+            }
+        }
+        if (written > 0) rescanNow()
+        val cfg = settings.server
+        val queued = if (cfg == null) emptyList() else withContext(Dispatchers.IO) {
+            drive.filter { c ->
+                runCatching { Subsonic.unwrap(Http.get(Subsonic.writeTagsUrl(cfg, c.from.id.removePrefix(Navidrome.PREFIX), c.title, c.artist, c.album), readTimeoutMs = 30_000)) }.isSuccess
+            }
+        }
+        return Written(written, queued.size, failed + drive.filterNot { it in queued }.map { it.from.title })
+    }
+
+    /** Drive songs only this PC's own sign-in lists (with your edits), as files "Rename files" can name: a folder of their own per Drive folder. */
+    val ownDriveFiles: List<Track> get() = proton.songs.associateBy { Proton.PREFIX + it.uid }.let { songs ->
+        Overrides.apply(protonOnlyHere, meta).mapNotNull { t -> songs[t.id]?.let { s -> t.copy(folderName = "proton:" + s.path.substringBeforeLast('/')) } }
+    }
+
     /** Onda Server songs in your own Proton Drive (with your edits), as files "Rename files" can name. */
-    val driveFiles: List<Track> get() = settings.server?.takeIf { serverIsOnda }
+    val driveFiles: List<Track> get() = settings.server?.takeIf { canScanAndRename }
         ?.let { Subsonic.driveFiles(Overrides.apply(serverTracks, meta), serverSongs, it.user, Navidrome.PREFIX) }.orEmpty()
 
     /** Renames made on the phone: the same song here gets the same name (the newest rename of a song wins). */
@@ -1047,7 +1124,8 @@ class AppState(private val scope: CoroutineScope) {
         syncing = true; serverNote = null
         scope.launch {
             try {
-                markOnda(withContext(Dispatchers.IO) { Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000))) })
+                val ping = withContext(Dispatchers.IO) { Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000)) }
+                markOnda(Subsonic.isOnda(ping), Subsonic.serverVersion(ping))
                 val songs = Navidrome.songs(cfg)
                 serverSongs = songs
                 withContext(Dispatchers.IO) { Store.saveServerSongs(songs) }
@@ -1086,6 +1164,9 @@ class AppState(private val scope: CoroutineScope) {
                 serverNote = st.problem?.let { "Onda Server: $it" }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Subsonic.ApiError) {
+                // It answered, but said no: an older Onda Server doesn't know this yet (not "out of reach").
+                serverNote = Subsonic.refusal(e, serverVersion, Subsonic.SCAN_AND_RENAME, "look through your Drive on request")
             } catch (_: Exception) {
                 serverNote = "Couldn't ask Onda Server to look through your Drive: it isn't reachable right now."
             } finally {

@@ -88,6 +88,17 @@ class LinkTest {
             val (cst, cbytes) = post("/v1/cover/get", LinkCrypto.seal(link, JSONObject().put("hash", hash).put("t", System.currentTimeMillis()).toString().toByteArray(), "/v1/cover/get"), "test-phone")
             assertEquals(200, cst)
             assertTrue(LinkCrypto.open(link, cbytes!!, "/v1/cover/get#r")!!.contentEquals(photo))
+            // A picture of yours as a song's cover from the phone: kept as a song cover too, and given back once an edit uses it.
+            val pic = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(700) { (it * 5).toByte() }
+            val picHash = LinkSync.hashOf(pic)
+            assertEquals(200, call("/v1/cover/put", JSONObject().put("hash", picHash).put("data", java.util.Base64.getEncoder().encodeToString(pic))).first)
+            assertTrue(io.github.realkhfan.onda.data.Overrides.coverFile(picHash)!!.readBytes().contentEquals(pic))
+            val edited = io.github.realkhfan.onda.core.Track("file:/tmp/link-cover.mp3", "file:/tmp/link-cover.mp3", "Tides", "Lumen Trio", "", "Lumen Trio", 0, 0, "", null, "link-cover.mp3")
+            io.github.realkhfan.onda.data.Overrides.edit(edited, "Tides", "Lumen Trio", "Sea", cover = io.github.realkhfan.onda.data.Overrides.OWN_COVER + picHash)
+            val (pst, pbytes) = post("/v1/cover/get", LinkCrypto.seal(link, JSONObject().put("hash", picHash).put("t", System.currentTimeMillis()).toString().toByteArray(), "/v1/cover/get"), "test-phone")
+            assertEquals(200, pst)
+            assertTrue(LinkCrypto.open(link, pbytes!!, "/v1/cover/get#r")!!.contentEquals(pic))
+            io.github.realkhfan.onda.data.Overrides.restore(edited.id)
             // A song the phone sends lands in "Onda from phone" in the first music folder, in order only.
             val music = java.nio.file.Files.createTempDirectory("onda-music").toFile()
             val before = state.settings.folders

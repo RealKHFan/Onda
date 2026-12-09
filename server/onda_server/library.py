@@ -82,7 +82,26 @@ class Library:
         with self._lock:
             songs = list(self.songs.values())
         return {"songs": len(songs), "withDetails": sum(1 for s in songs if s.get("tagged") == s["rev"]), "scanned": self.scanned,
-                "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem}
+                "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem, "writing": sum(1 for s in songs if s.get("want"))}
+
+    def want_tags(self, sid, wanted):
+        """Details to write into the song's file (title, artist, album); the background pass writes them and uploads a new revision."""
+        s = self.songs.get(sid)
+        if s is None:
+            raise Failed("That song isn't in your library.")
+        clean = {}
+        for k in ("title", "artist", "album"):
+            v = wanted.get(k)
+            if isinstance(v, str) and v.strip():
+                if len(v) > 500 or "\0" in v:
+                    raise Failed("That's not a detail a file can hold.")
+                clean[k] = v.strip()
+        if not clean:
+            raise Failed("Nothing to write.")
+        with self._lock:
+            s["want"] = clean
+        self.save()
+        return s
 
     def _new(self, uid, path, rel, parent, node):
         s = {"id": song_id(self.owner, uid), "uid": uid, "path": path, "rel": rel, "parent": parent, "size": node.size, "rev": node.rev,
@@ -337,9 +356,10 @@ class Library:
             data = fh.read()
         return data, "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
 
-    def _write_missing(self, s, path, info):
-        """Writes what the file lacks into a copy and uploads it as the song's new revision."""
-        add = tags.missing(info, tags.from_names(s["rel"]), self._folder_cover(s["parent"]))
+    def _write_missing(self, s, path, info, want=None, missing=True):
+        """Writes what the file lacks ([missing]) and the details you asked for ([want]) into a copy, and uploads it as the song's new revision."""
+        add = tags.missing(info, tags.from_names(s["rel"]), self._folder_cover(s["parent"])) if missing else {}
+        add.update({k: v for k, v in (want or {}).items() if v != info.get(k)})
         if not add:
             return
         session = self.hub.session(self.owner)
@@ -372,7 +392,7 @@ class Library:
             self.indexing = True
             try:
                 done = 0
-                for sid in [s["id"] for s in self.list() if s.get("tagged") != s["rev"] or (s.get("cover") and not self._cover_file(s))]:
+                for sid in [s["id"] for s in self.list() if s.get("tagged") != s["rev"] or s.get("want") or (s.get("cover") and not self._cover_file(s))]:
                     if stop is not None and stop.is_set():
                         break
                     waited = 0
@@ -385,8 +405,13 @@ class Library:
                     try:
                         path = self.wait_file(s)
                         info = self._read_tags(s, path)
-                        if self.hub.store.settings(self.owner).get("writeTags", True):
-                            self._write_missing(s, path, info)
+                        want = s.get("want")
+                        missing = self.hub.store.settings(self.owner).get("writeTags", True)
+                        if missing or want:
+                            self._write_missing(s, path, info, want, missing)
+                        if want:
+                            with self._lock:
+                                s.pop("want", None)  # written (or already so); a failed upload left it for next time
                     except Failed as e:
                         if e.signed_out:
                             self.problem = str(e)

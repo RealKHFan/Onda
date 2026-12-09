@@ -43,16 +43,77 @@ object Overrides {
     /** [dir]: the app's own storage (the phone's files folder, the desktop's data folder). */
     fun load(dir: File) {
         file = File(dir, "overrides.json")
+        coverDir = File(dir, "song-covers")
         read()
+        tidyCovers()
     }
 
     fun apply(raw: List<Track>, meta: Map<String, Meta>): List<Track> =
         if (meta.isEmpty()) raw
         else raw.map { t ->
             meta[t.id]?.let { m ->
-                t.copy(title = m.title, artist = m.artist, album = m.album, albumArtist = m.artist, artUri = m.cover ?: t.artUri)
+                t.copy(title = m.title, artist = m.artist, album = m.album, albumArtist = m.artist, artUri = coverUri(m.cover) ?: t.artUri)
             } ?: t
         }
+
+    /** Songs whose details you edited and whose file says something else ([raw]: as the files say), to write into the files. */
+    fun toWrite(raw: List<Track>, meta: Map<String, Meta> = _meta.value): List<io.github.realkhfan.onda.core.SpotifyImport.Details> =
+        raw.mapNotNull { t ->
+            meta[t.id]?.takeIf { m -> m.title != t.title || m.artist != t.artist || m.album != t.album }
+                ?.let { m -> io.github.realkhfan.onda.core.SpotifyImport.Details(t, m.title, m.artist, m.album) }
+        }
+
+    /* ---------- your own pictures as covers ---------- */
+
+    /** A picture of yours as a song's cover is kept as this plus its hash; it travels between your devices by that hash. */
+    const val OWN_COVER = "onda-cover:"
+    /** How a file is named for the image loader here: "file://" on the phone, a plain path on the PC. */
+    var filePrefix = ""
+    private var coverDir: File? = null
+
+    /** What to show for an edit's cover: a link as it is, your own picture as its file here (null until it has arrived). */
+    fun coverUri(cover: String?): String? = when {
+        cover == null -> null
+        !cover.startsWith(OWN_COVER) -> cover
+        else -> coverFile(cover.removePrefix(OWN_COVER))?.let { filePrefix + it.path }
+    }
+
+    fun coverFile(hash: String): File? = coverDir?.takeIf { hash.matches(HASH) }?.let { File(it, hash) }?.takeIf { it.isFile }
+
+    /** Keeps a picture (JPEG, PNG, WebP or GIF, up to 20 MB) as a cover; returns its name for the edit, or null if it isn't one. */
+    fun saveOwnCover(bytes: ByteArray): String? {
+        if (bytes.size > 20 * 1024 * 1024 || !isPicture(bytes)) return null
+        val hash = LinkSync.hashOf(bytes)
+        return if (putCover(hash, bytes)) OWN_COVER + hash else null
+    }
+
+    /** A cover from your other device, kept only if it's the picture that was asked for. */
+    fun putCover(hash: String, bytes: ByteArray): Boolean {
+        val dir = coverDir ?: return false
+        if (!hash.matches(HASH) || LinkSync.hashOf(bytes) != hash || !isPicture(bytes)) return false
+        dir.mkdirs()
+        val f = File(dir, hash)
+        if (!f.isFile) File(dir, "$hash.part").apply { writeBytes(bytes) }.renameTo(f)
+        return f.isFile
+    }
+
+    /** The hashes of your own pictures that edits use (this device's and the other's, once synced). */
+    fun ownCovers(meta: Collection<String?> = _meta.value.values.map { it.cover }): Set<String> =
+        meta.mapNotNull { it?.takeIf { c -> c.startsWith(OWN_COVER) }?.removePrefix(OWN_COVER) }.filter { it.matches(HASH) }.toSet()
+
+    /** Pictures no edit uses any more go (an edit restored, or another cover picked). */
+    fun tidyCovers() {
+        val used = ownCovers()
+        coverDir?.listFiles()?.filter { it.name !in used }?.forEach { it.delete() }
+    }
+
+    private val HASH = Regex("[0-9a-f]{16,128}")
+
+    private fun isPicture(b: ByteArray): Boolean = b.size > 12 && (
+        (b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte()) || // JPEG
+            (b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte()) || // PNG
+            (String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(b, 8, 4, Charsets.ISO_8859_1) == "WEBP") ||
+            String(b, 0, 4, Charsets.ISO_8859_1) == "GIF8")
 
     fun replace(local: Track, r: RemoteTrack) {
         // Only a Deezer id is kept: it makes the song's link; an Apple id there would point to another song.

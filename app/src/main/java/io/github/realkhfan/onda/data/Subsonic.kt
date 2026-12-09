@@ -34,11 +34,21 @@ object Subsonic {
     }
 
     /** How Onda Server's look through your Drive folders goes ([count]: songs listed; details are read in the background). */
-    data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?)
+    /** [writing]: songs whose details still wait to be written into their files. */
+    data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?, val writing: Int = 0)
 
     fun parseScan(r: JSONObject): Scan = r.optJSONObject("scanStatus").let { o ->
         Scan(o?.optBoolean("scanning") == true, o?.optInt("count") ?: 0, o?.optBoolean("ondaIndexing") == true, o?.optInt("ondaWithDetails") ?: 0,
-            o?.str("ondaProblem"))
+            o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0)
+    }
+
+    /**
+     * Onda Server writes these details into the song's file in your Drive (in the background, as a new revision). Onda's stand-ins for
+     * missing details ("Unknown artist") are sent empty, so they never end up in a file.
+     */
+    fun writeTagsUrl(c: Config, id: String, title: String, artist: String, album: String): String {
+        fun v(s: String) = Http.enc(s.takeUnless { it == "Unknown artist" || it == "Unknown album" }.orEmpty())
+        return url(c, "ondaWriteTags", "id=${Http.enc(id)}&title=${v(title)}&artist=${v(artist)}&album=${v(album)}")
     }
 
     /** Onda Server: gives the song's file in your Drive a new name (same folder; the song keeps its id). */
@@ -96,6 +106,32 @@ object Subsonic {
 
     /** Onda Server (your Proton Drive music, set up on its own web page) says type "onda"; it streams the original files. */
     fun isOnda(r: JSONObject): Boolean = r.optString("type") == "onda"
+
+    /** The server's own version ("0.1.3"), as every Onda Server answer says; "" when it doesn't. */
+    fun serverVersion(r: JSONObject): String = r.optString("serverVersion")
+
+    /** Onda Server versions that can do more: look through Drive and rename files on request, then write details into files. */
+    const val SCAN_AND_RENAME = "0.1.3"
+    const val WRITE_TAGS = "0.1.4"
+
+    /** [version] is [min] or newer ("0.1.10" > "0.1.9"); an unknown version isn't. */
+    fun atLeast(version: String, min: String): Boolean {
+        val a = version.split('.').map { it.toIntOrNull() ?: return false }
+        val b = min.split('.').map { it.toInt() }
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return true
+    }
+
+    /**
+     * What to tell you when Onda Server said no to [what]: an older server can't do it yet (update it), else its own reason.
+     */
+    fun refusal(e: ApiError, version: String, min: String, what: String): String =
+        if (!atLeast(version, min)) "Your Onda Server${if (version.isNotEmpty()) " ($version)" else ""} can't $what yet. Update it to $min or newer: " +
+            "in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app."
+        else "Onda Server: ${e.message}"
 
     /** The inner response object; throws [ApiError] with the server's reason when it says no. */
     fun unwrap(json: String): JSONObject {

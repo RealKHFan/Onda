@@ -114,9 +114,16 @@ def write(path, add):
             easy.add_tags()
         except Exception:
             return False
+    before = _first(easy.tags.get("artist"))
     for k in ("title", "artist", "album"):
         if add.get(k):
             easy.tags[k] = add[k]
+    # The album artist follows when it was the same as the artist (else albums would stay under the old name).
+    if add.get("artist") and before and (_first(easy.tags.get("albumartist")) or "").lower() == before.lower():
+        try:
+            easy.tags["albumartist"] = add["artist"]
+        except Exception:  # noqa: BLE001 — a kind of file without that tag keeps it as it is
+            pass
     if add.get("track"):
         easy.tags["tracknumber"] = str(add["track"])
     easy.save()

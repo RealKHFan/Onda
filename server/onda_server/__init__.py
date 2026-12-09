@@ -1,2 +1,2 @@
 """Onda Server: your Proton Drive music for Onda, from a home server."""
-VERSION = "0.1.3"
+VERSION = "0.1.4"

@@ -38,6 +38,7 @@ class ProtonTest {
                   *) echo "Node not found" >&2; exit 1 ;;
                 esac ;;
               "filesystem download") printf 'fLaC-song-bytes' > "${'$'}4/$(basename "${'$'}3")" ;;
+              "filesystem rename") printf '%s -> %s\n' "${'$'}3" "${'$'}4" >> "$(dirname "${'$'}0")/renames.log" ;;
               *) echo "Unknown command" >&2; exit 1 ;;
             esac
         """.trimIndent() + "\n")
@@ -105,6 +106,7 @@ class ProtonTest {
         http.start()
         val s = onUi { AppState(CoroutineScope(ui)) }
         val cli = fakeCli()
+        SongCache.get("srv:s1")?.delete() // kept by an earlier run: it would play from there
         try {
             onUi { s.setProtonCli(cli.path).join(); s.addProtonFolder("/my-files/Music").join() }
             waitFor("Drive listed") { s.proton.songs.size == 2 && !s.protonBusy }
@@ -189,6 +191,34 @@ class ProtonTest {
             http.stop(0)
             onUi { s.disconnect(); s.removeProtonFolder("/my-files/Music").join() }
             SongCache.get("proton:v~3")?.delete()
+        }
+    }
+
+    @Test fun thisPcsOwnDriveSongsAreRenamedWithItsTool() {
+        val ui = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        fun <T> onUi(block: suspend () -> T): T = runBlocking { withContext(ui) { block() } }
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        val cli = fakeCli()
+        try {
+            onUi { s.setProtonCli(cli.path).join(); s.addProtonFolder("/my-files/Music").join() }
+            val until = System.currentTimeMillis() + 10_000
+            while (s.proton.songs.size != 2 || s.protonBusy) { assertTrue(System.currentTimeMillis() < until); Thread.sleep(50) }
+            // Named from its folders ("Night Kites/Sombrero/01 Sombrero.flac"): "Night Kites - Sombrero.flac"; the other one already fits.
+            val plan = io.github.realkhfan.onda.core.FileNames.plan(onUi { s.ownDriveFiles })
+            assertEquals(listOf("01 Sombrero.flac" to "Night Kites - Sombrero.flac"), plan.map { it.from to it.to })
+            val r = onUi { s.renameFiles(plan) }
+            assertEquals(listOf("/my-files/Music/Night Kites/Sombrero/01 Sombrero.flac -> Night Kites - Sombrero.flac"), File(cli.parentFile, "renames.log").readLines())
+            assertEquals(listOf("proton:v~6"), r.moved.keys.toList()) // the same song (Drive keeps its id)
+            assertEquals("/my-files/Music/Night Kites/Sombrero/Night Kites - Sombrero.flac", s.proton.songs.first { it.uid == "v~6" }.path)
+            assertTrue(io.github.realkhfan.onda.core.FileNames.plan(onUi { s.ownDriveFiles }).isEmpty())
+            // A name differing only in case goes through a temporary one (Drive may compare names without case).
+            val again = Proton.rename(cli, s.proton.songs.first { it.uid == "v~6" }, "night kites - sombrero.flac")
+            assertEquals("night kites - sombrero.flac", again.rel.substringAfterLast('/'))
+            val steps = File(cli.parentFile, "renames.log").readLines().drop(1)
+            assertEquals(2, steps.size)
+            assertTrue(steps[0], steps[0].contains("-> .onda-"))
+        } finally {
+            onUi { s.removeProtonFolder("/my-files/Music").join() }
         }
     }
 }

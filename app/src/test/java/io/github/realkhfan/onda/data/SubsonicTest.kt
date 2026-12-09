@@ -92,6 +92,20 @@ class SubsonicTest {
         assertEquals(listOf("Takayan - Bad Example.flac" to "takayan - Bad example.flac"),
             io.github.realkhfan.onda.core.FileNames.plan(files).map { it.from to it.to })
         assertTrue(Subsonic.renameUrl(cfg, "s1", "a b.flac").contains("/rest/ondaRename?id=s1&name=a+b.flac&u=rkf"))
+        // Onda's stand-ins for missing details never go into a file.
+        assertTrue(Subsonic.writeTagsUrl(cfg, "s1", "Tides", "Unknown artist", "Unknown album").contains("ondaWriteTags?id=s1&title=Tides&artist=&album=&u="))
+    }
+
+    @Test fun versions() {
+        assertTrue(Subsonic.atLeast("0.1.3", "0.1.3"))
+        assertTrue(Subsonic.atLeast("0.1.10", "0.1.4"))
+        assertTrue(Subsonic.atLeast("1.0", "0.1.4"))
+        assertFalse(Subsonic.atLeast("0.1.2", "0.1.3"))
+        assertFalse(Subsonic.atLeast("", "0.1.3"))
+        assertFalse(Subsonic.atLeast("0.1.x", "0.1.3"))
+        val e = Subsonic.ApiError(0, "startScan isn't supported by Onda Server.")
+        assertTrue(Subsonic.refusal(e, "0.1.2", Subsonic.SCAN_AND_RENAME, "do that").startsWith("Your Onda Server (0.1.2) can't do that yet. Update it to 0.1.3"))
+        assertEquals("Onda Server: That song isn't in your library.", Subsonic.refusal(Subsonic.ApiError(0, "That song isn't in your library."), "0.1.4", "0.1.3", "x"))
     }
 
     @Test fun scanStatus() {

@@ -351,6 +351,16 @@ object Link {
                 }
             }
         }
+        // Your own pictures as song covers (Edit details → Choose a picture), the same way, by their hash.
+        val theirCovers = Overrides.ownCovers(theirs.edits.values.map { it.cover })
+        for (h in Overrides.ownCovers(merged.edits.values.map { it.cover })) {
+            val f = Overrides.coverFile(h)
+            if (f != null && h !in theirCovers) {
+                val r = callNow("/v1/cover/put", JSONObject().put("hash", h).put("data", android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)), 30_000)
+                if (r?.status != 200) return@withContext false
+            }
+            if (f == null) callNow("/v1/cover/get", JSONObject().put("hash", h), 30_000)?.takeIf { it.status == 200 }?.bytes?.let { Overrides.putCover(h, it) }
+        }
         true
     }
 

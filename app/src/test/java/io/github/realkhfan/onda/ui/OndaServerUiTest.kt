@@ -1,7 +1,7 @@
 package io.github.realkhfan.onda.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -30,9 +30,9 @@ class OndaServerUiTest {
     private val ctx = RuntimeEnvironment.getApplication()
     private val marker get() = File(ctx.filesDir, "server_onda")
 
-    private fun connected(onda: Boolean) {
+    private fun connected(onda: Boolean, version: String = "") {
         Prefs.saveServer(ctx, Subsonic.Config("http://10.0.0.2:4747", "tim", "abc", "tok"))
-        if (onda) marker.createNewFile() else marker.delete()
+        if (onda) marker.writeText(version) else marker.delete()
         Server.load(ctx)
     }
 
@@ -87,5 +87,29 @@ class OndaServerUiTest {
         rule.setContent { ProtonScreen(emptyList(), fromServer = true, pc = null, player = null, onBack = {}, onMenu = {}, onQueue = {}, onGetAll = {}) }
         rule.onNodeWithText("No songs yet: choose your Drive folders on the server's page (Settings → Music server → Open the server page).")
             .assertIsDisplayed()
+    }
+
+    @Test fun anOlderServerIsToldToUpdateInsteadOfOfferingWhatItCant() {
+        connected(onda = true, version = "0.1.2")
+        rule.setContent { ServerSection() }
+        rule.onNodeWithText("Connected to Onda Server 0.1.2 as tim").assertIsDisplayed()
+        rule.onNodeWithText("Check Proton Drive now").assertDoesNotExist()
+        rule.onNodeWithText("Update Onda Server to 0.1.4 or newer", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun aNewServerOffersCheckingDriveNow() {
+        connected(onda = true, version = "0.1.4")
+        rule.setContent { ServerSection() }
+        rule.onNodeWithText("Check Proton Drive now").assertIsDisplayed()
+        rule.onNodeWithText("Update Onda Server", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun writingIntoDriveFilesNeedsANewerServer() {
+        val t = Track("srv:1", "srv:1", "Glass", "Dunes", "", "Dunes", 0, 0, "Music server", null, "Dunes - Glass.mp3")
+        val plan = listOf(io.github.realkhfan.onda.core.SpotifyImport.Details(t, "Glass (2024)", "Dunes", "Singles"))
+        rule.setContent { WriteTagsScreen(plan, canWrite = false, onBack = {}) }
+        rule.onNodeWithText("Update Onda Server to 0.1.4 or newer for this", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Write into 1 file").assertDoesNotExist()
+        rule.onNodeWithText("Dunes - Glass (2024) · Singles").assertIsDisplayed()
     }
 }

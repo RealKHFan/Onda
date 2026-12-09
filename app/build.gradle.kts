@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.realkhfan.onda"
         minSdk = 26
         targetSdk = 36
-        versionCode = 54
-        versionName = "0.34.0"
+        versionCode = 55
+        versionName = "0.35.0"
     }
 
     buildFeatures {

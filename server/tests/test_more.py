@@ -564,3 +564,47 @@ class ScanAndRenameTest(Base):
             with self.subTest(name=bad):
                 self.assertEqual(self.sub("ondaRename", "tim", "secret pass", id=song["id"], name=bad)[0]["status"], "failed")
         self.assertTrue(os.path.exists(os.path.join(self.drive, "Music/Artist A/Album X/01 Song One.mp3")), "nothing was renamed")
+
+
+class WriteTagsTest(Base):
+    def test_details_you_edited_go_into_the_drive_file(self):
+        self.call("POST", "/api/me", {"writeTags": False}, self.tim)  # even with "write missing details" off: you asked for these
+        self.read_library()
+        song = self.songs()["Tagged Title"]
+        r = self.sub("ondaWriteTags", "tim", "secret pass", id=song["id"], title="Tagged (Remastered)", artist="The Band", album="")[0]
+        self.assertEqual(r["status"], "ok", r)
+        until(lambda: self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaWriting"] == 0
+              and not self.call("GET", "/api/me", None, self.tim)[1]["library"]["indexing"], 60)
+        f = tags.read(os.path.join(self.drive, "Music/Band - Tagged.mp3"))
+        self.assertEqual((f["title"], f["artist"], f["album"]), ("Tagged (Remastered)", "The Band", "Tags"), "an empty album isn't written")
+        self.assertEqual(f["cover"][0], b"\xff\xd8\xff\xe0own cover", "the file's own cover stays")
+        again = self.songs()["Tagged (Remastered)"]
+        self.assertEqual(again["id"], song["id"], "a new revision of the same file: the same song")
+        with open(os.path.join(self.tmp, "uploads.log")) as fh:
+            self.assertIn("/my-files/Music/Band - Tagged.mp3", fh.read().splitlines())
+
+    def test_only_your_own_songs_and_real_details(self):
+        self.read_library()
+        self.call("POST", "/api/users", {"name": "anna", "password": "anna pass 1", "listensTo": ["tim"]}, self.tim)
+        song = self.songs()["Song One"]
+        self.assertEqual(self.sub("ondaWriteTags", "anna", "anna pass 1", id=song["id"], title="X")[0]["error"]["code"], 50)
+        self.assertEqual(self.sub("ondaWriteTags", "tim", "secret pass", id=song["id"])[0]["status"], "failed", "nothing to write")
+        self.assertEqual(self.sub("ondaWriteTags", "tim", "secret pass", id=song["id"], title="x" * 600)[0]["status"], "failed")
+        self.assertEqual(self.hub.library("tim").stats()["writing"], 0)
+
+
+class AlbumArtistTest(unittest.TestCase):
+    def test_the_album_artist_follows_a_renamed_artist_but_not_a_different_one(self):
+        d = tempfile.mkdtemp()
+        try:
+            for name, album_artist, expected in (("same.mp3", "Takayan", "takayan"), ("various.mp3", "Various Artists", "Various Artists")):
+                f = os.path.join(d, name)
+                mp3(f, title="X", artist="Takayan", album="EP")
+                from mutagen.easyid3 import EasyID3
+                e = EasyID3(f)
+                e["albumartist"] = album_artist
+                e.save()
+                self.assertTrue(tags.write(f, {"artist": "takayan"}))
+                self.assertEqual((tags.read(f)["artist"], tags.read(f)["albumArtist"]), ("takayan", expected))
+        finally:
+            shutil.rmtree(d)

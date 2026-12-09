@@ -89,10 +89,12 @@ internal fun ProtonScreen(
         player?.playItems(items.map { it.second }, at, "Proton Drive", if (fromServer) "Onda Server" else pc?.name ?: "Your PC", shuffled = false)
     }
     val scanning by Server.scanning.collectAsState()
+    val problem by Server.problem.collectAsState()
     Column(Modifier.fillMaxSize()) {
         BackTopBar("Proton Drive", onBack) {
             // Onda Server looks through your Drive now (not only at its next round); new songs show when it's done.
-            if (fromServer) IconButton(onClick = { Server.scanNow() }, enabled = !scanning) {
+            // An older server can only be listed again.
+            if (fromServer) IconButton(onClick = { if (Server.canScanAndRename()) Server.scanNow() else Server.sync() }, enabled = !scanning) {
                 Icon(Icons.Rounded.Refresh, if (scanning) "Checking Proton Drive…" else "Check Proton Drive for new songs", tint = TextDim)
             }
         }
@@ -108,6 +110,7 @@ internal fun ProtonScreen(
                     Text(
                         when {
                             fromServer && scanning -> "Onda Server is looking through your Proton Drive for new songs…"
+                            fromServer && problem != null -> problem!!
                             fromServer -> "These play from Onda Server, at home or over your VPN."
                             pc == null -> "Link your PC (Settings → Your PC) to play these."
                             reachable == null -> "Checking ${pc.name}…"

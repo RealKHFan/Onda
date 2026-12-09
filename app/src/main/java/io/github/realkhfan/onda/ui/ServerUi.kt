@@ -42,6 +42,7 @@ internal fun ServerSection() {
     val kbps by Server.kbps.collectAsState()
     val onda by Server.onda.collectAsState()
     val scanning by Server.scanning.collectAsState()
+    val version by Server.version.collectAsState()
     val links = androidx.compose.ui.platform.LocalUriHandler.current
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -83,7 +84,7 @@ internal fun ServerSection() {
             error?.let { Text(it, color = ErrorRed, fontSize = 13.sp) }
             Text("Onda keeps a login token, not your password.", color = TextDim, fontSize = 12.sp)
         } else {
-            Text("Connected to ${if (onda) "Onda Server" else c.url} as ${c.user}", color = TextMain)
+            Text("Connected to ${if (onda) "Onda Server" + version.takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty() else c.url} as ${c.user}", color = TextMain)
             Text(
                 when {
                     scanning -> "Onda Server is looking through your Proton Drive…"
@@ -105,10 +106,14 @@ internal fun ServerSection() {
                 OutlinedButton(onClick = { Server.disconnect(ctx) }) { Text("Disconnect") }
             }
             if (onda) {
-                // The server looks through Drive on its own every few hours; this asks it to now.
-                OutlinedButton(onClick = { Server.scanNow() }, enabled = !scanning) {
+                // The server looks through Drive on its own every few hours; this asks it to now (0.1.3 and newer).
+                if (Subsonic.atLeast(version, Subsonic.SCAN_AND_RENAME)) OutlinedButton(onClick = { Server.scanNow() }, enabled = !scanning) {
                     Text(if (scanning) "Checking Proton Drive…" else "Check Proton Drive now")
-                }
+                } else if (version.isNotEmpty()) Text(
+                    "Update Onda Server to ${Subsonic.WRITE_TAGS} or newer for “Check Proton Drive now”, renaming your Drive files and " +
+                        "writing details into them: in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app.",
+                    color = TextDim, fontSize = 12.sp,
+                )
                 Text(
                     "Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
                         "Songs play in their original quality.",

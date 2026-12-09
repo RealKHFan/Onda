@@ -43,10 +43,23 @@ object Server {
     val onda: StateFlow<Boolean> = _onda.asStateFlow()
     private var ondaFile: File? = null // kept, so it's known before the first sync (and with the server out of reach)
 
-    private fun setOnda(on: Boolean) {
+    /** Onda Server's version ("" unknown: not asked yet, or another server); kept in the same mark file. */
+    private val _version = MutableStateFlow("")
+    val version: StateFlow<String> = _version.asStateFlow()
+
+    private fun setOnda(on: Boolean, version: String = "") {
         _onda.value = on
-        ondaFile?.let { runCatching { if (on) it.createNewFile() else it.delete() } }
+        _version.value = if (on) version else ""
+        ondaFile?.let { runCatching { if (on) it.writeText(version) else it.delete() } }
     }
+
+    /** From what the server says when it's asked: is it Onda Server, and which version. */
+    private fun setOnda(ping: org.json.JSONObject) = setOnda(Subsonic.isOnda(ping), Subsonic.serverVersion(ping))
+
+    /** Onda Server can look through your Drive and rename its files when asked (0.1.3 or newer). */
+    fun canScanAndRename(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.SCAN_AND_RENAME)
+    /** Onda Server can write details into your Drive files (0.1.4 or newer). */
+    fun canWriteTags(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.WRITE_TAGS)
 
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
@@ -66,6 +79,7 @@ object Server {
         _kbps.value = Prefs.streamKbps(ctx)
         _songs.value = if (_config.value != null) readCache() else emptyList()
         _onda.value = _config.value != null && ondaFile?.exists() == true
+        _version.value = if (_onda.value) runCatching { ondaFile?.readText()?.trim() }.getOrNull().orEmpty() else ""
         playlistCache = File(ctx.filesDir, "server_playlists.json")
         _playlists.value = if (_config.value != null) readPlaylists() else emptyList()
     }
@@ -75,7 +89,7 @@ object Server {
         val salt = ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val cfg = Subsonic.Config(Subsonic.normalizeUrl(url), user.trim(), salt, Subsonic.token(password, salt))
         return try {
-            withContext(Dispatchers.IO) { setOnda(Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"))))) }
+            withContext(Dispatchers.IO) { setOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping")))) }
             Prefs.saveServer(ctx, cfg)
             _config.value = cfg
             sync()
@@ -134,7 +148,7 @@ object Server {
             _syncing.value = true
             _problem.value = null
             try {
-                withContext(Dispatchers.IO) { setOnda(Subsonic.isOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000)))) }
+                withContext(Dispatchers.IO) { setOnda(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000))) }
                 val all = LinkedHashMap<String, Subsonic.Song>()
                 var offset = 0
                 while (true) {
@@ -196,6 +210,9 @@ object Server {
                 st.problem?.let { _problem.value = "Onda Server: $it" }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Subsonic.ApiError) {
+                // It answered, but said no: an older Onda Server doesn't know this yet (not "out of reach").
+                _problem.value = Subsonic.refusal(e, _version.value, Subsonic.SCAN_AND_RENAME, "look through your Drive on request")
             } catch (_: Exception) {
                 _problem.value = "Couldn't ask Onda Server to look through your Drive: it isn't reachable right now."
             } finally {
@@ -209,6 +226,14 @@ object Server {
         val cfg = _config.value ?: return false
         return withContext(Dispatchers.IO) {
             runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, id.removePrefix(PREFIX), name), readTimeoutMs = 120_000)) }.isSuccess
+        }
+    }
+
+    /** Onda Server writes these details into the song's file in your Drive, in the background; false if it said no or couldn't be reached. */
+    suspend fun writeTags(id: String, title: String, artist: String, album: String): Boolean {
+        val cfg = _config.value ?: return false
+        return withContext(Dispatchers.IO) {
+            runCatching { Subsonic.unwrap(Http.get(Subsonic.writeTagsUrl(cfg, id.removePrefix(PREFIX), title, artist, album), readTimeoutMs = 30_000)) }.isSuccess
         }
     }
 

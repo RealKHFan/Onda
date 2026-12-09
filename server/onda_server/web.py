@@ -243,7 +243,20 @@ def make_handler(store, hub):
                 lib = hub.library(user)
                 stats = lib.stats()
                 return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": stats["songs"], "ondaIndexing": stats["indexing"],
-                                                "ondaWithDetails": stats["withDetails"], "ondaProblem": stats["problem"]})
+                                                "ondaWithDetails": stats["withDetails"], "ondaProblem": stats["problem"],
+                                                "ondaWriting": stats["writing"]})
+            if method == "ondaWriteTags":
+                # Write details into a file: only songs in your own Drive. Queued; the background pass writes and uploads them.
+                lib = hub.library(user)
+                if not lib.get(q.get("id")):
+                    return self._sub_err(50, "Only songs in your own Proton Drive can be changed.")
+                try:
+                    lib.want_tags(q["id"], q)
+                except Failed as e:
+                    return self._sub_err(0, str(e))
+                hub.work(user)
+                return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": lib.stats()["songs"],
+                                                "ondaWriting": lib.stats()["writing"]})
             if method == "ondaRename":
                 # Rename files: only songs in your own Drive (not ones another user shares with you).
                 lib = hub.library(user)

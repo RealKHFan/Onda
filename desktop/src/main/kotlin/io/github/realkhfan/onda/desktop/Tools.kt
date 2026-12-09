@@ -60,6 +60,36 @@ object Renames {
     }
 }
 
+/** Details you edited, written into your own song files (title, artist, album). */
+object TagWriter {
+    /** Placeholders Onda shows for missing details: never written into a file. */
+    private val PLACEHOLDERS = setOf("", "Unknown artist", "Unknown album")
+
+    /**
+     * Into a copy next to the file first, which then takes the file's place in one step: a failure (a file the tag library can't
+     * write, a full disk) leaves the song as it was. The audio isn't touched.
+     */
+    fun write(f: File, title: String, artist: String, album: String): Boolean {
+        if (!f.isFile) return false
+        val tmp = File(f.parentFile, ".onda-tags-${f.name}")
+        return runCatching {
+            Files.copy(f.toPath(), tmp.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            val af = org.jaudiotagger.audio.AudioFileIO.read(tmp)
+            val tag = af.tagOrCreateAndSetDefault
+            if (title !in PLACEHOLDERS) tag.setField(org.jaudiotagger.tag.FieldKey.TITLE, title)
+            // The album artist follows when it was the same as the artist (else albums would stay under the old name).
+            val before = tag.getFirst(org.jaudiotagger.tag.FieldKey.ARTIST)
+            if (artist !in PLACEHOLDERS && before.isNotBlank() && tag.getFirst(org.jaudiotagger.tag.FieldKey.ALBUM_ARTIST).equals(before, ignoreCase = true))
+                tag.setField(org.jaudiotagger.tag.FieldKey.ALBUM_ARTIST, artist)
+            if (artist !in PLACEHOLDERS) tag.setField(org.jaudiotagger.tag.FieldKey.ARTIST, artist)
+            if (album !in PLACEHOLDERS) tag.setField(org.jaudiotagger.tag.FieldKey.ALBUM, album)
+            af.commit()
+            Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            true
+        }.getOrElse { tmp.delete(); false }
+    }
+}
+
 /** Imports a Spotify data export (ZIP or its JSON files) or Exportify CSVs into playlists, likes, Want to listen and history. */
 object SpotifyImports {
     class State(val running: Boolean = false, val done: Int = 0, val total: Int = 0, val result: String? = null, val error: String? = null)

@@ -16,6 +16,7 @@ object AppData {
         Prefs.watch(c)
         MusicLibrary.load(c)
         PlaylistStore.load(c)
+        Overrides.filePrefix = "file://" // the image loader takes your own cover pictures as file links
         Overrides.load(c.filesDir)
         Lrclib.init(c.cacheDir)
         Server.load(c)

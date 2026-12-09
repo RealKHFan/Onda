@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -276,6 +277,19 @@ internal fun EditDetailsDialog(t: Track, apple: Boolean, onDismiss: () -> Unit) 
     var covers by remember { mutableStateOf<List<io.github.realkhfan.onda.data.Covers.Cover>?>(null) }
     var broken by remember { mutableStateOf(emptySet<String>()) }
     var link by remember { mutableStateOf("") }
+    var pictureNote by remember { mutableStateOf<String?>(null) }
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val pictureScope = androidx.compose.runtime.rememberCoroutineScope()
+    // A picture of yours (photo picker: Onda sees only the one you pick); kept in Onda's files and synced to your PC.
+    val pickPicture = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) pictureScope.launch {
+            val name = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { appCtx.contentResolver.openInputStream(uri)?.use { it.readUpTo(20 * 1024 * 1024) } }.getOrNull()
+                    ?.let(io.github.realkhfan.onda.data.Overrides::saveOwnCover)
+            }
+            if (name != null) { cover = name; pictureNote = null } else pictureNote = "That isn't a JPEG, PNG, WebP or GIF picture up to 20 MB."
+        }
+    }
     LaunchedEffect(coverRound) {
         if (coverRound == 0) return@LaunchedEffect
         covers = null
@@ -298,15 +312,23 @@ internal fun EditDetailsDialog(t: Track, apple: Boolean, onDismiss: () -> Unit) 
                 item { OutlinedTextField(title, { title = it }, singleLine = true, label = { Text("Title") }, modifier = Modifier.fillMaxWidth()) }
                 item { OutlinedTextField(artist, { artist = it }, singleLine = true, label = { Text("Artist") }, modifier = Modifier.fillMaxWidth()) }
                 item { OutlinedTextField(album, { album = it }, singleLine = true, label = { Text("Album") }, modifier = Modifier.fillMaxWidth()) }
-                item { Text("Shown in Onda; the file isn't changed. ⋮ → Restore original tags undoes it.", color = TextDim, fontSize = 12.sp) }
+                item { Text("Shown in Onda; Settings → Write edits into your Drive files puts them into Drive songs. ⋮ → Restore original tags undoes it.", color = TextDim, fontSize = 12.sp) }
                 item {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Art(cover ?: picked?.cover ?: t.artUri, 56.dp)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text("Cover", color = TextMain)
-                            Text(if (cover != null) "The one you chose" else "From the song you pick below, or find one", color = TextDim, fontSize = 12.sp)
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Art(io.github.realkhfan.onda.data.Overrides.coverUri(cover) ?: picked?.cover ?: t.artUri, 56.dp)
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text("Cover", color = TextMain)
+                                Text(if (cover != null) "The one you chose" else "From the song you pick below, or find one", color = TextDim, fontSize = 12.sp)
+                            }
                         }
-                        TextButton(onClick = { coverRound++ }) { Text("Find a cover", color = Accent) }
+                        Row {
+                            TextButton(onClick = { coverRound++ }) { Text("Find a cover", color = Accent) }
+                            TextButton(onClick = {
+                                pickPicture.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }) { Text("Your picture", color = Accent) }
+                        }
+                        pictureNote?.let { Text(it, color = ErrorRed, fontSize = 12.sp) }
                     }
                 }
                 if (coverRound > 0) item {
@@ -328,7 +350,7 @@ internal fun EditDetailsDialog(t: Track, apple: Boolean, onDismiss: () -> Unit) 
                             }
                         }
                         OutlinedTextField(link, { link = it; io.github.realkhfan.onda.data.Covers.pasted(it)?.let { u -> cover = u } }, singleLine = true,
-                            label = { Text("Or paste a picture link (https)") }, modifier = Modifier.fillMaxWidth())
+                            label = { Text("Or a picture link (https)") }, modifier = Modifier.fillMaxWidth())
                     }
                 }
                 item {

@@ -171,28 +171,15 @@ class PlaybackService : MediaLibraryService() {
             }))
     }
 
-    /** The songs still to come, in play order (as [max] timeline indexes): what the PC's queue panel shows and changes. */
-    private fun upcoming(p: Player, max: Int = Int.MAX_VALUE): List<Int> {
-        val t = p.currentTimeline
-        if (t.isEmpty) return emptyList()
-        val out = ArrayList<Int>()
-        var i = t.getNextWindowIndex(p.currentMediaItemIndex, Player.REPEAT_MODE_OFF, p.shuffleModeEnabled)
-        while (i != androidx.media3.common.C.INDEX_UNSET && out.size < max) { out += i; i = t.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, p.shuffleModeEnabled) }
-        return out
-    }
+    private fun upcoming(p: Player, max: Int = Int.MAX_VALUE) = PcTakeover.upcoming(p, max)
 
     /** The PC controls this phone, hands over, or started playing itself. */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun onPcMessage(m: JSONObject, p: Player) {
         val player = exo ?: return
         if (m.optBoolean("handover") && m.optBoolean("started")) {
-            // The PC already plays what this phone played (the song and the next 50 it knew): pause here and be its remote. A longer
-            // queue's rest goes after them there. Heard once, from the inbox or the answer to a report, whichever comes first.
-            val id = m.optLong("id")
-            if (id != 0L && id == handedOver) return
-            handedOver = id
-            val rest = upcoming(player).drop(50).map(player::getMediaItemAt)
-            p.pause()
+            // The PC already plays what this phone played: pause here, be its remote; a longer queue's rest goes after it there.
+            val rest = PcTakeover.take(m.optLong("id"), player) ?: return
             if (!Remote.on.value) Remote.start()
             if (rest.isNotEmpty()) scope.launch { Link.addThere(RemotePlayer.queueOf(rest, 0), next = false) }
             return
@@ -235,7 +222,6 @@ class PlaybackService : MediaLibraryService() {
         reportSoon()
     }
     private var crossfade: Crossfade? = null
-    private var handedOver = 0L // the PC's last "this PC plays now", so it's acted on once
     private var remotePlayer: RemotePlayer? = null
     private var lastId: String? = null
     private var lastPos = 0L

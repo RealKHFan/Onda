@@ -35,11 +35,15 @@ class LinkClientTest {
         var token = ""
         val pcCover = ByteArray(3000) { (it % 251).toByte() }
         val pcCoverHash = LinkSync.hashOf(pcCover)
-        val covers = HashMap<String, ByteArray>().apply { put(pcCoverHash, pcCover) }
+        // A picture of yours the PC uses as a song's cover (Edit details → Your picture): it comes here by its hash.
+        val pcPicture = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(500) { (it * 3).toByte() }
+        val pcPictureHash = LinkSync.hashOf(pcPicture)
+        val covers = HashMap<String, ByteArray>().apply { put(pcCoverHash, pcCover); put(pcPictureHash, pcPicture) }
         val songFile = ByteArray(1_300_000) { (it * 31 % 256).toByte() }
         var pcSnapshot = LinkSync.Snapshot(playlists = listOf(LinkSync.Playlist("pc-pl", "On the PC", "", listOf(LinkSync.Song("dz:2", "Tides", "Lumen Trio")), cover = pcCoverHash, folder = "pc-f")),
             folders = listOf(LinkSync.Folder("pc-f", "From the PC")),
             catalog = listOf(RemoteTrack(2, "Tides", "Lumen Trio", "Sea", null, null, 200)), blocked = listOf("someone"),
+            edits = mapOf("=velvet hours|paper moon#paper moon" to LinkSync.Edit("Paper Moon", "Velvet Hours", "Moons", Overrides.OWN_COVER + pcPictureHash, 0, 1)),
             // What played last on the PC, later than anything here: this phone picks it up (paused) at the same moment.
             last = LinkSync.LastPlay(LinkSync.Queue(listOf(LinkSync.Song("dz:2", "Tides", "Lumen Trio")),
                 listOf(RemoteTrack(2, "Tides", "Lumen Trio", "Sea", null, "https://example.invalid/p.mp3", 200)), 42_000, 0, false, 1), System.currentTimeMillis()))
@@ -104,6 +108,7 @@ class LinkClientTest {
             assertEquals("pc-f", fromPc.folder)
             assertEquals(pcCoverHash, LinkSync.hashOf(java.io.File(fromPc.cover!!).readBytes()))
             assertEquals(listOf("From the PC"), PlaylistStore.folders.value.map { it.name })
+            assertTrue(Overrides.coverFile(pcPictureHash)!!.readBytes().contentEquals(pcPicture)) // the PC's own cover picture is here now
             // A song played straight from the PC: read in pieces, every byte right.
             val src = io.github.realkhfan.onda.player.LinkDataSource()
             val uri = android.net.Uri.parse(io.github.realkhfan.onda.player.LinkDataSource.uriFor(LinkSync.Song(null, "Glass", "Other Band")))
