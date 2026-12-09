@@ -1768,9 +1768,10 @@ internal fun MusicServerSettings(state: AppState) {
                 }
                 TextButton(onClick = { state.disconnect() }) { Text("Disconnect", color = TextDim) }
             }
-            if (state.serverIsOnda && state.serverVersion.isNotEmpty() && !state.canScanAndRename) Text(
-                "Update Onda Server to ${Subsonic.WRITE_TAGS} or newer for “Check Proton Drive now”, renaming your Drive files and writing details " +
-                    "into them: in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = TextDim, fontSize = 13.sp)
+            if (state.serverIsOnda && state.serverVersion.isNotEmpty() && !state.canRenameLater) Text(
+                "Update Onda Server to ${Subsonic.RENAME_LATER} or newer: it renames your Drive files in the background (also when Onda is " +
+                    "closed), checks Proton Drive on request and writes details into your files. In CasaOS, pull " +
+                    "ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = TextDim, fontSize = 13.sp)
             if (state.serverIsOnda) {
                 Text("Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
                     "Songs play in their original quality.", color = TextDim, fontSize = 13.sp)
@@ -3650,14 +3651,15 @@ private fun RenamePage(ctx: Ctx, back: (() -> Unit)?) {
     val plan = remember(state.library, state.serverSongs, state.proton) {
         Renames.plan(state.library) + io.github.realkhfan.onda.core.FileNames.plan(state.driveFiles + state.ownDriveFiles)
     }
-    var result by remember { mutableStateOf<Renames.Result?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    // Kept in the app's state: it carries on when you go elsewhere, and shows here again when you come back.
+    val result = state.renamed
+    val running = state.renaming
+    val busy = running != null
     fun run(p: List<io.github.realkhfan.onda.core.FileNames.Rename>, undo: Boolean) {
-        busy = true
+        if (busy) return
         state.launch {
             val r = state.renameFiles(p)
-            result = if (undo) null else r
-            busy = false
+            state.renamed = if (undo) null else r
             ctx.toast(if (undo) "Old names restored" else "Renamed ${r.moved.size} files")
         }
     }
@@ -3667,10 +3669,27 @@ private fun RenamePage(ctx: Ctx, back: (() -> Unit)?) {
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val r = result
                 when {
-                    busy -> LinearProgressIndicator(Modifier.width(480.dp), color = Accent, trackColor = Raised)
+                    running != null -> {
+                        Text(
+                            when {
+                                running.done < running.total -> "Renaming ${running.done} of ${running.total}… You can go elsewhere: it carries on."
+                                running.onServer > 0 -> "Onda Server renames ${running.onServer} more in your Drive (a few seconds each). It carries on when you close Onda."
+                                else -> "Finishing…"
+                            },
+                            color = TextMain,
+                        )
+                        LinearProgressIndicator(
+                            { if (running.total == 0) 0f else (running.done - running.onServer).coerceAtLeast(0).toFloat() / running.total },
+                            Modifier.width(480.dp), color = Accent, trackColor = Raised,
+                        )
+                    }
                     r != null -> {
                         Text("Renamed ${r.moved.size} files." + if (r.failed.isEmpty()) "" else " ${r.failed.size} couldn't be renamed (name taken or folder read-only).", color = TextMain)
-                        if (r.undo.isNotEmpty()) OutlinedButton(onClick = { run(r.undo, undo = true) }) { Text("Undo") }
+                        state.renameNote?.let { Text(it, color = TextDim, fontSize = 13.sp) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (r.undo.isNotEmpty()) OutlinedButton(onClick = { run(r.undo, undo = true) }) { Text("Undo") }
+                            if (plan.isNotEmpty()) TextButton(onClick = { state.renamed = null }) { Text("See what's left (${plan.size})") }
+                        }
                     }
                     plan.isEmpty() -> Text("All your files are already named after their details.", color = TextDim)
                     else -> Button(onClick = { run(plan, undo = false) }) { Text("Rename ${plan.size} files") }

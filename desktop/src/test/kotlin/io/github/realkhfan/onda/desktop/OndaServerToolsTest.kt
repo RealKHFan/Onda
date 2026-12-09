@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import io.github.realkhfan.onda.core.FileNames
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -28,8 +29,14 @@ class OndaServerToolsTest {
         val statusCalls = AtomicInteger()
         var scanned = false
         val renamed = Collections.synchronizedList(ArrayList<String>())
-        fun song(id: String, title: String, artist: String, path: String, owner: String, suffix: String = "mp3", kbps: Int = 320) =
-            """{"id":"$id","title":"$title","artist":"$artist","album":"A","duration":200,"ondaDriveId":"v~$id","path":"$path","suffix":"$suffix","bitRate":$kbps,"parent":"$owner"}"""
+        // What the server renamed (its list shows the new names); 0.1.5 queues them and does one each time it's asked how far it is.
+        val names = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val queue = Collections.synchronizedList(ArrayList<Pair<String, String>>())
+        var failedInQueue = 0
+        fun song(id: String, title: String, artist: String, path: String, owner: String, suffix: String = "mp3", kbps: Int = 320): String {
+            val now = names[id]?.let { n -> path.substringBeforeLast('/', "").let { if (it.isEmpty()) n else "$it/$n" } } ?: path
+            return """{"id":"$id","title":"$title","artist":"$artist","album":"A","duration":200,"ondaDriveId":"v~$id","path":"$now","suffix":"$suffix","bitRate":$kbps,"parent":"$owner"}"""
+        }
         val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var version = "0.1.4"
         val written = Collections.synchronizedList(ArrayList<String>())
@@ -46,8 +53,16 @@ class OndaServerToolsTest {
                 ).joinToString(",") + "]}") else ok(""","searchResult3":{"song":[]}""")
                 "getPlaylists" -> ok(""","playlists":{"playlist":[]}""")
                 // Still looking the first two times it's asked, then done (and the new song is listed).
-                "getScanStatus" -> (statusCalls.incrementAndGet() >= 3).let { done -> scanned = done; ok(""","scanStatus":{"scanning":${!done},"count":${if (done) 4 else 3}}""") }
-                "ondaRename" -> { renamed += "${q["id"]}:${q["name"]}"; ok(""","song":{}""") }
+                "getScanStatus" -> if (queue.isNotEmpty()) {
+                    val (id, name) = queue.removeAt(0)
+                    if ("(edit)" in name) failedInQueue++ else names[id] = name // a name taken meanwhile
+                    ok(""","scanStatus":{"scanning":false,"count":4,"ondaRenaming":${queue.size},"ondaRenameFailed":$failedInQueue}""")
+                } else (statusCalls.incrementAndGet() >= 3).let { done -> scanned = done; ok(""","scanStatus":{"scanning":${!done},"count":${if (done) 4 else 3}}""") }
+                "ondaRename" -> {
+                    renamed += "${q["id"]}:${q["name"]}" + if (q["queue"] == "1") " (queued)" else ""
+                    if (q["queue"] == "1") { queue += q.getValue("id") to q.getValue("name"); ok(""","scanStatus":{"ondaRenaming":${queue.size}}""") }
+                    else { names[q.getValue("id")] = q.getValue("name"); ok(""","song":{}""") }
+                }
                 "ondaWriteTags" -> { written += "${q["id"]}:${q["title"]}|${q["artist"]}|${q["album"]}"; ok(""","scanStatus":{"ondaWriting":1}""") }
                 "startScan" -> if (version == "0.1.2") failed("startScan isn't supported by Onda Server.") else ok(""","scanStatus":{"scanning":true,"count":3}""")
                 else -> ok("")
@@ -90,6 +105,29 @@ class OndaServerToolsTest {
             assertEquals(1, w.drive)
             assertEquals(listOf("s2:Glass (2024)|Dunes|Singles"), written.toList())
             io.github.realkhfan.onda.data.Overrides.restore(glass.id)
+
+            // 0.1.5: all renames are handed over at once; the server works through them while Onda only asks how far it is.
+            waitFor("no sync running") { !s.syncing }
+            version = "0.1.5"
+            onUi { s.sync() }
+            waitFor("newer server known") { s.serverVersion == "0.1.5" && !s.syncing }
+            assertTrue(s.canRenameLater)
+            s.renamePollMs = 300
+            renamed.clear()
+            val later = listOf(
+                FileNames.Rename("srv:s2", "Dunes - Glass.mp3", "Dunes - Glass (live).mp3"),
+                FileNames.Rename("srv:s4", "Arrival - Late.mp3", "Arrival - Late (edit).mp3"),
+            )
+            val job = CoroutineScope(ui).async { s.renameFiles(later) }
+            var sawServerWorking = false
+            waitFor("renamed on the server") { sawServerWorking = sawServerWorking || (s.renaming?.onServer ?: 0) > 0; job.isCompleted }
+            assertTrue(sawServerWorking)
+            val r2 = runBlocking { job.await() }
+            assertEquals(listOf("s2:Dunes - Glass (live).mp3 (queued)", "s4:Arrival - Late (edit).mp3 (queued)"), renamed.toList())
+            assertEquals(listOf("srv:s2"), r2.undo.map { it.id }) // only what the list shows renamed
+            assertEquals(listOf("Arrival - Late.mp3"), r2.failed)
+            assertEquals(null, s.renaming)
+            assertEquals(null, s.renameNote)
 
             // An older server: it answers, but can't; Onda says so (not "out of reach") and offers none of it.
             waitFor("no sync running") { !s.syncing }

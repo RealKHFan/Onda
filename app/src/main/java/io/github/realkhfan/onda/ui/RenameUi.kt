@@ -12,9 +12,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +33,7 @@ import io.github.realkhfan.onda.core.FileNames
 import io.github.realkhfan.onda.core.SpotifyImport
 import io.github.realkhfan.onda.data.Overrides
 import io.github.realkhfan.onda.core.Track
+import io.github.realkhfan.onda.data.RenameJob
 import io.github.realkhfan.onda.data.Renamer
 import io.github.realkhfan.onda.data.Server
 import kotlinx.coroutines.launch
@@ -45,41 +48,18 @@ internal fun RenameScreen(
     folders: List<String>,
     onBack: () -> Unit,
     onReAddFolder: () -> Unit,
-    onRescan: () -> Unit,
     /** Onda Server songs in your own Proton Drive, renamed there through the server. */
     driveTracks: List<Track> = emptyList(),
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val job by RenameJob.state.collectAsState()
+    val busy = job.running
     val readOnly = remember(folders) { folders.filterNot { Renamer.canWrite(ctx, it) } }
     val writable = remember(localTracks, readOnly) { localTracks.filter { t -> readOnly.none { t.id.startsWith(it) } } }
     val plan = remember(writable, driveTracks) { FileNames.plan(writable + driveTracks) }
     var selected by remember(plan) { mutableStateOf(plan.map { it.id }.toSet()) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var undo by remember { mutableStateOf<List<FileNames.Rename>>(emptyList()) }
 
-    fun run(changes: List<FileNames.Rename>, undoing: Boolean) {
-        busy = true
-        scope.launch {
-            val (drive, files) = changes.partition { it.id.startsWith(Server.PREFIX) }
-            val r = Renamer.apply(ctx, files)
-            val inDrive = drive.filter { Server.rename(it.id, it.to) }
-            if (drive.isNotEmpty()) Server.sync()
-            undo = if (undoing) emptyList() else r.undo + inDrive.map { FileNames.Rename(it.id, it.to, it.from) }
-            val renamed = r.renamed + inDrive.size
-            val failed = r.failed.size + drive.size - inDrive.size
-            message = buildString {
-                append(
-                    if (undoing) "Put back $renamed old ${if (renamed == 1) "name" else "names"}."
-                    else "Renamed $renamed ${if (renamed == 1) "file" else "files"}.",
-                )
-                if (failed > 0) append(" $failed couldn't be renamed and kept their names.")
-            }
-            busy = false
-            onRescan()
-        }
-    }
+    fun run(changes: List<FileNames.Rename>, undoing: Boolean) = RenameJob.start(ctx, changes, undoing)
 
     Column(Modifier.fillMaxSize()) {
         BackTopBar("Rename files", onBack)
@@ -97,15 +77,22 @@ internal fun RenameScreen(
                 )
                 OutlinedButton(onClick = onReAddFolder) { Text("Re-add folder") }
             }
-            message?.let { Text(it, color = TextMain, fontSize = 13.sp) }
+            if (busy) {
+                Text(renameProgress(job), color = TextMain, fontSize = 13.sp)
+                LinearProgressIndicator(
+                    progress = { if (job.total == 0) 0f else (job.done - job.onServer).coerceAtLeast(0).toFloat() / job.total },
+                    Modifier.fillMaxWidth(), color = Accent,
+                )
+            }
+            job.message?.let { Text(it, color = TextMain, fontSize = 13.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (plan.isNotEmpty()) {
                     Button(onClick = { run(plan.filter { it.id in selected }, undoing = false) }, enabled = !busy && selected.isNotEmpty()) {
                         Text(if (busy) "Renaming…" else "Rename ${songCount(selected.size).replace("song", "file")}")
                     }
                 }
-                if (undo.isNotEmpty()) {
-                    OutlinedButton(onClick = { run(undo, undoing = true) }, enabled = !busy) { Text("Undo") }
+                if (job.undo.isNotEmpty()) {
+                    OutlinedButton(onClick = { run(job.undo, undoing = true) }, enabled = !busy) { Text("Undo") }
                 }
             }
             if (plan.isEmpty() && !busy) {
@@ -229,4 +216,11 @@ internal fun WriteTagsScreen(plan: List<SpotifyImport.Details>, canWrite: Boolea
             }
         }
     }
+}
+
+/** What "Rename files" is doing right now, for the screen and Settings. */
+internal fun renameProgress(s: RenameJob.State): String = when {
+    s.done < s.total -> "Renaming ${s.done} of ${s.total}… You can leave this screen: it carries on."
+    s.onServer > 0 -> "Onda Server renames ${s.onServer} more in your Drive (a few seconds each). It carries on when you leave or close Onda."
+    else -> "Finishing…"
 }

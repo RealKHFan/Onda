@@ -66,6 +66,8 @@ class AppState(private val scope: CoroutineScope) {
     val canScanAndRename get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.SCAN_AND_RENAME)
     /** Onda Server can write details into your Drive files (0.1.4 or newer). */
     val canWriteTags get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.WRITE_TAGS)
+    /** Onda Server takes a whole list of renames at once and works through it by itself (0.1.5 or newer). */
+    val canRenameLater get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.RENAME_LATER)
     var recent by mutableStateOf(Store.recent()); private set
     var mixes by mutableStateOf(Store.mixes()); private set
     var building by mutableStateOf(setOf<Discovery.Kind>()); private set
@@ -838,23 +840,79 @@ class AppState(private val scope: CoroutineScope) {
      * same (the newest rename wins); playlists, likes, history and the copy in the copy folder follow ([migrateIds]).
      */
     suspend fun renameFiles(plan: List<FileNames.Rename>, at: (FileNames.Rename) -> Long = { System.currentTimeMillis() }): Renames.Result {
-        val (own, rest) = plan.partition { it.id.startsWith(Proton.PREFIX) }
-        val (drive, files) = rest.partition { it.id.startsWith(Navidrome.PREFIX) }
-        val raw = local.associateBy { it.id } // own tags, before the rescan gives the files their new ids
-        val r = withContext(Dispatchers.IO) { Renames.apply(files) }
-        Overrides.knowNames(files.filter { it.id in r.moved }.mapNotNull { p -> raw[p.id]?.let { LinkSync.nameOf(it, p.to, at(p)) } }.toMap())
-        if (files.isNotEmpty()) { rescanNow(); migrateIds(r.moved) }
-        // Onda Server renames these in your Proton Drive; a renamed song keeps its id there.
-        val cfg = settings.server
-        val inDrive = if (cfg == null) emptyList() else withContext(Dispatchers.IO) {
-            drive.filter { runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, it.id.removePrefix(Navidrome.PREFIX), it.to), readTimeoutMs = 120_000)) }.isSuccess }
+        renaming = Renaming(0, plan.size)
+        renameNote = null
+        try {
+            val (own, rest) = plan.partition { it.id.startsWith(Proton.PREFIX) }
+            val (drive, files) = rest.partition { it.id.startsWith(Navidrome.PREFIX) }
+            val raw = local.associateBy { it.id } // own tags, before the rescan gives the files their new ids
+            val r = withContext(Dispatchers.IO) { Renames.apply(files) }
+            Overrides.knowNames(files.filter { it.id in r.moved }.mapNotNull { p -> raw[p.id]?.let { LinkSync.nameOf(it, p.to, at(p)) } }.toMap())
+            if (files.isNotEmpty()) { rescanNow(); migrateIds(r.moved) }
+            progress(files.size)
+            // Onda Server renames these in your Proton Drive; a renamed song keeps its id there. 0.1.5 and newer take them all at
+            // once and carry on by themselves (a few seconds each); older ones one by one while Onda waits.
+            val cfg = settings.server
+            val later = canRenameLater
+            val sent = ArrayList<FileNames.Rename>()
+            if (cfg != null) for (p in drive) {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, p.id.removePrefix(Navidrome.PREFIX), p.to, later), readTimeoutMs = if (later) 30_000 else 120_000)) }.isSuccess
+                }
+                if (ok) sent += p
+                progress(1, onServer = if (later) sent.size else 0)
+            }
+            val stuck = if (later && sent.isNotEmpty() && cfg != null) waitForServerRenames(cfg) else null
+            var listed = true
+            if (drive.isNotEmpty()) {
+                while (syncing) delay(200) // a sync already running may list the old names
+                sync()
+                while (syncing) delay(200)
+                listed = serverNote == null
+            }
+            val left = renaming?.onServer ?: 0
+            // Which Drive files have their new name, as the server's list shows them now; those still queued there aren't failures.
+            val inDrive = if (listed) Subsonic.renamed(serverSongs, Navidrome.PREFIX, sent) else emptyList()
+            val refused = drive.filterNot { it in sent } + if (listed && left == 0) sent.filterNot { it in inDrive } else emptyList()
+            renameNote = when {
+                left > 0 -> "Onda Server still renames $left in your Drive" + (stuck?.let { " once this is solved: $it" } ?: ", also when Onda is closed.")
+                !listed -> "Your server's list couldn't be read again to show the Drive renames: press Sync now."
+                else -> null
+            }
+            // Drive songs only this PC's own sign-in lists (no Onda Server for them): its tool renames them, ids stay.
+            val renamedHere = renameOwnDrive(own)
+            val done = inDrive + renamedHere
+            return Renames.Result(r.moved + done.associate { it.id to it.id }, r.failed + (refused + own.filterNot { it in renamedHere }).map { it.from },
+                r.undo + done.map { FileNames.Rename(it.id, it.to, it.from) })
+        } finally {
+            renaming = null
         }
-        if (drive.isNotEmpty()) sync()
-        // Drive songs only this PC's own sign-in lists (no Onda Server for them): its tool renames them, ids stay.
-        val renamedHere = renameOwnDrive(own)
-        val done = inDrive + renamedHere
-        return Renames.Result(r.moved + done.associate { it.id to it.id }, r.failed + (drive + own).filterNot { it in done }.map { it.from },
-            r.undo + done.map { FileNames.Rename(it.id, it.to, it.from) })
+    }
+
+    /** "Rename files" while it runs: [done] of [total] handled here; Onda Server still renames [onServer]. The page shows it when you come back. */
+    data class Renaming(val done: Int, val total: Int, val onServer: Int = 0)
+    var renaming by mutableStateOf<Renaming?>(null); private set
+    /** What the last "Rename files" did, for the page when you come back; [renameNote]: what Onda Server still does. */
+    var renamed by mutableStateOf<Renames.Result?>(null)
+    var renameNote by mutableStateOf<String?>(null); private set
+    internal var renamePollMs = 5_000L
+
+    private fun progress(more: Int, onServer: Int = 0) { renaming = renaming?.let { it.copy(done = it.done + more, onServer = onServer) } }
+
+    /** Asks Onda Server how many renames are left until none are; the problem when it's stuck (Proton signed out). Gives up after 4 hours. */
+    private suspend fun waitForServerRenames(cfg: Subsonic.Config): String? {
+        var waited = 0L
+        while (waited < 4 * 3_600_000L) {
+            delay(renamePollMs); waited += renamePollMs
+            val st = withContext(Dispatchers.IO) {
+                runCatching { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }.getOrNull()
+            } ?: continue // out of reach for a moment: it carries on there
+            val before = renaming?.onServer
+            renaming = renaming?.copy(onServer = st.renaming)
+            if (st.renaming == 0) return null
+            if (st.problem != null && st.renaming == before) return st.problem
+        }
+        return null
     }
 
     private suspend fun renameOwnDrive(plan: List<FileNames.Rename>): List<FileNames.Rename> {

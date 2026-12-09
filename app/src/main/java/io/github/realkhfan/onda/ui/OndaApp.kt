@@ -187,6 +187,7 @@ import io.github.realkhfan.onda.data.Overrides
 import io.github.realkhfan.onda.data.Prefs
 import io.github.realkhfan.onda.data.ReleaseJob
 import io.github.realkhfan.onda.data.Releases
+import io.github.realkhfan.onda.data.RenameJob
 import io.github.realkhfan.onda.data.Server
 import io.github.realkhfan.onda.player.PlayerState
 import io.github.realkhfan.onda.player.QueueItem
@@ -700,7 +701,6 @@ fun OndaApp(player: PlayerState?) {
                                 serverCfg?.takeIf { Server.canScanAndRename() }?.let { Subsonic.driveFiles(everyTrack, serverSongs, it.user, Server.PREFIX) }.orEmpty()
                             },
                             onReAddFolder = { LibraryActions.addFolder?.invoke() },
-                            onRescan = { LibraryActions.rescan?.invoke() },
                         )
                         is MixRoute -> MixScreen(
                             d.kind, mixes[d.kind], d.kind in mixesBuilding, mixesProblem, noTaste = taste.seeds.isEmpty(),
@@ -1929,7 +1929,8 @@ internal fun SettingsScreen(
                     OutlinedButton(onClick = { onMatch(false) }) { Text("Match all songs") }
                 }
             }
-            OutlinedButton(onClick = onRename) { Text("Rename files from tags") }
+            val renaming = RenameJob.state.collectAsState().value
+            OutlinedButton(onClick = onRename) { Text(if (renaming.running) "Renaming… view progress" else "Rename files from tags") }
             if (Server.onda.collectAsState().value) OutlinedButton(onClick = onWriteTags) { Text("Write edits into your Drive files") }
             Text("Names your files “Artist - Title”. You see every change first, and can undo it.",
                 color = TextDim, fontSize = 12.sp)

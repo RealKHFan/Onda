@@ -109,9 +109,11 @@ internal fun ServerSection() {
                 // The server looks through Drive on its own every few hours; this asks it to now (0.1.3 and newer).
                 if (Subsonic.atLeast(version, Subsonic.SCAN_AND_RENAME)) OutlinedButton(onClick = { Server.scanNow() }, enabled = !scanning) {
                     Text(if (scanning) "Checking Proton Drive…" else "Check Proton Drive now")
-                } else if (version.isNotEmpty()) Text(
-                    "Update Onda Server to ${Subsonic.WRITE_TAGS} or newer for “Check Proton Drive now”, renaming your Drive files and " +
-                        "writing details into them: in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app.",
+                }
+                if (version.isNotEmpty() && !Subsonic.atLeast(version, Subsonic.RENAME_LATER)) Text(
+                    "Update Onda Server to ${Subsonic.RENAME_LATER} or newer: it renames your Drive files in the background (also when Onda " +
+                        "is closed), checks Proton Drive on request and writes details into your files. In CasaOS, pull " +
+                        "ghcr.io/realkhfan/onda-server:latest and recreate the app.",
                     color = TextDim, fontSize = 12.sp,
                 )
                 Text(

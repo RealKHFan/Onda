@@ -34,12 +34,16 @@ object Subsonic {
     }
 
     /** How Onda Server's look through your Drive folders goes ([count]: songs listed; details are read in the background). */
-    /** [writing]: songs whose details still wait to be written into their files. */
-    data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?, val writing: Int = 0)
+    /**
+     * [writing]: songs whose details still wait to be written into their files; [renaming]: files still to be renamed, [renameFailed]
+     * of this round couldn't be (a name taken meanwhile, a file gone).
+     */
+    data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?, val writing: Int = 0,
+                    val renaming: Int = 0, val renameFailed: Int = 0)
 
     fun parseScan(r: JSONObject): Scan = r.optJSONObject("scanStatus").let { o ->
         Scan(o?.optBoolean("scanning") == true, o?.optInt("count") ?: 0, o?.optBoolean("ondaIndexing") == true, o?.optInt("ondaWithDetails") ?: 0,
-            o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0)
+            o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0, o?.optInt("ondaRenaming") ?: 0, o?.optInt("ondaRenameFailed") ?: 0)
     }
 
     /**
@@ -51,8 +55,12 @@ object Subsonic {
         return url(c, "ondaWriteTags", "id=${Http.enc(id)}&title=${v(title)}&artist=${v(artist)}&album=${v(album)}")
     }
 
-    /** Onda Server: gives the song's file in your Drive a new name (same folder; the song keeps its id). */
-    fun renameUrl(c: Config, id: String, name: String): String = url(c, "ondaRename", "id=${Http.enc(id)}&name=${Http.enc(name)}")
+    /**
+     * Onda Server: gives the song's file in your Drive a new name (same folder; the song keeps its id). [later] (0.1.5): it's queued and
+     * the answer comes at once; the server works through the queue by itself.
+     */
+    fun renameUrl(c: Config, id: String, name: String, later: Boolean = false): String =
+        url(c, "ondaRename", "id=${Http.enc(id)}&name=${Http.enc(name)}" + if (later) "&queue=1" else "")
 
     /**
      * Onda Server songs in your own Drive as files "Rename files" can name: [shown] (with your edits) given the file's name, and
@@ -64,6 +72,12 @@ object Subsonic {
             val path = s.path?.takeIf { s.driveId != null && s.owner.equals(user, ignoreCase = true) && '.' in it } ?: return@mapNotNull null
             byId[prefix + s.id]?.copy(fileName = path.substringAfterLast('/'), folderName = "drive:" + path.substringBeforeLast('/', ""))
         }
+    }
+
+    /** Of the renames handed to Onda Server, those its song list (read again afterwards) shows with their new name. */
+    fun renamed(songs: List<Song>, prefix: String, sent: List<io.github.realkhfan.onda.core.FileNames.Rename>): List<io.github.realkhfan.onda.core.FileNames.Rename> {
+        val names = songs.associate { prefix + it.id to it.path?.substringAfterLast('/') }
+        return sent.filter { names[it.id] == it.to }
     }
 
     /** A playlist on the server: its songs as server song ids, in order. */
@@ -113,6 +127,8 @@ object Subsonic {
     /** Onda Server versions that can do more: look through Drive and rename files on request, then write details into files. */
     const val SCAN_AND_RENAME = "0.1.3"
     const val WRITE_TAGS = "0.1.4"
+    /** Takes a whole list of renames at once and works through them by itself. */
+    const val RENAME_LATER = "0.1.5"
 
     /** [version] is [min] or newer ("0.1.10" > "0.1.9"); an unknown version isn't. */
     fun atLeast(version: String, min: String): Boolean {

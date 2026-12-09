@@ -244,7 +244,8 @@ def make_handler(store, hub):
                 stats = lib.stats()
                 return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": stats["songs"], "ondaIndexing": stats["indexing"],
                                                 "ondaWithDetails": stats["withDetails"], "ondaProblem": stats["problem"],
-                                                "ondaWriting": stats["writing"]})
+                                                "ondaWriting": stats["writing"], "ondaRenaming": stats["renaming"],
+                                                "ondaRenameFailed": stats["renameFailed"]})
             if method == "ondaWriteTags":
                 # Write details into a file: only songs in your own Drive. Queued; the background pass writes and uploads them.
                 lib = hub.library(user)
@@ -263,6 +264,9 @@ def make_handler(store, hub):
                 if not lib.get(q.get("id")):
                     return self._sub_err(50, "Only songs in your own Proton Drive can be renamed.")
                 try:
+                    if q.get("queue"):  # in the background (0.1.5): the answer comes at once
+                        lib.queue_rename(q["id"], q.get("name") or "")
+                        return self._sub_ok(scanStatus={"ondaRenaming": lib.stats()["renaming"]})
                     return self._sub_ok(song=subsonic_song(lib.rename(q["id"], q.get("name") or ""), user))
                 except Failed as e:
                     return self._sub_err(0, str(e))

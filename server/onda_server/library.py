@@ -64,6 +64,9 @@ class Library:
         self._downloads = {}
         self._dirty_drive = False
         self._drive_sent = 0
+        self._renames = threading.Lock()  # a rename, or a scan's listing: never both at once (a scan would bring the old name back)
+        self._renamer = None
+        self.rename_failed = 0
 
     # ---------- the list ----------
 
@@ -82,7 +85,8 @@ class Library:
         with self._lock:
             songs = list(self.songs.values())
         return {"songs": len(songs), "withDetails": sum(1 for s in songs if s.get("tagged") == s["rev"]), "scanned": self.scanned,
-                "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem, "writing": sum(1 for s in songs if s.get("want"))}
+                "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem, "writing": sum(1 for s in songs if s.get("want")),
+                "renaming": sum(1 for s in songs if s.get("renameTo")), "renameFailed": self.rename_failed}
 
     def want_tags(self, sid, wanted):
         """Details to write into the song's file (title, artist, album); the background pass writes them and uploads a new revision."""
@@ -134,7 +138,7 @@ class Library:
                 elif n.name.lower() in IMAGES:
                     images.setdefault(path, p)
 
-        with self._work:
+        with self._work, self._renames:
             self.scanning, self.problem = True, None
             try:
                 for f in folders:
@@ -169,8 +173,7 @@ class Library:
             if f and os.path.exists(f):
                 os.unlink(f)
 
-    def rename(self, sid, name):
-        """Gives the song's file in Drive a new name (same folder, same kind of file); its id and details stay."""
+    def _checked(self, sid, name):
         s = self.songs.get(sid)
         if s is None:
             raise Failed("That song isn't in your library.")
@@ -178,8 +181,19 @@ class Library:
         if (not name or "/" in name or "\\" in name or "\0" in name or name.startswith((".", "-")) or len(name.encode()) > 255
                 or name.rsplit(".", 1)[-1].lower() != s["suffix"] or not is_audio(name)):
             raise Failed("That isn't a name this song's file can have.")
+        return s, name
+
+    def rename(self, sid, name):
+        """Gives the song's file in Drive a new name (same folder, same kind of file) now; its id and details stay."""
+        s, name = self._checked(sid, name)
+        with self._renames:
+            self._rename(s, name)
+        self.save()
+        return s
+
+    def _rename(self, s, name):
         if name == s["path"].rsplit("/", 1)[-1]:
-            return s
+            return
         self.hub.session(self.owner).rename(s["path"], name)
         with self._lock:
             s["path"] = s["parent"] + "/" + name
@@ -187,8 +201,52 @@ class Library:
             if s.get("tagged") != s["rev"]:
                 s.update(tags.from_names(s["rel"]))  # not read from the file yet: the new name tells the details
             self._dirty_drive = True
-        self.save()
+
+    def queue_rename(self, sid, name):
+        """A rename to do in the background (each takes Proton's tool a few seconds): the app doesn't have to wait for hundreds."""
+        s, name = self._checked(sid, name)
+        with self._lock:
+            if not any(x.get("renameTo") for x in self.songs.values()):
+                self.rename_failed = 0  # a new round of renames
+            s["renameTo"] = name
+        self.start_renames()  # it saves the queue after its first rename: hundreds of saves of the whole index would slow the app down
         return s
+
+    def start_renames(self):
+        """Works through the queued renames, one at a time, unless that's running already (also after the server restarts)."""
+        with self._lock:
+            if (self._renamer and self._renamer.is_alive()) or not any(s.get("renameTo") for s in self.songs.values()):
+                return
+            self._renamer = threading.Thread(target=self._rename_queue, daemon=True)
+            self._renamer.start()
+
+    def _rename_queue(self):
+        done = 0
+        while True:
+            with self._lock:
+                sid = next((x["id"] for x in self.songs.values() if x.get("renameTo")), None)
+            if sid is None:
+                break
+            try:
+                with self._renames:
+                    s = self.songs.get(sid)  # looked up again: a scan in between replaces the index with copies
+                    if s and s.get("renameTo"):
+                        self._rename(s, s["renameTo"])
+            except Failed as e:
+                if e.signed_out:
+                    self.problem = str(e)
+                    break  # kept for when Proton is connected again
+                self.rename_failed += 1  # taken, gone, refused: left as it was
+            except Exception:  # anything else would stop the queue on this song for good
+                self.rename_failed += 1
+            with self._lock:
+                s = self.songs.get(sid)
+                if s:
+                    s.pop("renameTo", None)
+            done += 1
+            if done % 20 == 1:
+                self.save()
+        self.save()
 
     # ---------- files: cached, or streamed while they download ----------
 

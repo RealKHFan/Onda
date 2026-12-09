@@ -94,14 +94,21 @@ class OndaServerUiTest {
         rule.setContent { ServerSection() }
         rule.onNodeWithText("Connected to Onda Server 0.1.2 as tim").assertIsDisplayed()
         rule.onNodeWithText("Check Proton Drive now").assertDoesNotExist()
-        rule.onNodeWithText("Update Onda Server to 0.1.4 or newer", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Update Onda Server to 0.1.5 or newer", substring = true).assertIsDisplayed()
     }
 
     @Test fun aNewServerOffersCheckingDriveNow() {
-        connected(onda = true, version = "0.1.4")
+        connected(onda = true, version = "0.1.5")
         rule.setContent { ServerSection() }
         rule.onNodeWithText("Check Proton Drive now").assertIsDisplayed()
         rule.onNodeWithText("Update Onda Server", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun aServerWithoutBackgroundRenamesIsToldToUpdate() {
+        connected(onda = true, version = "0.1.4")
+        rule.setContent { ServerSection() }
+        rule.onNodeWithText("Check Proton Drive now").assertIsDisplayed()
+        rule.onNodeWithText("renames your Drive files in the background", substring = true).assertIsDisplayed()
     }
 
     @Test fun writingIntoDriveFilesNeedsANewerServer() {

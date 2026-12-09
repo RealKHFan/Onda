@@ -92,6 +92,7 @@ class SubsonicTest {
         assertEquals(listOf("Takayan - Bad Example.flac" to "takayan - Bad example.flac"),
             io.github.realkhfan.onda.core.FileNames.plan(files).map { it.from to it.to })
         assertTrue(Subsonic.renameUrl(cfg, "s1", "a b.flac").contains("/rest/ondaRename?id=s1&name=a+b.flac&u=rkf"))
+        assertTrue(Subsonic.renameUrl(cfg, "s1", "a.flac", later = true).contains("ondaRename?id=s1&name=a.flac&queue=1&u=rkf"))
         // Onda's stand-ins for missing details never go into a file.
         assertTrue(Subsonic.writeTagsUrl(cfg, "s1", "Tides", "Unknown artist", "Unknown album").contains("ondaWriteTags?id=s1&title=Tides&artist=&album=&u="))
     }
@@ -112,5 +113,7 @@ class SubsonicTest {
         val st = Subsonic.parseScan(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true,"count":288,"ondaIndexing":true,"ondaWithDetails":200,"ondaProblem":null}}}"""))
         assertEquals(Subsonic.Scan(true, 288, true, 200, null), st)
         assertEquals(Subsonic.Scan(false, 0, false, 0, null), Subsonic.parseScan(Subsonic.unwrap("""{"subsonic-response":{"status":"ok"}}""")))
+        assertEquals(Subsonic.Scan(false, 3, false, 0, null, renaming = 870, renameFailed = 2), Subsonic.parseScan(Subsonic.unwrap(
+            """{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":3,"ondaRenaming":870,"ondaRenameFailed":2}}}""")))
     }
 }

@@ -43,6 +43,8 @@ class ServerScanTest {
         Server.disconnect(ctx)
         aNewServerLooksThenTheListIsReadAgain()
         Server.disconnect(ctx)
+        aNewerServerRenamesInTheBackground()
+        Server.disconnect(ctx)
         anUnreachableServerIsSaidToBe()
     }
 
@@ -80,6 +82,7 @@ class ServerScanTest {
             }
             connect(s)
             assertTrue(Server.canScanAndRename() && Server.canWriteTags())
+            assertFalse(Server.canRenameLater()) // 0.1.4 renames one by one, while Onda waits
             assertEquals(listOf("a"), Server.songs.value.map { it.id })
             Server.scanNow()
             waitFor("scanned and listed again") { !Server.scanning.value && !Server.syncing.value && Server.songs.value.size == 2 }
@@ -89,6 +92,43 @@ class ServerScanTest {
             assertEquals(mapOf("id" to "a", "name" to "Dunes - Glass.mp3"), s.called("ondaRename").single().filterKeys { it in setOf("id", "name") })
             assertTrue(runBlocking { Server.writeTags("srv:a", "Glass", "Dunes", "") })
             assertEquals(listOf("a", "Glass", "Dunes", ""), s.called("ondaWriteTags").single().let { listOf(it["id"], it["title"], it["artist"], it["album"]) })
+        }
+    }
+
+    private fun aNewerServerRenamesInTheBackground() {
+        MockOndaServer("0.1.5").use { s ->
+            var queued = 0
+            s.answer = { method, q ->
+                when (method) {
+                    "ondaRename" -> if (q["queue"] == "1") { queued++; s.ok(""","scanStatus":{"ondaRenaming":$queued}""") } else null
+                    // The server works through the queue: one fewer each time it's asked; one of them was taken meanwhile.
+                    "getScanStatus" -> { if (queued > 0) queued--; s.ok(""","scanStatus":{"scanning":false,"count":3,"ondaRenaming":$queued,"ondaRenameFailed":1}""") }
+                    // Read again afterwards: two have their new name, the third kept its old one (taken).
+                    "search3" -> if (q["songOffset"] == "0") s.ok(""","searchResult3":{"song":[""" +
+                        """{"id":"a","title":"Glass","artist":"Dunes","path":"Music/Dunes - Glass.mp3"},""" +
+                        """{"id":"b","title":"Late","artist":"Arrival","path":"Music/Arrival - Late.mp3"},""" +
+                        """{"id":"c","title":"Taken","artist":"Arrival","path":"Music/03.mp3"}]}""") else s.ok(""","searchResult3":{"song":[]}""")
+                    else -> null
+                }
+            }
+            connect(s)
+            assertTrue(Server.canRenameLater())
+            RenameJob.pollMs = 100
+            RenameJob.start(ctx, listOf(
+                io.github.realkhfan.onda.core.FileNames.Rename("srv:a", "01.mp3", "Dunes - Glass.mp3"),
+                io.github.realkhfan.onda.core.FileNames.Rename("srv:b", "02.mp3", "Arrival - Late.mp3"),
+                io.github.realkhfan.onda.core.FileNames.Rename("srv:c", "03.mp3", "Arrival - Taken.mp3"),
+            ), undoing = false)
+            assertTrue(RenameJob.state.value.running)
+            var sawServerWorking = false
+            waitFor("renamed on the server") {
+                sawServerWorking = sawServerWorking || RenameJob.state.value.onServer in 1..2
+                !RenameJob.state.value.running
+            }
+            assertTrue(sawServerWorking)
+            assertEquals(listOf("1", "1", "1"), s.called("ondaRename").map { it["queue"] }) // all handed over at once, none waited for
+            assertEquals("Renamed 2 files. 1 couldn't be renamed and kept their names.", RenameJob.state.value.message)
+            assertEquals(listOf("srv:a", "srv:b"), RenameJob.state.value.undo.map { it.id }) // undo only what was renamed
         }
     }
 

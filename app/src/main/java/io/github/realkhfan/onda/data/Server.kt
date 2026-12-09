@@ -185,6 +185,13 @@ object Server {
         }
     }
 
+    /** Reads the list again and waits for it (after a sync that was already running, which may have started too early). */
+    suspend fun syncAndWait() {
+        job?.join()
+        sync()
+        job?.join()
+    }
+
     private val _scanning = MutableStateFlow(false)
     /** Onda Server is looking through your Drive folders because you asked ([scanNow]). */
     val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
@@ -221,12 +228,24 @@ object Server {
         }
     }
 
-    /** Renames a song's file in your Drive through Onda Server; false when it couldn't (the song keeps its old name). */
-    suspend fun rename(id: String, name: String): Boolean {
+    /**
+     * Renames a song's file in your Drive through Onda Server; false when it couldn't (the song keeps its old name). [later]: only queued
+     * (the server renames it in the background, see [status]).
+     */
+    suspend fun rename(id: String, name: String, later: Boolean = false): Boolean {
         val cfg = _config.value ?: return false
         return withContext(Dispatchers.IO) {
-            runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, id.removePrefix(PREFIX), name), readTimeoutMs = 120_000)) }.isSuccess
+            runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, id.removePrefix(PREFIX), name, later), readTimeoutMs = if (later) 30_000 else 120_000)) }.isSuccess
         }
+    }
+
+    /** Onda Server takes a list of renames at once and works through it by itself (0.1.5 or newer). */
+    fun canRenameLater(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.RENAME_LATER)
+
+    /** What Onda Server is doing for you (looking through Drive, renames left); null when it can't be asked. */
+    suspend fun status(): Subsonic.Scan? {
+        val cfg = _config.value ?: return null
+        return withContext(Dispatchers.IO) { runCatching { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }.getOrNull() }
     }
 
     /** Onda Server writes these details into the song's file in your Drive, in the background; false if it said no or couldn't be reached. */

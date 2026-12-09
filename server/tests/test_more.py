@@ -608,3 +608,48 @@ class AlbumArtistTest(unittest.TestCase):
                 self.assertEqual((tags.read(f)["artist"], tags.read(f)["albumArtist"]), ("takayan", expected))
         finally:
             shutil.rmtree(d)
+
+
+class RenameQueueTest(Base):
+    def test_renames_are_queued_and_done_in_the_background(self):
+        self.read_library()
+        songs = self.songs()
+        asks = [(songs["Song One"]["id"], "Artist A - Song One.mp3"), (songs["Tagged Title"]["id"], "band - Tagged.mp3"),
+                (songs["No Cover"]["id"], "Band - Tagged.mp3")]  # the last name is taken by the file before it (any case)
+        for sid, name in asks:
+            r = self.sub("ondaRename", "tim", "secret pass", id=sid, name=name, queue="1")[0]
+            self.assertEqual(r["status"], "ok", r)
+        until(lambda: self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaRenaming"] == 0)
+        st = self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]
+        self.assertEqual(st["ondaRenameFailed"], 1)
+        names = sorted(os.listdir(os.path.join(self.drive, "Music")))
+        self.assertIn("band - Tagged.mp3", names)
+        self.assertIn("Plain - No Cover.mp3", names, "a taken name leaves the file as it was")
+        self.assertTrue(os.path.exists(os.path.join(self.drive, "Music/Artist A/Album X/Artist A - Song One.mp3")))
+        self.assertEqual(self.songs()["Song One"]["path"], "Artist A/Album X/Artist A - Song One.mp3")
+        # A bad name is refused at once, not queued.
+        self.assertEqual(self.sub("ondaRename", "tim", "secret pass", id=songs["Song One"]["id"], name="x.flac", queue="1")[0]["status"], "failed")
+
+    def test_a_scan_in_between_doesnt_undo_or_fail_a_queued_rename(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        sid = self.songs()["Song One"]["id"]
+        with lib._renames:  # the queue waits for a scan, which then puts copies of every song in the index
+            lib.queue_rename(sid, "Artist A - Song One.mp3")
+            time.sleep(0.3)
+            with lib._lock:
+                lib.songs = {k: dict(v) for k, v in lib.songs.items()}
+        until(lambda: lib.stats()["renaming"] == 0)
+        self.assertEqual(lib.stats()["renameFailed"], 0)
+        self.assertTrue(lib.songs[sid]["path"].endswith("/Artist A - Song One.mp3"))
+        self.assertTrue(os.path.exists(os.path.join(self.drive, "Music/Artist A/Album X/Artist A - Song One.mp3")))
+
+    def test_renames_left_over_carry_on_with_the_next_round(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        sid = self.songs()["Song One"]["id"]
+        lib.songs[sid]["renameTo"] = "Artist A - Song One.mp3"  # as left by a restart
+        lib.save()
+        self.hub.tick()
+        until(lambda: lib.stats()["renaming"] == 0)
+        self.assertTrue(os.path.exists(os.path.join(self.drive, "Music/Artist A/Album X/Artist A - Song One.mp3")))
