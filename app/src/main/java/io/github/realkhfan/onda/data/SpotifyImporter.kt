@@ -71,6 +71,11 @@ object SpotifyImporter {
         }
     }
 
+    /** The songs of a Spotify export (its playlists and liked songs), for "Use Spotify's details for your songs". */
+    suspend fun songsIn(context: Context, uris: List<Uri>): List<Song> = withContext(Dispatchers.IO) {
+        read(context.applicationContext, uris).let { f -> f.playlists.flatMap { it.second } + f.liked }
+    }
+
     private fun read(context: Context, uris: List<Uri>): Found {
         val found = Found()
         val since = System.currentTimeMillis() - HISTORY_DAYS * 86_400_000

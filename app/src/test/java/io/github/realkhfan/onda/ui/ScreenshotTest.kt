@@ -125,4 +125,20 @@ class ScreenshotTest {
         io.github.realkhfan.onda.data.Prefs.setWantFile(androidx.test.core.app.ApplicationProvider.getApplicationContext(), "content://x/document/want.txt")
         WantScreen(listOf(r(1, "Big Hit", "Band One"), r(2, "Other Hit", "Band Two")), row, onBack = {}, onPlay = {})
     }
+
+    @Test fun detailsFromSpotify() = shot("details_from_spotify") {
+        SpotifyDetailsScreen(listOf(
+            io.github.realkhfan.onda.core.SpotifyImport.Details(t(1, "All Humans Are Menhera", "Takayan", "Unknown album"), "All humans are Menhera", "takayan", "Menhera EP"),
+            io.github.realkhfan.onda.core.SpotifyImport.Details(t(2, "THE FLOOR IS LAVA", "DAEGHO"), "THE FLOOR IS LAVA!", "Daegho", "LAVA"),
+        ), onBack = {}, onRename = {})
+    }
+
+    @Test fun protonDriveWithSearch() = shot("proton_drive_search") {
+        ProtonScreen(tracks, fromServer = true, pc = null, player = null, onBack = {}, onMenu = {}, onQueue = {}, onGetAll = {})
+    }
+
+    @Test fun playlistWithSongsYouDontOwn() = shot("playlist_not_owned") {
+        TrackListScreen("Every song", "Playlist · 5 songs", null, tracks, "Playlist", "p1", null, onBack = {}, onMenu = {}, onQueue = {},
+            previews = listOf(r(1, "Big Hit", "Band One"), r(2, "Other Hit", "Band Two")), row = row, onExportPreviews = {})
+    }
 }

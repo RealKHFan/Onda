@@ -15,6 +15,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -24,6 +25,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +39,7 @@ import io.github.realkhfan.onda.core.LinkSync
 import io.github.realkhfan.onda.core.Match
 import io.github.realkhfan.onda.core.Track
 import io.github.realkhfan.onda.data.Link
+import io.github.realkhfan.onda.data.Server
 import io.github.realkhfan.onda.player.LinkDataSource
 import io.github.realkhfan.onda.player.PlayerState
 import io.github.realkhfan.onda.player.toMediaItem
@@ -85,8 +88,14 @@ internal fun ProtonScreen(
         val at = items.indexOfFirst { it.first == i }.takeIf { it >= 0 } ?: items.indices.firstOrNull() ?: return
         player?.playItems(items.map { it.second }, at, "Proton Drive", if (fromServer) "Onda Server" else pc?.name ?: "Your PC", shuffled = false)
     }
+    val scanning by Server.scanning.collectAsState()
     Column(Modifier.fillMaxSize()) {
-        BackTopBar("Proton Drive", onBack)
+        BackTopBar("Proton Drive", onBack) {
+            // Onda Server looks through your Drive now (not only at its next round); new songs show when it's done.
+            if (fromServer) IconButton(onClick = { Server.scanNow() }, enabled = !scanning) {
+                Icon(Icons.Rounded.Refresh, if (scanning) "Checking Proton Drive…" else "Check Proton Drive for new songs", tint = TextDim)
+            }
+        }
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Column(Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -98,6 +107,7 @@ internal fun ProtonScreen(
                     }
                     Text(
                         when {
+                            fromServer && scanning -> "Onda Server is looking through your Proton Drive for new songs…"
                             fromServer -> "These play from Onda Server, at home or over your VPN."
                             pc == null -> "Link your PC (Settings → Your PC) to play these."
                             reachable == null -> "Checking ${pc.name}…"

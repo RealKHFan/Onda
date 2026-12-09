@@ -516,3 +516,51 @@ class ProtonSignInTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScanAndRenameTest(Base):
+    def test_an_app_asks_for_a_scan_and_waits_for_it(self):
+        self.read_library()
+        mp3(os.path.join(self.drive, "Music/Late - Arrival.mp3"))
+        r = self.sub("startScan", "tim", "secret pass")[0]["scanStatus"]
+        self.assertTrue(r["scanning"], "asked for, so it counts as scanning at once (no gap before the scan starts)")
+        until(lambda: not self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["scanning"])
+        st = self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]
+        self.assertEqual(st["count"], 4)
+        self.assertIn("Arrival", self.songs(), "listed by name right after the scan")
+        self.assertIsNone(st["ondaProblem"])
+
+    def test_renaming_a_drive_file_keeps_the_song(self):
+        self.read_library()
+        song = self.songs()["Song One"]
+        r = self.sub("ondaRename", "tim", "secret pass", id=song["id"], name="Artist A - Song One.mp3")[0]
+        self.assertEqual(r["status"], "ok", r)
+        self.assertEqual((r["song"]["id"], r["song"]["path"]), (song["id"], "Artist A/Album X/Artist A - Song One.mp3"))
+        self.assertTrue(os.path.exists(os.path.join(self.drive, "Music/Artist A/Album X/Artist A - Song One.mp3")))
+        # Drive keeps the file's id, so the next scan finds the same song (its details and cover stay).
+        self.call("POST", "/api/scan", {}, self.tim)
+        until(lambda: not self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["scanning"])
+        again = self.songs()["Song One"]
+        self.assertEqual((again["id"], again["path"], again["album"]), (song["id"], "Artist A/Album X/Artist A - Song One.mp3", "Album X"))
+
+    def test_a_name_differing_only_in_case_goes_through_a_temporary_one(self):
+        self.read_library()
+        song = self.songs()["No Cover"]
+        r = self.sub("ondaRename", "tim", "secret pass", id=song["id"], name="plain - No Cover.mp3")[0]
+        self.assertEqual(r["status"], "ok", r)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.drive, "Music")))[-1], "plain - No Cover.mp3")
+        with open(os.path.join(self.tmp, "renames.log")) as f:
+            steps = f.read().splitlines()
+        self.assertEqual(len(steps), 2)
+        self.assertIn(".onda-", steps[0])
+
+    def test_only_your_own_songs_and_proper_names(self):
+        self.read_library()
+        self.call("POST", "/api/users", {"name": "anna", "password": "anna pass 1", "listensTo": ["tim"]}, self.tim)
+        song = self.songs()["Song One"]
+        self.assertEqual(self.sub("ondaRename", "anna", "anna pass 1", id=song["id"], name="x.mp3")[0]["error"]["code"], 50,
+                         "a library shared with you is read-only")
+        for bad in ("", "../x.mp3", "a/b.mp3", "-x.mp3", ".hidden.mp3", "Song One.flac", "Song One", "x" * 300 + ".mp3"):
+            with self.subTest(name=bad):
+                self.assertEqual(self.sub("ondaRename", "tim", "secret pass", id=song["id"], name=bad)[0]["status"], "failed")
+        self.assertTrue(os.path.exists(os.path.join(self.drive, "Music/Artist A/Album X/01 Song One.mp3")), "nothing was renamed")

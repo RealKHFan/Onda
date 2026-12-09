@@ -100,9 +100,11 @@ class Hub:
         try:
             lib = self.library(name)
             while name in self._wanted and self.store.user(name):
-                self._wanted.discard(name)
                 if not self.store.settings(name)["folders"]:
+                    self._wanted.discard(name)
                     break
+                lib.scanning = True  # before it stops being wanted: an app asking how the scan goes never sees a gap
+                self._wanted.discard(name)
                 try:
                     lib.scan()
                     stop = self._interrupt[name] = threading.Event()
@@ -112,12 +114,17 @@ class Hub:
                         self._status[name] = {"proton": "signedOut", "problem": None, "checked": time.time()}
                     break
         finally:
+            self.library(name).scanning = False  # nothing scans for this user now, whatever stopped the loop
             with self._lock:
                 self._busy.discard(name)
                 self._interrupt.pop(name, None)
                 again = name in self._wanted
             if again:
                 self.work(name)
+
+    def scanning(self, name):
+        """A scan asked for (by an app or the page) or running: the app waits for it, then lists the songs again."""
+        return name in self._wanted or self.library(name).scanning
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()

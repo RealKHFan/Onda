@@ -96,6 +96,40 @@ object SpotifyImport {
         return rows
     }
 
+    /** A song of yours ([from], as Onda shows it) and the title, artist and album Spotify has for it. */
+    data class Details(val from: Track, val title: String, val artist: String, val album: String)
+
+    /**
+     * Spotify's details for your own files and Proton Drive songs, so songs you moved over from Spotify show (and can be named)
+     * the way they were there. A song matches by its tags, or else by its file name ("Artist - Title.mp3", a leading number
+     * dropped); versions stay apart (a live or remixed song isn't the studio one). Of several Spotify songs that fit, the one on
+     * the same album wins. Only songs whose details differ are listed; Spotify's own "local files" (yours, as Spotify read
+     * them) don't count, and the album stays when Spotify has none.
+     */
+    fun details(spotify: List<Song>, tracks: List<Track>): List<Details> {
+        val byTitle = HashMap<String, MutableList<Song>>()
+        spotify.filterNot { it.local }.distinctBy { Triple(it.title, it.artist, it.album) }.forEach { s ->
+            listOf(s.title, s.title.substringBefore(" - ")).map(Match::norm).distinct().forEach { k -> byTitle.getOrPut(k) { ArrayList() } += s }
+        }
+        return tracks.mapNotNull { t ->
+            val fits = (listOf(t.title to t.artist) + fileNameParts(t.fileName)).flatMap { (title, artist) ->
+                byTitle[Match.norm(title)].orEmpty().filter { matches(it, title, artist) }
+            }.distinct()
+            val s = fits.firstOrNull { Match.norm(it.album) == Match.norm(t.album) } ?: fits.firstOrNull() ?: return@mapNotNull null
+            val d = Details(t, s.title, s.artist, s.album.ifBlank { t.album })
+            d.takeUnless { d.title == t.title && d.artist == t.artist && d.album == t.album }
+        }
+    }
+
+    /** "03 Artist - Title.m4a" -> (Title, Artist), also without the leading number ("21 Savage - …" keeps it too); none without " - ". */
+    internal fun fileNameParts(fileName: String): List<Pair<String, String>> {
+        val base = fileName.substringBeforeLast('.')
+        return listOf(base, base.replace(Regex("""^\d{1,3}[\s._-]+(?=\S)"""), "")).distinct().mapNotNull { b ->
+            val dash = b.indexOf(" - ").takeIf { it > 0 } ?: return@mapNotNull null
+            b.substring(dash + 3).trim().takeIf { it.isNotEmpty() }?.let { it to b.substring(0, dash).trim() }
+        }
+    }
+
     /** Spotify writes versions as "Song - Remastered 2011", catalogs as "Song (Remastered 2011)". */
     fun matches(s: Song, title: String, artist: String): Boolean = MetaMatch.sameVersion(s.title, title) && (
         Match.same(s.title, s.artist, title, artist) ||

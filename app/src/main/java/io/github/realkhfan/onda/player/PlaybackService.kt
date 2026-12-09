@@ -149,7 +149,11 @@ class PlaybackService : MediaLibraryService() {
     private fun reportSoon() {
         if (Remote.on.value) return
         reporting?.cancel()
-        reporting = scope.launch { kotlinx.coroutines.delay(300); exo?.takeIf { !Remote.on.value }?.let { Link.reportNow(this@PlaybackService, nowOf(it)) } }
+        reporting = scope.launch {
+            kotlinx.coroutines.delay(300)
+            val answer = exo?.takeIf { !Remote.on.value }?.let { Link.reportNow(this@PlaybackService, nowOf(it)) }
+            if (answer?.optBoolean("handover") == true) back?.let { onPcMessage(answer, it) }
+        }
     }
 
     private fun nowOf(p: Player): JSONObject {
@@ -181,6 +185,18 @@ class PlaybackService : MediaLibraryService() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun onPcMessage(m: JSONObject, p: Player) {
         val player = exo ?: return
+        if (m.optBoolean("handover") && m.optBoolean("started")) {
+            // The PC already plays what this phone played (the song and the next 50 it knew): pause here and be its remote. A longer
+            // queue's rest goes after them there. Heard once, from the inbox or the answer to a report, whichever comes first.
+            val id = m.optLong("id")
+            if (id != 0L && id == handedOver) return
+            handedOver = id
+            val rest = upcoming(player).drop(50).map(player::getMediaItemAt)
+            p.pause()
+            if (!Remote.on.value) Remote.start()
+            if (rest.isNotEmpty()) scope.launch { Link.addThere(RemotePlayer.queueOf(rest, 0), next = false) }
+            return
+        }
         if (m.optBoolean("pcPlaying")) {
             // Your PC plays and this phone doesn't: show it here (this phone becomes the remote), as with Spotify's devices.
             if (!player.isPlaying && !Remote.on.value) Remote.start()
@@ -219,6 +235,7 @@ class PlaybackService : MediaLibraryService() {
         reportSoon()
     }
     private var crossfade: Crossfade? = null
+    private var handedOver = 0L // the PC's last "this PC plays now", so it's acted on once
     private var remotePlayer: RemotePlayer? = null
     private var lastId: String? = null
     private var lastPos = 0L

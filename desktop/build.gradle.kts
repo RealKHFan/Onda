@@ -21,6 +21,7 @@ sourceSets.main {
         "io/github/realkhfan/onda/data/ListenBrainz.kt",
         "io/github/realkhfan/onda/data/Matcher.kt",
         "io/github/realkhfan/onda/data/Overrides.kt",
+        "io/github/realkhfan/onda/data/Covers.kt",
         "io/github/realkhfan/onda/desktop/**",
     )
 }
@@ -43,7 +44,7 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.1.0")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
-    testImplementation(compose.desktop.uiTestJUnit4) // settings and lyrics controls checked by what they show
+    testImplementation("org.jetbrains.compose.ui:ui-test-junit4:1.10.3") // settings and lyrics controls checked by what they show
 }
 
 compose.desktop {
@@ -52,7 +53,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Rpm)
             packageName = "Onda"
-            packageVersion = "0.23.4"
+            packageVersion = "0.24.0"
             description = "Privacy-first music player"
             modules("java.instrument", "jdk.unsupported", "jdk.security.auth", "jdk.crypto.ec", "java.naming", "java.sql", "jdk.httpserver")
             linux { iconFile.set(project.file("src/main/resources/onda.png")) }
@@ -62,7 +63,7 @@ compose.desktop {
 
 // jpackage's Linux launcher can crash before Java starts (see packaging/Onda): a small script starts the bundled Java instead.
 tasks.matching { it.name == "createDistributable" }.configureEach {
-    val jdk = File(compose.desktop.application.javaHome ?: System.getProperty("java.home"))
+    val jdk = File(compose.desktop.application.javaHome) // the JDK running the build unless one is set
     val script = project.file("packaging/Onda")
     val app = layout.buildDirectory.dir("compose/binaries/main/app/Onda")
     doLast {

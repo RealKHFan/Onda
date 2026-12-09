@@ -171,6 +171,47 @@ object Server {
         }
     }
 
+    private val _scanning = MutableStateFlow(false)
+    /** Onda Server is looking through your Drive folders because you asked ([scanNow]). */
+    val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
+
+    /**
+     * Onda Server looks through your Drive folders now (instead of at its next round), then this list is read again: new songs
+     * show by name at once, their details as the server reads them.
+     */
+    fun scanNow() {
+        val cfg = _config.value ?: return
+        if (_scanning.value) return
+        _scanning.value = true
+        scope.launch {
+            try {
+                var st = withContext(Dispatchers.IO) { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "startScan"), readTimeoutMs = 30_000))) }
+                var waited = 0
+                while (st.scanning && waited < 900) {
+                    kotlinx.coroutines.delay(2_000); waited += 2
+                    st = withContext(Dispatchers.IO) { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }
+                }
+                job?.join() // a sync already running listed the old songs
+                sync()
+                st.problem?.let { _problem.value = "Onda Server: $it" }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _problem.value = "Couldn't ask Onda Server to look through your Drive: it isn't reachable right now."
+            } finally {
+                _scanning.value = false
+            }
+        }
+    }
+
+    /** Renames a song's file in your Drive through Onda Server; false when it couldn't (the song keeps its old name). */
+    suspend fun rename(id: String, name: String): Boolean {
+        val cfg = _config.value ?: return false
+        return withContext(Dispatchers.IO) {
+            runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, id.removePrefix(PREFIX), name), readTimeoutMs = 120_000)) }.isSuccess
+        }
+    }
+
     /** Server songs as library tracks; stream and cover URLs carry the login token, so they're built in memory only. */
     fun toTracks(songs: List<Subsonic.Song>, cfg: Subsonic.Config?, kbps: Int): List<Track> {
         if (cfg == null) return emptyList()
@@ -197,7 +238,8 @@ object Server {
             Subsonic.Song(
                 o.getString("id"), o.getString("title"), o.optString("artist"), o.optString("album"),
                 o.optString("albumArtist"), o.optInt("track"), o.optInt("duration"), o.optString("cover").ifBlank { null },
-                o.optString("drive").ifBlank { null },
+                o.optString("drive").ifBlank { null }, o.optString("path").ifBlank { null }, o.optString("suffix"), o.optInt("kbps"),
+                o.optString("owner").ifBlank { null },
             )
         }
     } catch (_: Exception) {
@@ -226,7 +268,8 @@ object Server {
         val arr = JSONArray()
         songs.forEach { s ->
             arr.put(JSONObject().put("id", s.id).put("title", s.title).put("artist", s.artist).put("album", s.album)
-                .put("albumArtist", s.albumArtist).put("track", s.track).put("duration", s.durationSec).put("cover", s.coverArt).put("drive", s.driveId))
+                .put("albumArtist", s.albumArtist).put("track", s.track).put("duration", s.durationSec).put("cover", s.coverArt).put("drive", s.driveId)
+                .put("path", s.path).put("suffix", s.suffix).put("kbps", s.bitRate).put("owner", s.owner))
         }
         val tmp = File(f.path + ".tmp")
         tmp.writeText(arr.toString())

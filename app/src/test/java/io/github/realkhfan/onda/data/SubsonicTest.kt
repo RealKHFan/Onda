@@ -74,4 +74,29 @@ class SubsonicTest {
             {"id":"a","title":"Glass","artist":"Dunes","ondaDriveId":"vol~abc"},{"id":"b","title":"Tides","artist":"Lumen Trio"}]}}}""")
         assertEquals(listOf("vol~abc", null), Subsonic.parseSongs(r).map { it.driveId })
     }
+
+    @Test fun ondaServerSongsCarryTheirFileTheirQualityAndWhoseDriveItIs() {
+        val r = Subsonic.unwrap("""{"subsonic-response":{"status":"ok","type":"onda","searchResult3":{"song":[
+            {"id":"s1","title":"Bad example","artist":"takayan","path":"takayan/Takayan - Bad Example.flac","suffix":"FLAC","bitRate":905,"parent":"tim","ondaDriveId":"v~1"},
+            {"id":"s2","title":"Tides","artist":"Lumen Trio","path":"Tides.mp3","suffix":"mp3","bitRate":320,"parent":"anna","ondaDriveId":"v~2"},
+            {"id":"s3","title":"Glass","artist":"Dunes"}]}}}""")
+        val songs = Subsonic.parseSongs(r)
+        assertEquals("FLAC · 905 kbps", songs[0].quality)
+        assertEquals("MP3 · 320 kbps", songs[1].quality)
+        assertNull(songs[2].quality) // a server that doesn't say
+        fun t(id: String, title: String, artist: String) = io.github.realkhfan.onda.core.Track(id, id, title, artist, "", artist, 0, 0, "Music server", null)
+        // Rename files: only your own Drive songs, with their file name and a folder per Drive folder.
+        val files = Subsonic.driveFiles(listOf(t("srv:s1", "Bad example", "takayan"), t("srv:s2", "Tides", "Lumen Trio"), t("srv:s3", "Glass", "Dunes")), songs, "Tim", "srv:")
+        assertEquals(listOf("srv:s1"), files.map { it.id })
+        assertEquals("Takayan - Bad Example.flac" to "drive:takayan", files[0].fileName to files[0].folderName)
+        assertEquals(listOf("Takayan - Bad Example.flac" to "takayan - Bad example.flac"),
+            io.github.realkhfan.onda.core.FileNames.plan(files).map { it.from to it.to })
+        assertTrue(Subsonic.renameUrl(cfg, "s1", "a b.flac").contains("/rest/ondaRename?id=s1&name=a+b.flac&u=rkf"))
+    }
+
+    @Test fun scanStatus() {
+        val st = Subsonic.parseScan(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true,"count":288,"ondaIndexing":true,"ondaWithDetails":200,"ondaProblem":null}}}"""))
+        assertEquals(Subsonic.Scan(true, 288, true, 200, null), st)
+        assertEquals(Subsonic.Scan(false, 0, false, 0, null), Subsonic.parseScan(Subsonic.unwrap("""{"subsonic-response":{"status":"ok"}}""")))
+    }
 }

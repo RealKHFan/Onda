@@ -111,7 +111,8 @@ object Store {
         (0 until arr.length()).map { i ->
             arr.getJSONObject(i).let {
                 Subsonic.Song(it.getString("id"), it.optString("title"), it.optString("artist"), it.optString("album"), it.optString("albumArtist"),
-                    it.optInt("track"), it.optInt("duration"), it.optString("cover").ifBlank { null }, it.optString("drive").ifBlank { null })
+                    it.optInt("track"), it.optInt("duration"), it.optString("cover").ifBlank { null }, it.optString("drive").ifBlank { null },
+                    it.optString("path").ifBlank { null }, it.optString("suffix"), it.optInt("kbps"), it.optString("owner").ifBlank { null })
             }
         }
     }.getOrDefault(emptyList())
@@ -119,6 +120,7 @@ object Store {
     fun saveServerSongs(songs: List<Subsonic.Song>) = write("server_songs.json", JSONArray(songs.map {
         JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist).put("album", it.album).put("albumArtist", it.albumArtist)
             .put("track", it.track).put("duration", it.durationSec).put("cover", it.coverArt).put("drive", it.driveId)
+            .put("path", it.path).put("suffix", it.suffix).put("kbps", it.bitRate).put("owner", it.owner)
     }).toString())
 
     fun json(t: Track): JSONObject = t.toJson()

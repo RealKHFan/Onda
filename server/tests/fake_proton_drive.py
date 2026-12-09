@@ -23,10 +23,25 @@ def fail(message, code=1):
     sys.exit(code)
 
 
+UIDS = os.path.join(os.path.dirname(ROOT), "uids.json")  # like Drive, a renamed file keeps its id
+
+
+def uids():
+    try:
+        with open(UIDS) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def uid_of(rel):
+    return uids().get(rel) or "vol~" + hashlib.sha1(rel.encode()).hexdigest()[:16]
+
+
 def node(path, name):
     full = os.path.join(path, name)
     rel = os.path.relpath(full, ROOT)
-    o = {"uid": "vol~" + hashlib.sha1(rel.encode()).hexdigest()[:16], "name": {"ok": True, "value": name},
+    o = {"uid": uid_of(rel), "name": {"ok": True, "value": name},
          "type": "folder" if os.path.isdir(full) else "file"}
     if not os.path.isdir(full):
         with open(full, "rb") as f:
@@ -88,6 +103,22 @@ def main(args):
         shutil.copyfile(src, os.path.join(parent, os.path.basename(src)))
         with open(os.path.join(os.path.dirname(ROOT), "uploads.log"), "a") as log:
             log.write(rest[1] + "/" + os.path.basename(src) + "\n")
+    elif cmd == "rename":
+        src = local(rest[0])
+        if not os.path.exists(src):
+            fail(f"Node not found: {rest[0]}")
+        target = os.path.join(os.path.dirname(src), rest[1])
+        # Strict about names differing only in case (as a case-insensitive drive would be), so Onda's way around it is tested.
+        if any(n.lower() == rest[1].lower() for n in os.listdir(os.path.dirname(src))):
+            fail("A file or folder with that name already exists")
+        old, new = os.path.relpath(src, ROOT), os.path.relpath(target, ROOT)
+        ids = uids()
+        ids[new] = ids.pop(old, None) or uid_of(old)
+        os.rename(src, target)
+        with open(UIDS, "w") as f:
+            json.dump(ids, f)
+        with open(os.path.join(os.path.dirname(ROOT), "renames.log"), "a") as log:
+            log.write(f"{rest[0]} -> {rest[1]}\n")
     elif cmd == "create-folder":
         target = os.path.join(local(rest[0]), rest[1])
         if os.path.exists(target):

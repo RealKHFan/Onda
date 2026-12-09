@@ -150,6 +150,27 @@ class Library:
             if f and os.path.exists(f):
                 os.unlink(f)
 
+    def rename(self, sid, name):
+        """Gives the song's file in Drive a new name (same folder, same kind of file); its id and details stay."""
+        s = self.songs.get(sid)
+        if s is None:
+            raise Failed("That song isn't in your library.")
+        name = name.strip()
+        if (not name or "/" in name or "\\" in name or "\0" in name or name.startswith((".", "-")) or len(name.encode()) > 255
+                or name.rsplit(".", 1)[-1].lower() != s["suffix"] or not is_audio(name)):
+            raise Failed("That isn't a name this song's file can have.")
+        if name == s["path"].rsplit("/", 1)[-1]:
+            return s
+        self.hub.session(self.owner).rename(s["path"], name)
+        with self._lock:
+            s["path"] = s["parent"] + "/" + name
+            s["rel"] = (s["rel"].rsplit("/", 1)[0] + "/" + name) if "/" in s["rel"] else name
+            if s.get("tagged") != s["rev"]:
+                s.update(tags.from_names(s["rel"]))  # not read from the file yet: the new name tells the details
+            self._dirty_drive = True
+        self.save()
+        return s
+
     # ---------- files: cached, or streamed while they download ----------
 
     def _cached_name(self, s):

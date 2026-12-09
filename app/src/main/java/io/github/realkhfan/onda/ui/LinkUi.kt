@@ -18,7 +18,7 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -179,7 +179,7 @@ private fun RemoteControls(s: JSONObject, send: (String, JSONObject.() -> Unit) 
             IconButton(onClick = { send("next") {} }) { Icon(Icons.Rounded.SkipNext, "Next on the PC", tint = TextMain, modifier = Modifier.size(32.dp)) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.VolumeUp, null, tint = TextDim)
+            Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, tint = TextDim)
             var v by remember(s.optDouble("volume")) { mutableStateOf(s.optDouble("volume", 0.8).toFloat()) }
             Slider(v, { v = it }, onValueChangeFinished = { send("volume") { put("v", v.toDouble()) } }, modifier = Modifier.weight(1f).padding(start = 8.dp),
                 colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Raised))

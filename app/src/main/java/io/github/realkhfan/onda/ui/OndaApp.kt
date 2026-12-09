@@ -32,7 +32,10 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -213,6 +216,7 @@ import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.SelectAll
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -235,6 +239,8 @@ private data class QueueRoute(val fromPlayer: Boolean) : Route
 private data object SettingsRoute : Route
 private data object MatchRoute : Route
 private data object RenameRoute : Route
+/** Your songs with Spotify's details, from an export you picked ([plan]: only songs whose details differ). */
+private data class SpotifyDetailsRoute(val plan: List<io.github.realkhfan.onda.core.SpotifyImport.Details>) : Route
 private data object StatsRoute : Route
 private data object HistoryRoute : Route
 private data object SmartRoute : Route
@@ -312,6 +318,7 @@ fun OndaApp(player: PlayerState?) {
     var editMany by remember { mutableStateOf<List<Track>?>(null) }
     val keptWant = remember { mutableSetOf<String>() }
     var exporting by remember { mutableStateOf<PlaylistStore.Playlist?>(null) }
+    var exportingMissing by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
     val remoteSongs by PlaylistStore.remote.collectAsState()
 
     val byId = remember(everyTrack) { everyTrack.associateBy { it.id } }
@@ -520,6 +527,14 @@ fun OndaApp(player: PlayerState?) {
         val ok = runCatching { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) } }.isSuccess
         toast(if (ok) "Saved “${pl.name}” as a playlist file" else "Couldn't save the file")
     }
+    // The songs of a playlist you don't own yet, "Artist - Title" per line, like Want to listen's export.
+    val exportMissing = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val list = exportingMissing
+        exportingMissing = emptyList()
+        if (uri == null || list.isEmpty()) return@rememberLauncherForActivityResult
+        val ok = runCatching { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(M3u.wantList(list).toByteArray()) } }.isSuccess
+        toast(if (ok) "Saved ${songCount(list.size)} you don't own yet" else "Couldn't save the file")
+    }
     val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val name = runCatching {
@@ -653,14 +668,28 @@ fun OndaApp(player: PlayerState?) {
                             onViewMatch = { push(MatchRoute) },
                             onRename = { push(RenameRoute) },
                             onImport = { uris -> SpotifyImporter.start(ctx, uris, tracks) },
+                            onSpotifyDetails = { uris ->
+                                scope.launch {
+                                    val songs = runCatching { SpotifyImporter.songsIn(ctx, uris) }.getOrDefault(emptyList())
+                                    if (songs.isEmpty()) toast("No Spotify playlists or liked songs in that file")
+                                    // Your files and your Proton Drive songs (as Onda shows them), each once.
+                                    else push(SpotifyDetailsRoute(withContext(Dispatchers.Default) {
+                                        io.github.realkhfan.onda.core.SpotifyImport.details(songs, everyTrack.filterNot { LinkSync.isMissing(it.id) }.distinctBy { it.id })
+                                    }))
+                                }
+                            },
                             library = tracks,
                             onMessage = ::toast,
                             // Every greyed-out song in your playlists and Liked Songs, copied from your PC at once.
                             getAllFromPc = getMissing((playlists.flatMap { it.trackIds } + liked).distinct().mapNotNull(LinkSync::missingTrack)).firstOrNull(),
                         ) { pop() }
                         MatchRoute -> MatchScreen(onBack = { pop() }, onRename = { push(RenameRoute) })
+                        is SpotifyDetailsRoute -> SpotifyDetailsScreen(d.plan, onBack = { pop() }, onRename = { pop(); push(RenameRoute) })
                         RenameRoute -> RenameScreen(
                             localTracks = tracks.filter { it.fileName.isNotEmpty() }, folders = folders, onBack = { pop() },
+                            driveTracks = remember(onda, everyTrack, serverSongs, serverCfg) {
+                                serverCfg?.takeIf { onda }?.let { Subsonic.driveFiles(everyTrack, serverSongs, it.user, Server.PREFIX) }.orEmpty()
+                            },
                             onReAddFolder = { LibraryActions.addFolder?.invoke() },
                             onRescan = { LibraryActions.rescan?.invoke() },
                         )
@@ -796,6 +825,7 @@ fun OndaApp(player: PlayerState?) {
                                     description = pl.description, art = playlistArt(pl),
                                     tracks = owned, kind = "Playlist", sourceId = pl.id, player = player,
                                     previews = previews, row = rowCtx,
+                                    onExportPreviews = { exportingMissing = previews; exportMissing.launch("${pl.name} - not owned.txt") },
                                     onPlayPreview = { i -> playRemoteList(previews, i, "Playlist", pl.name, saved = true) },
                                     onPreviewMenu = { remoteMenu = it; remoteMenuPlaylist = pl.id },
                                     emptyText = "This playlist is empty. Add songs with Add to playlist in any song's ⋮ menu.",
@@ -807,6 +837,11 @@ fun OndaApp(player: PlayerState?) {
                                             PlaylistStore.duplicate(pl.id)?.let { id -> toast("Made “${pl.name} (copy)”"); push(PlaylistRoute(id)) }
                                         },
                                         MenuAction("Save as playlist file", Icons.Rounded.Save) { exporting = pl; exportFile.launch("${pl.name}.m3u") },
+                                    ) + previews.takeIf { it.isNotEmpty() }?.let { pre ->
+                                        listOf(MenuAction("Export the ${songCount(pre.size)} you don't own (.txt)", Icons.Rounded.SaveAlt) {
+                                            exportingMissing = pre; exportMissing.launch("${pl.name} - not owned.txt")
+                                        })
+                                    }.orEmpty() + listOf(
                                         MenuAction(if (pl.folder == null) "Move to a folder" else "Move to another folder", Icons.Rounded.Folder) { movingToFolder = pl },
                                         MenuAction("Delete playlist", Icons.Rounded.Delete) { confirmDelete = pl },
                                     ),
@@ -1095,7 +1130,7 @@ fun OndaApp(player: PlayerState?) {
 
     adding?.let { add ->
         AddToPlaylistSheet(
-            orderedPlaylists,
+            orderedPlaylists, playlistArt,
             onDismiss = { adding = null },
             onPick = { pl -> add(pl); adding = null },
             onCreate = { pendingAdd = add; adding = null; showCreate = true },
@@ -1547,6 +1582,8 @@ internal fun TrackListScreen(
     row: RemoteRowContext? = null,
     onPlayPreview: (index: Int) -> Unit = {},
     onPreviewMenu: (RemoteTrack) -> Unit = {},
+    /** Saves the [previews] (songs you don't own) as a .txt, "Artist - Title" per line. */
+    onExportPreviews: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onMove: ((from: Int, to: Int) -> Unit)? = null,
     /** The playlist's own ⋮ menu (edit, pin, duplicate, save as file, delete). */
@@ -1667,7 +1704,16 @@ internal fun TrackListScreen(
                 }
             }
             if (previews.isNotEmpty() && row != null) {
-                item { SectionLabel("Previews · not in your library") }
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SectionLabel("Previews · ${previews.size} not in your library", Modifier.weight(1f).padding(16.dp, 12.dp, 8.dp, 4.dp))
+                        onExportPreviews?.let { ex ->
+                            TextButton(onClick = ex, modifier = Modifier.padding(end = 8.dp)) {
+                                Icon(Icons.Rounded.SaveAlt, null, tint = Accent); Spacer(Modifier.width(6.dp)); Text("Export .txt", color = Accent)
+                            }
+                        }
+                    }
+                }
                 itemsIndexed(previews) { i, r -> RemoteRow(r, row, onPlay = { onPlayPreview(i) }, onMenu = { onPreviewMenu(r) }, available = r.savedPlayable) }
             }
             below?.invoke(this)
@@ -1791,6 +1837,8 @@ internal fun SettingsScreen(
     onViewMatch: () -> Unit,
     onRename: () -> Unit,
     onImport: (List<Uri>) -> Unit,
+    /** Picked a Spotify export for "Use Spotify's details for your songs". */
+    onSpotifyDetails: (List<Uri>) -> Unit = {},
     library: List<Track> = emptyList(),
     onMessage: (String) -> Unit = {},
     getAllFromPc: MenuAction? = null,
@@ -1799,6 +1847,7 @@ internal fun SettingsScreen(
     val ctx = LocalContext.current
     val importing by SpotifyImporter.state.collectAsState()
     val pickExport = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { onImport(it) }
+    val pickForDetails = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) onSpotifyDetails(it) }
     var showLicenses by remember { mutableStateOf(false) }
     var keepPlaying by remember { mutableStateOf(Prefs.keepPlaying(ctx)) }
     var mobileDl by remember { mutableStateOf(Prefs.mobileDownloads(ctx)) }
@@ -1893,6 +1942,10 @@ internal fun SettingsScreen(
                     OutlinedButton(onClick = { pickExport.launch(arrayOf("*/*")) }) { Text("Choose Spotify export") }
                 }
             }
+            OutlinedButton(onClick = { pickForDetails.launch(arrayOf("*/*")) }, enabled = !importing.running) { Text("Use Spotify's details for your songs") }
+            Text("Gives your files and Proton Drive songs the title, artist and album they have in your Spotify export (the same " +
+                "file as above). You see every change first and can undo it; then Rename files names them to match.",
+                color = TextDim, fontSize = 12.sp)
             SectionLabel("Downloads", Modifier.padding(0.dp))
             val dlFolder = Downloads.targetFolder(ctx)
             Text(
@@ -2197,15 +2250,14 @@ internal fun SwipeTrackRow(
                     val most = { size.width.toFloat() }
                     var wasArmed = false
                     val back: () -> Unit = { wasArmed = false; scope.launch { animate(dx, 0f) { v, _ -> dx = v } } }
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
+                    detectSidewaysSwipe(
+                        onEnd = {
                             // Decided once, on release.
                             if (dx > most() * SWIPE_FRACTION) queue() else if (dx < -most() * SWIPE_FRACTION) add?.invoke()
                             back()
                         },
-                        onDragCancel = back,
-                    ) { change, amount ->
-                        change.consume()
+                        onCancel = back,
+                    ) { amount ->
                         dx = (dx + amount).coerceIn(if (onAddTo != null) -most() else 0f, if (missing) 0f else most())
                         val nowArmed = abs(dx) > most() * SWIPE_FRACTION
                         if (nowArmed && !wasArmed) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2230,6 +2282,31 @@ internal fun SwipeTrackRow(
             IconButton(onClick = onMenu) { Icon(Icons.Rounded.MoreVert, "More options for ${t.title}", tint = TextDim) }
         }
     }
+}
+
+/**
+ * A sideways swipe on a row in a scrolling list: it starts only once the finger has clearly gone sideways (twice the touch slop,
+ * at least twice as far across as up or down). Anything more vertical is left to the list, which scrolls; a row never wobbles
+ * or adds a song while you scroll past it.
+ */
+internal suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectSidewaysSwipe(
+    onEnd: () -> Unit, onCancel: () -> Unit, onDrag: (Float) -> Unit,
+) = awaitEachGesture {
+    val down = awaitFirstDown(requireUnconsumed = false)
+    var total = androidx.compose.ui.geometry.Offset.Zero
+    while (true) {
+        val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+        if (!c.pressed || c.isConsumed) return@awaitEachGesture // let go, or the list took it to scroll
+        total += c.positionChange()
+        if (total.getDistance() > viewConfiguration.touchSlop * 2) {
+            if (abs(total.x) < abs(total.y) * 2) return@awaitEachGesture
+            c.consume()
+            break
+        }
+    }
+    onDrag(total.x)
+    val ended = horizontalDrag(down.id) { change -> onDrag(change.positionChange().x); change.consume() } // read before consuming
+    if (ended) onEnd() else onCancel()
 }
 
 @Composable
@@ -2323,6 +2400,7 @@ private fun MenuRow(label: String, icon: ImageVector, onClick: () -> Unit) {
 @Composable
 private fun AddToPlaylistSheet(
     playlists: List<PlaylistStore.Playlist>,
+    art: (PlaylistStore.Playlist) -> String?,
     onDismiss: () -> Unit,
     onPick: (PlaylistStore.Playlist) -> Unit,
     onCreate: () -> Unit,
@@ -2331,7 +2409,17 @@ private fun AddToPlaylistSheet(
         Text("Add to playlist", color = TextMain, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 16.dp))
         MenuRow("New playlist", Icons.Rounded.Add, onCreate)
         HorizontalDivider(color = Raised)
-        playlists.forEach { pl -> MenuRow(pl.name, Icons.Rounded.MusicNote) { onPick(pl) } }
+        // Each with its cover (yours, or its first song's), to find the right one at a glance.
+        playlists.forEach { pl ->
+            Row(Modifier.fillMaxWidth().clickable { onPick(pl) }.padding(16.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Art(art(pl), 44.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(pl.name, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(songCount(pl.trackIds.size), color = TextDim, fontSize = 12.sp)
+                }
+            }
+        }
     }
 }
 

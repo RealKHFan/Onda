@@ -28,8 +28,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.realkhfan.onda.core.FileNames
+import io.github.realkhfan.onda.core.SpotifyImport
+import io.github.realkhfan.onda.data.Overrides
 import io.github.realkhfan.onda.core.Track
 import io.github.realkhfan.onda.data.Renamer
+import io.github.realkhfan.onda.data.Server
 import kotlinx.coroutines.launch
 
 /**
@@ -43,12 +46,14 @@ internal fun RenameScreen(
     onBack: () -> Unit,
     onReAddFolder: () -> Unit,
     onRescan: () -> Unit,
+    /** Onda Server songs in your own Proton Drive, renamed there through the server. */
+    driveTracks: List<Track> = emptyList(),
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val readOnly = remember(folders) { folders.filterNot { Renamer.canWrite(ctx, it) } }
     val writable = remember(localTracks, readOnly) { localTracks.filter { t -> readOnly.none { t.id.startsWith(it) } } }
-    val plan = remember(writable) { FileNames.plan(writable) }
+    val plan = remember(writable, driveTracks) { FileNames.plan(writable + driveTracks) }
     var selected by remember(plan) { mutableStateOf(plan.map { it.id }.toSet()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -57,14 +62,19 @@ internal fun RenameScreen(
     fun run(changes: List<FileNames.Rename>, undoing: Boolean) {
         busy = true
         scope.launch {
-            val r = Renamer.apply(ctx, changes)
-            undo = if (undoing) emptyList() else r.undo
+            val (drive, files) = changes.partition { it.id.startsWith(Server.PREFIX) }
+            val r = Renamer.apply(ctx, files)
+            val inDrive = drive.filter { Server.rename(it.id, it.to) }
+            if (drive.isNotEmpty()) Server.sync()
+            undo = if (undoing) emptyList() else r.undo + inDrive.map { FileNames.Rename(it.id, it.to, it.from) }
+            val renamed = r.renamed + inDrive.size
+            val failed = r.failed.size + drive.size - inDrive.size
             message = buildString {
                 append(
-                    if (undoing) "Put back ${r.renamed} old ${if (r.renamed == 1) "name" else "names"}."
-                    else "Renamed ${r.renamed} ${if (r.renamed == 1) "file" else "files"}.",
+                    if (undoing) "Put back $renamed old ${if (renamed == 1) "name" else "names"}."
+                    else "Renamed $renamed ${if (renamed == 1) "file" else "files"}.",
                 )
-                if (r.failed.isNotEmpty()) append(" ${r.failed.size} couldn't be renamed and kept their names.")
+                if (failed > 0) append(" $failed couldn't be renamed and kept their names.")
             }
             busy = false
             onRescan()
@@ -111,9 +121,66 @@ internal fun RenameScreen(
                 ) {
                     Checkbox(on, { selected = if (on) selected - r.id else selected + r.id }, colors = CheckboxDefaults.colors(checkedColor = Accent))
                     Column(Modifier.weight(1f)) {
+                        if (r.id.startsWith(Server.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
                         Text(r.from, color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             textDecoration = TextDecoration.LineThrough)
                         Text(r.to, color = TextMain, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * "Use Spotify's details for your songs": each of your songs that's in your Spotify export, with Spotify's title, artist and
+ * album. They become edits like any other (the files stay as they are), all at once; Undo puts back what was there.
+ */
+@Composable
+internal fun SpotifyDetailsScreen(plan: List<SpotifyImport.Details>, onBack: () -> Unit, onRename: () -> Unit) {
+    var selected by remember(plan) { mutableStateOf(plan.map { it.from.id }.toSet()) }
+    var undo by remember { mutableStateOf<Map<String, Overrides.Meta?>?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        BackTopBar("Details from Spotify", onBack)
+        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "Your songs found in your Spotify export, with the title, artist and album they have there. Onda shows them like any " +
+                    "edit; the files stay as they are (⋮ → Restore original tags undoes one song).",
+                color = TextDim, fontSize = 13.sp,
+            )
+            message?.let { Text(it, color = TextMain, fontSize = 13.sp) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val u = undo
+                if (u == null && plan.isNotEmpty()) Button(onClick = {
+                    val chosen = plan.filter { it.from.id in selected }
+                    undo = Overrides.editMany(chosen)
+                    message = "Spotify's details are on ${songCount(chosen.size)}."
+                }, enabled = selected.isNotEmpty()) { Text("Use for ${songCount(selected.size)}") }
+                if (u != null) {
+                    OutlinedButton(onClick = { Overrides.putBack(u); undo = null; message = "Put back the details from before." }) { Text("Undo") }
+                    Button(onClick = onRename) { Text("Rename files") }
+                }
+            }
+            if (plan.isEmpty()) {
+                Text("Nothing to change: your songs already have Spotify's details, or none of them is in this export.",
+                    color = TextDim, modifier = Modifier.padding(vertical = 16.dp))
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
+            items(plan, key = { it.from.id }) { d ->
+                val on = d.from.id in selected
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = undo == null) { selected = if (on) selected - d.from.id else selected + d.from.id }.padding(8.dp, 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(on, { selected = if (on) selected - d.from.id else selected + d.from.id }, enabled = undo == null,
+                        colors = CheckboxDefaults.colors(checkedColor = Accent))
+                    Column(Modifier.weight(1f)) {
+                        if (d.from.id.startsWith(Server.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
+                        Text("${d.from.artist} - ${d.from.title} · ${d.from.album}", color = TextDim, fontSize = 12.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, textDecoration = TextDecoration.LineThrough)
+                        Text("${d.artist} - ${d.title} · ${d.album}", color = TextMain, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

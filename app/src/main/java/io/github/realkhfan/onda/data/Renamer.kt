@@ -32,12 +32,16 @@ object Renamer {
         val failed = ArrayList<String>()
         withContext(Dispatchers.IO) {
             for (r in plan) {
-                if (taken(context, Uri.parse(r.id), r.to)) { failed += r.from; continue }
-                val newUri = try {
-                    DocumentsContract.renameDocument(context.contentResolver, Uri.parse(r.id), r.to)
-                } catch (_: Exception) {
-                    null // missing file, no write access, or a name the folder won't take: left as it was
+                val doc = Uri.parse(r.id)
+                // The phone's storage ignores case: "a.m4a" would find itself as "A.m4a" (taken, or Android makes "A (1).m4a"),
+                // so a name differing only in case goes through a temporary name first.
+                val via = if (onlyCase(r.from, r.to)) rename(context, doc, ".onda-" + r.to) else doc
+                val newUri = when {
+                    via == null -> null
+                    taken(context, via, r.to) -> null
+                    else -> rename(context, via, r.to)
                 }
+                if (newUri == null && via != null && via != doc) rename(context, via, r.from) // back to its old name
                 if (newUri == null) {
                     failed += r.from
                 } else {
@@ -54,13 +58,19 @@ object Renamer {
         return Result(moved.size, failed, undo)
     }
 
+    /** Missing file, no write access, or a name the folder won't take: null, and the file stays as it was. */
+    private fun rename(context: Context, doc: Uri, name: String): Uri? =
+        try { DocumentsContract.renameDocument(context.contentResolver, doc, name) } catch (_: Exception) { null }
+
+    internal fun onlyCase(from: String, to: String) = from != to && from.equals(to, ignoreCase = true)
+
     /**
      * Android names a file renamed onto a taken name "name (1)", a second copy of the song. Taken means the song is there under
      * that name already (your backup brought it), so the old file is left for the backup to remove.
      */
     private fun taken(context: Context, doc: Uri, name: String): Boolean = runCatching {
         val id = sibling(DocumentsContract.getDocumentId(doc), name) ?: return false
-        context.contentResolver.query(DocumentsContract.buildDocumentUriUsingTree(doc, id), arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)
+        context.contentResolver.query(DocumentsContract.buildDocumentUriUsingTree(doc, id), arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null as android.os.Bundle?, null)
             ?.use { it.moveToFirst() } == true
     }.getOrDefault(false)
 

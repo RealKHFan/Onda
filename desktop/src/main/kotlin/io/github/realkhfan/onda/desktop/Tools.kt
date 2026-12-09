@@ -45,8 +45,11 @@ object Renames {
             val ok = runCatching {
                 val from = File(URI(r.id))
                 val to = File(from.parentFile, r.to)
-                if (!from.isFile || to.exists()) return@runCatching false
-                Files.move(from.toPath(), to.toPath())
+                // On a drive that ignores case (a share, a USB stick), "a.mp3" → "A.mp3" finds itself: through a temporary name.
+                val onlyCase = to.exists() && from.isFile && Files.isSameFile(from.toPath(), to.toPath())
+                if (!from.isFile || (to.exists() && !onlyCase)) return@runCatching false
+                if (onlyCase) Files.move(from.toPath(), File(from.parentFile, ".onda-" + r.to).toPath()).also { Files.move(it, to.toPath()) }
+                else Files.move(from.toPath(), to.toPath())
                 moved[r.id] = to.toURI().toString()
                 undo += FileNames.Rename(to.toURI().toString(), r.to, r.from)
                 true
@@ -88,6 +91,9 @@ object SpotifyImports {
             state = State(error = "Couldn't read that file (${e.javaClass.simpleName}).")
         }
     }
+
+    /** The songs of a Spotify export (its playlists and liked songs), for "Use Spotify's details for your songs". */
+    fun songsIn(file: File): List<Song> = read(file).let { f -> f.playlists.flatMap { it.second } + f.liked }
 
     private fun read(file: File): Found {
         val found = Found()

@@ -107,8 +107,8 @@ class LinkTest {
             assertEquals(408, post("/v1/hello", LinkCrypto.seal(link, old, "/v1/hello"), "test-phone").first)
             // The phone plays: this PC shows it, and its buttons reach the phone through its inbox.
             fun next(key: String): JSONObject { repeat(5) { call("/v1/inbox").second!!.let { if (it.has(key)) return it } }; error("no $key") }
-            assertEquals(200, call("/v1/phone/now", JSONObject().put("has", true).put("playing", true).put("title", "Tides").put("artist", "Lumen Trio")
-                .put("pos", 5000).put("dur", 200_000).put("shuffle", true).put("repeat", 1)
+            assertEquals(200, call("/v1/phone/now", JSONObject().put("has", true).put("playing", true).put("key", "dz:5").put("title", "Tides").put("artist", "Lumen Trio")
+                .put("album", "Sea").put("pos", 5000).put("dur", 200_000).put("shuffle", true).put("repeat", 1)
                 .put("next", org.json.JSONArray(listOf("A", "B", "C").map { JSONObject().put("title", it).put("artist", "Lumen Trio") }))).first)
             val now = runBlocking(Dispatchers.Swing) { Link.activePhone() }
             assertEquals("Tides", now?.s?.optString("title"))
@@ -128,9 +128,22 @@ class LinkTest {
                 assertEquals(false, Link.phoneNow?.playing)
                 assertEquals(false, Link.phoneNow?.s?.optBoolean("shuffle"))
                 assertNotNull(Link.activePhone())
-                Link.takeFromPhone()
+                // "This PC": what the phone reported is the queue here (its song from where it is, then what's next, in that order).
+                val q = Link.queueFromPhone(Link.phoneNow!!)
+                assertEquals(listOf("Tides", "C", "A"), q.songs.map { it.title })
+                assertEquals(listOf("dz:5", null, null), q.songs.map { it.key })
+                assertEquals(listOf(5L), q.catalog.map { it.id }) // the catalog song travels as one
+                assertTrue(q.positionMs >= 5000)
+                assertEquals(1, q.repeat)
+                assertTrue(Link.takeFromPhone())
             }
-            assertTrue(next("handover").getBoolean("handover"))
+            val told = next("handover")
+            assertTrue(told.getBoolean("started"), "this PC plays at once; the phone only pauses and becomes the remote")
+            // A locked phone that missed its inbox hears it in the answer to its next report (once).
+            val answer = call("/v1/phone/now", JSONObject().put("has", true).put("playing", true).put("title", "Tides")).second!!
+            assertTrue(answer.getBoolean("handover") && answer.getBoolean("started"))
+            assertEquals(told.getLong("id"), answer.getLong("id"), "the same takeover, so the phone acts on it once")
+            assertEquals(false, call("/v1/phone/now", JSONObject().put("has", true).put("playing", false).put("title", "Tides")).second!!.optBoolean("handover"))
             // This PC playing again: the phone isn't the place to play any more, and hears it.
             runBlocking(Dispatchers.Swing) { Link.playingHere() }
             assertTrue(next("pcPlaying").getBoolean("pcPlaying"))

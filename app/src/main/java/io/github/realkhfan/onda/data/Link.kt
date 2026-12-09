@@ -439,10 +439,13 @@ object Link {
         } == true
     }
 
-    /** Tells the PC what plays here, so it shows it and can control it (only when linked and on Wi-Fi). */
-    suspend fun reportNow(context: Context, now: JSONObject) {
-        if (_pc.value == null || !onWifi(context)) return
-        call("/v1/phone/now", now, 4_000)
+    /**
+     * Tells the PC what plays here, so it shows it and can control it (only when linked and on Wi-Fi). Its answer can say it
+     * took the music over ("handover") while this phone wasn't listening, e.g. locked.
+     */
+    suspend fun reportNow(context: Context, now: JSONObject): JSONObject? {
+        if (_pc.value == null || !onWifi(context)) return null
+        return call("/v1/phone/now", now, 4_000)?.json
     }
 
     /**

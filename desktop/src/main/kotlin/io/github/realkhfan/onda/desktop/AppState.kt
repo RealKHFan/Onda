@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -827,13 +828,32 @@ class AppState(private val scope: CoroutineScope) {
      * same (the newest rename wins); playlists, likes, history and the copy in the copy folder follow ([migrateIds]).
      */
     suspend fun renameFiles(plan: List<FileNames.Rename>, at: (FileNames.Rename) -> Long = { System.currentTimeMillis() }): Renames.Result {
+        val (drive, files) = plan.partition { it.id.startsWith(Navidrome.PREFIX) }
         val raw = local.associateBy { it.id } // own tags, before the rescan gives the files their new ids
-        val r = withContext(Dispatchers.IO) { Renames.apply(plan) }
-        Overrides.knowNames(plan.filter { it.id in r.moved }.mapNotNull { p -> raw[p.id]?.let { LinkSync.nameOf(it, p.to, at(p)) } }.toMap())
-        rescanNow()
-        migrateIds(r.moved)
-        return r
+        val r = withContext(Dispatchers.IO) { Renames.apply(files) }
+        Overrides.knowNames(files.filter { it.id in r.moved }.mapNotNull { p -> raw[p.id]?.let { LinkSync.nameOf(it, p.to, at(p)) } }.toMap())
+        if (files.isNotEmpty()) { rescanNow(); migrateIds(r.moved) }
+        // Onda Server renames these in your Proton Drive; a renamed song keeps its id there.
+        val cfg = settings.server
+        val inDrive = if (cfg == null) emptyList() else withContext(Dispatchers.IO) {
+            drive.filter { runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, it.id.removePrefix(Navidrome.PREFIX), it.to), readTimeoutMs = 120_000)) }.isSuccess }
+        }
+        if (drive.isNotEmpty()) sync()
+        return Renames.Result(r.moved + inDrive.associate { it.id to it.id }, r.failed + drive.filterNot { it in inDrive }.map { it.from },
+            r.undo + inDrive.map { FileNames.Rename(it.id, it.to, it.from) })
     }
+
+    /** Your own songs as Onda shows them, each once: files here, Onda Server's and this PC's own Proton Drive songs. */
+    val ownSongs: List<Track> get() = Overrides.apply(local + serverTracks + protonOnlyHere, meta).distinctBy { it.id }
+
+    /** What plays of a server song: its original file ("FLAC · 900 kbps"), or what Navidrome converts it to. */
+    fun serverQuality(id: String): String? = serverSongs.firstOrNull { Navidrome.PREFIX + it.id == id }?.let { s ->
+        if (settings.kbps > 0 && !serverIsOnda) "MP3 · ${settings.kbps} kbps" else s.quality
+    }
+
+    /** Onda Server songs in your own Proton Drive (with your edits), as files "Rename files" can name. */
+    val driveFiles: List<Track> get() = settings.server?.takeIf { serverIsOnda }
+        ?.let { Subsonic.driveFiles(Overrides.apply(serverTracks, meta), serverSongs, it.user, Navidrome.PREFIX) }.orEmpty()
 
     /** Renames made on the phone: the same song here gets the same name (the newest rename of a song wins). */
     fun adoptNames(names: Map<String, LinkSync.Name>) {
@@ -1041,6 +1061,35 @@ class AppState(private val scope: CoroutineScope) {
                 serverNote = "Your server isn't reachable right now. Showing the last list."
             } finally {
                 syncing = false
+            }
+        }
+    }
+
+    /** Onda Server is looking through your Drive folders because you asked ([scanServer]). */
+    var serverScanning by mutableStateOf(false); private set
+
+    /** Onda Server looks through your Drive folders now, then its list is read again (new songs by name; details follow). */
+    fun scanServer() {
+        val cfg = settings.server ?: return
+        if (serverScanning) return
+        serverScanning = true
+        scope.launch {
+            try {
+                var st = withContext(Dispatchers.IO) { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "startScan"), readTimeoutMs = 30_000))) }
+                var waited = 0
+                while (st.scanning && waited < 900) {
+                    delay(2_000); waited += 2
+                    st = withContext(Dispatchers.IO) { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }
+                }
+                while (syncing) delay(200) // a sync already running listed the old songs
+                sync()
+                serverNote = st.problem?.let { "Onda Server: $it" }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                serverNote = "Couldn't ask Onda Server to look through your Drive: it isn't reachable right now."
+            } finally {
+                serverScanning = false
             }
         }
     }

@@ -1,5 +1,6 @@
 package io.github.realkhfan.onda.data
 
+import io.github.realkhfan.onda.core.Quality
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
@@ -21,7 +22,39 @@ object Subsonic {
         val coverArt: String?,
         /** Onda Server only: the song's file in Proton Drive, to know it's the same file as a Drive song the PC lists. */
         val driveId: String? = null,
-    )
+        /** The file's place on the server ("Artist/Album/01 Song.mp3"), its kind ("mp3") and bit rate (kbps, 0 unknown). */
+        val path: String? = null,
+        val suffix: String = "",
+        val bitRate: Int = 0,
+        /** Onda Server: whose Proton Drive it's in (Subsonic's "parent"; other servers put a folder id there). */
+        val owner: String? = null,
+    ) {
+        /** "FLAC · 900 kbps": the original file's quality (what plays when the server sends originals). */
+        val quality: String? get() = suffix.takeIf { it.isNotBlank() }?.let { Quality.badge(Quality.formatOf(null, "x.$it"), bitRate.toLong(), 0, 0) }
+    }
+
+    /** How Onda Server's look through your Drive folders goes ([count]: songs listed; details are read in the background). */
+    data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?)
+
+    fun parseScan(r: JSONObject): Scan = r.optJSONObject("scanStatus").let { o ->
+        Scan(o?.optBoolean("scanning") == true, o?.optInt("count") ?: 0, o?.optBoolean("ondaIndexing") == true, o?.optInt("ondaWithDetails") ?: 0,
+            o?.str("ondaProblem"))
+    }
+
+    /** Onda Server: gives the song's file in your Drive a new name (same folder; the song keeps its id). */
+    fun renameUrl(c: Config, id: String, name: String): String = url(c, "ondaRename", "id=${Http.enc(id)}&name=${Http.enc(name)}")
+
+    /**
+     * Onda Server songs in your own Drive as files "Rename files" can name: [shown] (with your edits) given the file's name, and
+     * a folder of its own per Drive folder. Songs another user shares with you aren't yours to rename.
+     */
+    fun driveFiles(shown: List<io.github.realkhfan.onda.core.Track>, songs: List<Song>, user: String, prefix: String): List<io.github.realkhfan.onda.core.Track> {
+        val byId = shown.associateBy { it.id }
+        return songs.mapNotNull { s ->
+            val path = s.path?.takeIf { s.driveId != null && s.owner.equals(user, ignoreCase = true) && '.' in it } ?: return@mapNotNull null
+            byId[prefix + s.id]?.copy(fileName = path.substringAfterLast('/'), folderName = "drive:" + path.substringBeforeLast('/', ""))
+        }
+    }
 
     /** A playlist on the server: its songs as server song ids, in order. */
     data class Playlist(val id: String, val name: String, val songIds: List<String>)
@@ -90,6 +123,10 @@ object Subsonic {
                 durationSec = o.optInt("duration"),
                 coverArt = o.str("coverArt"),
                 driveId = o.str("ondaDriveId"),
+                path = o.str("path"),
+                suffix = o.str("suffix").orEmpty().lowercase(),
+                bitRate = o.optInt("bitRate"),
+                owner = o.str("parent"),
             )
         }
     }

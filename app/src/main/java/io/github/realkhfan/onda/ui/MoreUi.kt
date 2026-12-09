@@ -12,6 +12,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -266,6 +270,17 @@ internal fun EditDetailsDialog(t: Track, apple: Boolean, onDismiss: () -> Unit) 
     var q by remember { mutableStateOf(io.github.realkhfan.onda.core.MetaMatch.query(t)) }
     var results by remember { mutableStateOf<List<RemoteTrack>?>(null) }
     var round by remember { mutableIntStateOf(0) }
+    // A cover on its own, when no song found fits: albums from Deezer, Apple and MusicBrainz, or a picture link you paste.
+    var cover by remember { mutableStateOf<String?>(null) }
+    var coverRound by remember { mutableIntStateOf(0) }
+    var covers by remember { mutableStateOf<List<io.github.realkhfan.onda.data.Covers.Cover>?>(null) }
+    var broken by remember { mutableStateOf(emptySet<String>()) }
+    var link by remember { mutableStateOf("") }
+    LaunchedEffect(coverRound) {
+        if (coverRound == 0) return@LaunchedEffect
+        covers = null
+        covers = io.github.realkhfan.onda.data.Covers.find(artist, album.takeUnless { it.isBlank() || it == "Unknown album" } ?: title, apple)
+    }
     LaunchedEffect(round) {
         if (q.isBlank()) return@LaunchedEffect
         results = null
@@ -284,6 +299,38 @@ internal fun EditDetailsDialog(t: Track, apple: Boolean, onDismiss: () -> Unit) 
                 item { OutlinedTextField(artist, { artist = it }, singleLine = true, label = { Text("Artist") }, modifier = Modifier.fillMaxWidth()) }
                 item { OutlinedTextField(album, { album = it }, singleLine = true, label = { Text("Album") }, modifier = Modifier.fillMaxWidth()) }
                 item { Text("Shown in Onda; the file isn't changed. ⋮ → Restore original tags undoes it.", color = TextDim, fontSize = 12.sp) }
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Art(cover ?: picked?.cover ?: t.artUri, 56.dp)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text("Cover", color = TextMain)
+                            Text(if (cover != null) "The one you chose" else "From the song you pick below, or find one", color = TextDim, fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { coverRound++ }) { Text("Find a cover", color = Accent) }
+                    }
+                }
+                if (coverRound > 0) item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val found = covers?.filter { it.thumb !in broken }
+                        when {
+                            found == null -> Text("Looking on Deezer, MusicBrainz${if (apple) " and Apple" else ""}…", color = TextDim, fontSize = 12.sp)
+                            found.isEmpty() -> Text("No covers found for “$artist – $album”. Change the artist or album above and try again.", color = TextDim, fontSize = 12.sp)
+                            else -> androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(found, key = { it.full }) { c ->
+                                    Column(Modifier.width(88.dp)) {
+                                        coil3.compose.AsyncImage(c.thumb, c.label, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            onError = { broken = broken + c.thumb },
+                                            modifier = Modifier.size(88.dp).clip(RoundedCornerShape(6.dp))
+                                                .border(if (cover == c.full) 3.dp else 0.dp, Accent, RoundedCornerShape(6.dp)).clickable { cover = c.full })
+                                        Text(c.source, color = TextDim, fontSize = 10.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedTextField(link, { link = it; io.github.realkhfan.onda.data.Covers.pasted(it)?.let { u -> cover = u } }, singleLine = true,
+                            label = { Text("Or paste a picture link (https)") }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
                 item {
                     OutlinedTextField(q, { q = it }, singleLine = true, label = { Text("Find the song online") }, modifier = Modifier.fillMaxWidth(),
                         trailingIcon = { TextButton(onClick = { round++ }) { Text("Search", color = Accent) } })
@@ -313,8 +360,8 @@ internal fun EditDetailsDialog(t: Track, apple: Boolean, onDismiss: () -> Unit) 
         confirmButton = {
             TextButton(onClick = {
                 val p = picked
-                if (p != null && p.title == title && p.artist == artist && (p.album.isBlank() || p.album == album)) io.github.realkhfan.onda.data.Overrides.replace(t, p)
-                else io.github.realkhfan.onda.data.Overrides.edit(t, title, artist, album, cover = p?.cover)
+                if (p != null && cover == null && p.title == title && p.artist == artist && (p.album.isBlank() || p.album == album)) io.github.realkhfan.onda.data.Overrides.replace(t, p)
+                else io.github.realkhfan.onda.data.Overrides.edit(t, title, artist, album, cover = cover ?: p?.cover)
                 onDismiss()
             }) { Text("Save", color = Accent) }
         },
@@ -411,6 +458,10 @@ private val qualities = java.util.concurrent.ConcurrentHashMap<String, String>()
 
 @Composable
 internal fun rememberQuality(t: Track?): String? {
+    if (t != null && t.id.startsWith(io.github.realkhfan.onda.data.Server.PREFIX)) {
+        val songs by io.github.realkhfan.onda.data.Server.songs.collectAsState()
+        return remember(t.id, songs) { serverQuality(t.id, songs) }
+    }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var q by remember(t?.id) { mutableStateOf(t?.id?.let { qualities[it] }) }
     LaunchedEffect(t?.id) {
@@ -419,6 +470,13 @@ internal fun rememberQuality(t: Track?): String? {
     }
     return q
 }
+
+/** What plays of a server song: its original file ("FLAC · 900 kbps", Onda Server always), or what Navidrome converts it to. */
+internal fun serverQuality(id: String, songs: List<io.github.realkhfan.onda.data.Subsonic.Song>): String? =
+    songs.firstOrNull { io.github.realkhfan.onda.data.Server.PREFIX + it.id == id }?.let { s ->
+        val k = io.github.realkhfan.onda.data.Server.kbps.value
+        if (k > 0 && !io.github.realkhfan.onda.data.Server.onda.value) "MP3 · $k kbps" else s.quality
+    }
 
 private fun readQuality(ctx: Context, t: Track): String? {
     val r = android.media.MediaMetadataRetriever()

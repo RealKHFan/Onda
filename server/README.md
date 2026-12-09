@@ -7,7 +7,7 @@ Your Proton Drive music for Onda on your phone and PC, from a home server (a Ras
 - **Shared libraries.** The admin can let a user also listen to another user's songs (read-only).
 - **Song details from the files.** Songs are listed by name right away; then the server reads each file's tags (title, artist, album, track, year, genre, length, cover) one at a time in the background, pausing while someone listens. Details a file lacks (from its file and folder names, and a `cover.jpg` in its folder) are written into it and uploaded as a new revision, so Drive keeps the old version (you can turn this off). Everything also goes into `Onda/onda-library.json` in your Drive, so a new server doesn't have to read every song again.
 - **Streams while it downloads.** A song starts playing while it still comes from Proton Drive, then stays cached (5 GB by default; the least recently played go first). Several people can listen at once.
-- **Subsonic API.** Onda's "Music server" setting connects to it like to Navidrome; other Subsonic apps work too (JSON responses).
+- **Subsonic API.** Onda's "Music server" setting connects to it like to Navidrome; other Subsonic apps work too (JSON responses). `startScan`/`getScanStatus` look through your Drive folders on request (Onda's "Check Proton Drive now"), and `ondaRename` renames a song's file in your own Drive (Onda's "Rename files"; the song keeps its id).
 
 It's for your home network and VPN (WireGuard): it speaks plain HTTP, like Navidrome, so don't open its port to the internet.
 

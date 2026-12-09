@@ -41,6 +41,7 @@ internal fun ServerSection() {
     val problem by Server.problem.collectAsState()
     val kbps by Server.kbps.collectAsState()
     val onda by Server.onda.collectAsState()
+    val scanning by Server.scanning.collectAsState()
     val links = androidx.compose.ui.platform.LocalUriHandler.current
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -85,6 +86,7 @@ internal fun ServerSection() {
             Text("Connected to ${if (onda) "Onda Server" else c.url} as ${c.user}", color = TextMain)
             Text(
                 when {
+                    scanning -> "Onda Server is looking through your Proton Drive…"
                     syncing -> "Syncing your library…"
                     problem != null -> problem!!
                     else -> "${songCount(songs.size)} on the server"
@@ -103,6 +105,10 @@ internal fun ServerSection() {
                 OutlinedButton(onClick = { Server.disconnect(ctx) }) { Text("Disconnect") }
             }
             if (onda) {
+                // The server looks through Drive on its own every few hours; this asks it to now.
+                OutlinedButton(onClick = { Server.scanNow() }, enabled = !scanning) {
+                    Text(if (scanning) "Checking Proton Drive…" else "Check Proton Drive now")
+                }
                 Text(
                     "Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
                         "Songs play in their original quality.",

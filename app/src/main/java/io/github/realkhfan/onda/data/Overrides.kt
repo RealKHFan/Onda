@@ -76,6 +76,33 @@ object Overrides {
         write()
     }
 
+    /**
+     * Many songs' title, artist and album at once (one save), e.g. from your Spotify export; covers and Deezer links stay.
+     * Returns each song's edit before, for [putBack] (null: it had none).
+     */
+    fun editMany(changes: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): Map<String, Meta?> {
+        if (changes.isEmpty()) return emptyMap()
+        val before = changes.associate { it.from.id to _meta.value[it.from.id] }
+        val at = now()
+        _meta.value = _meta.value + changes.associate { c ->
+            val old = _meta.value[c.from.id]
+            c.from.id to Meta(c.title, c.artist, c.album, old?.cover, old?.deezerId ?: 0, at)
+        }
+        _reviewed.value = _reviewed.value + changes.map { it.from.id }
+        _restored.value = _restored.value - changes.map { it.from.id }.toSet()
+        write()
+        return before
+    }
+
+    /** Undoes [editMany]: each song's edit as it was (dated now, so the other device takes it back too), or its own tags. */
+    fun putBack(before: Map<String, Meta?>) {
+        if (before.isEmpty()) return
+        val at = now()
+        _meta.value = _meta.value - before.filterValues { it == null }.keys + before.mapNotNull { (id, m) -> m?.let { id to it.copy(at = at) } }
+        _restored.value = _restored.value + before.filterValues { it == null }.keys.associateWith { at }
+        write()
+    }
+
     fun keep(trackIds: Collection<String>) {
         if (trackIds.isEmpty()) return
         _reviewed.value = _reviewed.value + trackIds

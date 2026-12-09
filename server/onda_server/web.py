@@ -236,6 +236,23 @@ def make_handler(store, hub):
                 return self._sub_ok(playlists={"playlist": []})
             if method == "scrobble":
                 return self._sub_ok()
+            if method in ("startScan", "getScanStatus"):
+                # Your own Drive folders: listed again now (new songs show by name; details follow in the background).
+                if method == "startScan":
+                    hub.work(user)
+                lib = hub.library(user)
+                stats = lib.stats()
+                return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": stats["songs"], "ondaIndexing": stats["indexing"],
+                                                "ondaWithDetails": stats["withDetails"], "ondaProblem": stats["problem"]})
+            if method == "ondaRename":
+                # Rename files: only songs in your own Drive (not ones another user shares with you).
+                lib = hub.library(user)
+                if not lib.get(q.get("id")):
+                    return self._sub_err(50, "Only songs in your own Proton Drive can be renamed.")
+                try:
+                    return self._sub_ok(song=subsonic_song(lib.rename(q["id"], q.get("name") or ""), user))
+                except Failed as e:
+                    return self._sub_err(0, str(e))
             if method in ("getSong", "stream", "download", "getCoverArt", "getPlaylist"):
                 found = next(((o, hub.library(o)) for o in owners if hub.library(o).get(q.get("id"))), None)
                 if found is None:

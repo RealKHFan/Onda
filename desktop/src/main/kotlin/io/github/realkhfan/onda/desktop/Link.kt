@@ -190,8 +190,39 @@ object Link {
     /** "Sync now" here: the phone syncs (it always merges both sides). */
     fun syncNow(p: Phone) = tell(p.id, JSONObject().put("sync", true))
 
-    /** "This PC": the phone hands what it plays over to this PC (and becomes its remote). */
-    fun takeFromPhone() { phoneNow?.let { tell(it.phoneId, JSONObject().put("handover", true)) } }
+    /** Phones told "this PC plays now" that may not have heard yet: told again in the answer to their next report. */
+    private val handedOver = HashMap<String, Long>()
+
+    /**
+     * "This PC": what your phone plays goes on here at once, from where it is (the song and the next 50 it reported), without
+     * waiting for the phone. The phone pauses and becomes the remote when it hears: through its inbox, or the answer to its next
+     * report (every 10 s while it plays, also locked), and sends the rest of a longer queue. False when none of it is here.
+     */
+    fun takeFromPhone(): Boolean {
+        val n = phoneNow ?: return false
+        val q = queueFromPhone(n)
+        if (resolveHere(q).none { it != null }) return false
+        val id = System.currentTimeMillis()
+        handedOver[n.phoneId] = id
+        tell(n.phoneId, JSONObject().put("handover", true).put("started", true).put("id", id))
+        phoneNow = null
+        playHere(q)
+        return true
+    }
+
+    /** What the phone said it plays (its song, where it is, and what's next) as a queue to play here. */
+    internal fun queueFromPhone(n: PhoneNow): LinkSync.Queue {
+        val next = n.s.optJSONArray("next")
+        val all = listOf(n.s) + (0 until (next?.length() ?: 0)).mapNotNull { next!!.optJSONObject(it) }
+        val songs = all.map { o ->
+            LinkSync.Song(o.optString("key").takeIf { io.github.realkhfan.onda.core.Source.of(it) != null }, o.optString("title"), o.optString("artist"),
+                o.optString("album"), o.optLong("dur"))
+        }
+        val catalog = all.mapNotNull { o ->
+            LinkSync.remoteOf(o.optString("key"), o.optString("title"), o.optString("artist"), o.optString("album"), o.optString("art").ifBlank { null }, o.optLong("dur"))
+        }
+        return LinkSync.Queue(songs, catalog, n.position(), 0, n.s.optBoolean("shuffle"), n.s.optInt("repeat").coerceIn(0, 2))
+    }
 
     /** Plays a list on the phone that's playing (instead of here); false when none is (a paused one leaves it to this PC). */
     fun playOnActivePhone(items: List<Player.Item>, start: Int): Boolean {
@@ -280,6 +311,8 @@ object Link {
             "/v1/inbox" -> inbox.getOrPut(phone.id) { LinkedBlockingQueue() }.poll(20, TimeUnit.SECONDS) ?: JSONObject()
             // What the phone plays (when it changes, and every few seconds while it plays).
             "/v1/phone/now" -> runBlocking(Dispatchers.Swing) {
+                // This PC took over while the phone wasn't listening (locked, or between checks): it hears it now.
+                handedOver.remove(phone.id)?.let { id -> notPlaying(phone); return@runBlocking JSONObject().put("handover", true).put("started", true).put("id", id) }
                 val now = System.currentTimeMillis()
                 val before = phoneNow?.takeIf { it.phoneId == phone.id }
                 phoneNow = if (req.optBoolean("has")) PhoneNow(phone.id, phone.name, req, now, if (req.optBoolean("playing")) now else before?.playedAt ?: 0)

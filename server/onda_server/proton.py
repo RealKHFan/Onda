@@ -162,6 +162,14 @@ class Session:
         self.run("filesystem", "upload", local_file, parent, "--file-conflict-strategy", "create-new-revision", "--skip-thumbnails",
                  timeout=900)
 
+    def rename(self, path, name):
+        """Renames a file or folder in place (Drive keeps its id); a name differing only in case goes through a temporary one."""
+        if name.lower() == path.rsplit("/", 1)[-1].lower():
+            temp = f".onda-{int(time.time() * 1000)}-{name}"
+            self.run("filesystem", "rename", path, temp)
+            path = path.rsplit("/", 1)[0] + "/" + temp
+        self.run("filesystem", "rename", path, name)
+
     def make_folder(self, parent, name):
         try:
             self.run("filesystem", "create-folder", parent, name)

@@ -57,6 +57,9 @@ import kotlinx.coroutines.delay
 /** A right-click menu entry that opens [items] beside it when the pointer rests on it ("Add to playlist ›"). */
 class SubMenu(label: String, val items: () -> List<ContextMenuItem>) : ContextMenuItem(label, {})
 
+/** An entry with a small picture before its label (a playlist's cover); [art] null shows a note. */
+class ArtItem(label: String, val art: String?, onClick: () -> Unit) : ContextMenuItem(label, onClick)
+
 /**
  * The right-click menu in Onda's colours, with [SubMenu]s: they open on hover (or click, or →), and stay open for a moment
  * while the pointer crosses other entries on its way over. Keys: ↑ ↓ to move, Enter to choose, → ← in and out, Esc to close.
@@ -112,7 +115,7 @@ object OndaMenus : ContextMenuRepresentation {
                         if (open === item) Popup(popupPositionProvider = beside, onDismissRequest = {}, properties = PopupProperties(focusable = false)) {
                             Panel(scrolls = true, Modifier.onPointerEvent(PointerEventType.Enter) { inSub = true }.onPointerEvent(PointerEventType.Exit) { inSub = false }) {
                                 subItems.forEachIndexed { j, sub ->
-                                    Entry(sub.label, sub = false, lit = j == subAt, Modifier.onPointerEvent(PointerEventType.Enter) { subAt = j }) { choose(sub) }
+                                    Entry(sub.label, sub = false, lit = j == subAt, Modifier.onPointerEvent(PointerEventType.Enter) { subAt = j }, art = sub) { choose(sub) }
                                 }
                             }
                         }
@@ -141,9 +144,12 @@ object OndaMenus : ContextMenuRepresentation {
     }
 
     @Composable
-    private fun Entry(label: String, sub: Boolean, lit: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    private fun Entry(label: String, sub: Boolean, lit: Boolean, modifier: Modifier, art: ContextMenuItem? = null, onClick: () -> Unit) {
+        val pic = art as? ArtItem
         Row(modifier.fillMaxWidth().background(if (lit) Hover else Color.Transparent).clickable(onClick = onClick)
-            .padding(start = 16.dp, end = if (sub) 8.dp else 16.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            .padding(start = if (pic != null) 10.dp else 16.dp, end = if (sub) 8.dp else 16.dp, top = if (pic != null) 4.dp else 7.dp,
+                bottom = if (pic != null) 4.dp else 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (pic != null) { Art(pic.art, 28); Spacer(Modifier.width(10.dp)) }
             Text(label, color = TextMain, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             if (sub) {
                 Spacer(Modifier.weight(1f).widthIn(min = 16.dp))
