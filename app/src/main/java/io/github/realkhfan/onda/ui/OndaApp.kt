@@ -188,6 +188,7 @@ import io.github.realkhfan.onda.data.Prefs
 import io.github.realkhfan.onda.data.ReleaseJob
 import io.github.realkhfan.onda.data.Releases
 import io.github.realkhfan.onda.data.RenameJob
+import io.github.realkhfan.onda.data.WriteJob
 import io.github.realkhfan.onda.data.Server
 import io.github.realkhfan.onda.player.PlayerState
 import io.github.realkhfan.onda.player.QueueItem
@@ -1931,7 +1932,11 @@ internal fun SettingsScreen(
             }
             val renaming = RenameJob.state.collectAsState().value
             OutlinedButton(onClick = onRename) { Text(if (renaming.running) "Renaming… view progress" else "Rename files from tags") }
-            if (Server.onda.collectAsState().value) OutlinedButton(onClick = onWriteTags) { Text("Write edits into your Drive files") }
+            if (Server.onda.collectAsState().value) {
+                LaunchedEffect(Unit) { RenameJob.watch(); WriteJob.watch() } // what the server still does, also after Onda was closed
+                val writing = WriteJob.state.collectAsState().value.running
+                OutlinedButton(onClick = onWriteTags) { Text(if (writing) "Writing edits… view progress" else "Write edits into your Drive files") }
+            }
             Text("Names your files “Artist - Title”. You see every change first, and can undo it.",
                 color = TextDim, fontSize = 12.sp)
             Spacer(Modifier.height(4.dp))

@@ -59,9 +59,12 @@ object Overrides {
     /** Songs whose details you edited and whose file says something else ([raw]: as the files say), to write into the files. */
     fun toWrite(raw: List<Track>, meta: Map<String, Meta> = _meta.value): List<io.github.realkhfan.onda.core.SpotifyImport.Details> =
         raw.mapNotNull { t ->
-            meta[t.id]?.takeIf { m -> m.title != t.title || m.artist != t.artist || m.album != t.album }
+            meta[t.id]?.takeIf { m -> differs(m.title, t.title) || differs(m.artist, t.artist) || differs(m.album, t.album) }
                 ?.let { m -> io.github.realkhfan.onda.core.SpotifyImport.Details(t, m.title, m.artist, m.album) }
         }
+
+    /** "Unknown album" in your edit is never written into a file, so it doesn't count as something to write. */
+    private fun differs(edit: String, file: String) = edit != file && !Subsonic.placeholder(edit)
 
     /* ---------- your own pictures as covers ---------- */
 

@@ -33,9 +33,13 @@ class OndaServerToolsTest {
         val names = java.util.concurrent.ConcurrentHashMap<String, String>()
         val queue = Collections.synchronizedList(ArrayList<Pair<String, String>>())
         var failedInQueue = 0
+        // 0.1.6 writes details the same way: queued, one done each time it's asked; its list then shows them.
+        val details = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+        val writes = Collections.synchronizedList(ArrayList<Pair<String, List<String>>>())
         fun song(id: String, title: String, artist: String, path: String, owner: String, suffix: String = "mp3", kbps: Int = 320): String {
             val now = names[id]?.let { n -> path.substringBeforeLast('/', "").let { if (it.isEmpty()) n else "$it/$n" } } ?: path
-            return """{"id":"$id","title":"$title","artist":"$artist","album":"A","duration":200,"ondaDriveId":"v~$id","path":"$now","suffix":"$suffix","bitRate":$kbps,"parent":"$owner"}"""
+            val (t, a, al) = details[id] ?: listOf(title, artist, "A")
+            return """{"id":"$id","title":"$t","artist":"$a","album":"$al","duration":200,"ondaDriveId":"v~$id","path":"$now","suffix":"$suffix","bitRate":$kbps,"parent":"$owner"}"""
         }
         val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var version = "0.1.4"
@@ -57,13 +61,21 @@ class OndaServerToolsTest {
                     val (id, name) = queue.removeAt(0)
                     if ("(edit)" in name) failedInQueue++ else names[id] = name // a name taken meanwhile
                     ok(""","scanStatus":{"scanning":false,"count":4,"ondaRenaming":${queue.size},"ondaRenameFailed":$failedInQueue}""")
+                } else if (writes.isNotEmpty()) {
+                    val (id, d) = writes.removeAt(0)
+                    if (id.isNotEmpty()) details[id] = d
+                    ok(""","scanStatus":{"scanning":false,"count":4,"ondaWriting":${writes.size}}""")
                 } else (statusCalls.incrementAndGet() >= 3).let { done -> scanned = done; ok(""","scanStatus":{"scanning":${!done},"count":${if (done) 4 else 3}}""") }
                 "ondaRename" -> {
                     renamed += "${q["id"]}:${q["name"]}" + if (q["queue"] == "1") " (queued)" else ""
                     if (q["queue"] == "1") { queue += q.getValue("id") to q.getValue("name"); ok(""","scanStatus":{"ondaRenaming":${queue.size}}""") }
                     else { names[q.getValue("id")] = q.getValue("name"); ok(""","song":{}""") }
                 }
-                "ondaWriteTags" -> { written += "${q["id"]}:${q["title"]}|${q["artist"]}|${q["album"]}"; ok(""","scanStatus":{"ondaWriting":1}""") }
+                "ondaWriteTags" -> {
+                    written += "${q["id"]}:${q["title"]}|${q["artist"]}|${q["album"]}"
+                    writes += q.getValue("id") to listOf(q.getValue("title"), q.getValue("artist"), q.getValue("album").ifEmpty { "A" })
+                    ok(""","scanStatus":{"ondaWriting":${writes.size}}""")
+                }
                 "startScan" -> if (version == "0.1.2") failed("startScan isn't supported by Onda Server.") else ok(""","scanStatus":{"scanning":true,"count":3}""")
                 else -> ok("")
             }.toByteArray()
@@ -96,15 +108,10 @@ class OndaServerToolsTest {
             assertTrue(r.failed.isEmpty())
             assertTrue("srv:s1" in r.moved)
 
-            // Write your edits into the files: tim's Drive songs go to the server, which writes them in the background.
+            // 0.1.4 lists the whole Drive again for each file to write: its Drive songs aren't offered for writing.
             val glass = onUi { s.library.first { it.id == "srv:s2" } }
             io.github.realkhfan.onda.data.Overrides.edit(glass, "Glass (2024)", "Dunes", "Singles")
-            val toWrite = onUi { s.toWrite }.filter { it.from.id.startsWith("srv:") }
-            assertEquals(listOf("srv:s2"), toWrite.map { it.from.id })
-            val w = onUi { s.writeTags(toWrite) }
-            assertEquals(1, w.drive)
-            assertEquals(listOf("s2:Glass (2024)|Dunes|Singles"), written.toList())
-            io.github.realkhfan.onda.data.Overrides.restore(glass.id)
+            assertEquals(emptyList<String>(), onUi { s.toWrite }.filter { it.from.id.startsWith("srv:") }.map { it.from.id })
 
             // 0.1.5: all renames are handed over at once; the server works through them while Onda only asks how far it is.
             waitFor("no sync running") { !s.syncing }
@@ -112,7 +119,7 @@ class OndaServerToolsTest {
             onUi { s.sync() }
             waitFor("newer server known") { s.serverVersion == "0.1.5" && !s.syncing }
             assertTrue(s.canRenameLater)
-            s.renamePollMs = 300
+            s.serverPollMs = 300
             renamed.clear()
             val later = listOf(
                 FileNames.Rename("srv:s2", "Dunes - Glass.mp3", "Dunes - Glass (live).mp3"),
@@ -128,6 +135,31 @@ class OndaServerToolsTest {
             assertEquals(listOf("Arrival - Late.mp3"), r2.failed)
             assertEquals(null, s.renaming)
             assertEquals(null, s.renameNote)
+
+            // 0.1.6: your edits go to the server at once, it writes them one after another, Onda shows how far it is.
+            version = "0.1.6"
+            onUi { s.sync() }
+            waitFor("newest server known") { s.serverVersion == "0.1.6" && !s.syncing }
+            assertTrue(s.canWriteTags)
+            val toWrite = onUi { s.toWrite }.filter { it.from.id.startsWith("srv:") }
+            assertEquals(listOf("srv:s2"), toWrite.map { it.from.id })
+            val wj = CoroutineScope(ui).async { s.writeTags(toWrite) }
+            var sawWriting = false
+            waitFor("written on the server") { sawWriting = sawWriting || (s.writing?.onServer ?: 0) > 0; wj.isCompleted }
+            assertTrue(sawWriting)
+            val w = runBlocking { wj.await() }
+            assertEquals(listOf("s2:Glass (2024)|Dunes|Singles"), written.toList())
+            assertEquals(1, w.drive)
+            assertTrue(w.failed.isEmpty())
+            assertEquals(null, s.writeNote)
+            assertEquals(emptyList<String>(), onUi { s.toWrite }.filter { it.from.id.startsWith("srv:") }.map { it.from.id }) // its list says so now
+            io.github.realkhfan.onda.data.Overrides.restore(glass.id)
+
+            // Writes the server still works through (asked for on the phone): shown until they're done.
+            repeat(2) { writes += "" to emptyList() }
+            onUi { s.watchServerQueues() }
+            waitFor("seen") { s.writing != null }
+            waitFor("done there") { s.writing == null }
 
             // An older server: it answers, but can't; Onda says so (not "out of reach") and offers none of it.
             waitFor("no sync running") { !s.syncing }

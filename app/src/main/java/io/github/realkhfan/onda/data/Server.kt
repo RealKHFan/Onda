@@ -242,6 +242,28 @@ object Server {
     /** Onda Server takes a list of renames at once and works through it by itself (0.1.5 or newer). */
     fun canRenameLater(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.RENAME_LATER)
 
+    /**
+     * Asks Onda Server every [pollMs] how many of a queue are left ([left]) until none are, telling [onLeft] each count; gives up after
+     * [maxMs]. Returns the server's problem when the queue stood still for a minute with one (Proton signed out: it carries on once
+     * connected again).
+     */
+    suspend fun waitForQueue(pollMs: Long, maxMs: Long, left: (Subsonic.Scan) -> Int, onLeft: (Int) -> Unit): String? {
+        var waited = 0L
+        var before = -1
+        var still = 0L
+        while (waited < maxMs) {
+            kotlinx.coroutines.delay(pollMs); waited += pollMs
+            val st = status() ?: continue // out of reach for a moment: it carries on there
+            val n = left(st)
+            onLeft(n)
+            if (n == 0) return null
+            still = if (st.problem != null && n == before) still + pollMs else 0
+            if (still >= maxOf(60_000L, pollMs * 3)) return st.problem
+            before = n
+        }
+        return null
+    }
+
     /** What Onda Server is doing for you (looking through Drive, renames left); null when it can't be asked. */
     suspend fun status(): Subsonic.Scan? {
         val cfg = _config.value ?: return null

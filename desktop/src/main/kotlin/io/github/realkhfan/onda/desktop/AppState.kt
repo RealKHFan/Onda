@@ -840,7 +840,7 @@ class AppState(private val scope: CoroutineScope) {
      * same (the newest rename wins); playlists, likes, history and the copy in the copy folder follow ([migrateIds]).
      */
     suspend fun renameFiles(plan: List<FileNames.Rename>, at: (FileNames.Rename) -> Long = { System.currentTimeMillis() }): Renames.Result {
-        renaming = Renaming(0, plan.size)
+        renaming = Progress(0, plan.size)
         renameNote = null
         try {
             val (own, rest) = plan.partition { it.id.startsWith(Proton.PREFIX) }
@@ -862,14 +862,9 @@ class AppState(private val scope: CoroutineScope) {
                 if (ok) sent += p
                 progress(1, onServer = if (later) sent.size else 0)
             }
-            val stuck = if (later && sent.isNotEmpty() && cfg != null) waitForServerRenames(cfg) else null
-            var listed = true
-            if (drive.isNotEmpty()) {
-                while (syncing) delay(200) // a sync already running may list the old names
-                sync()
-                while (syncing) delay(200)
-                listed = serverNote == null
-            }
+            val stuck = if (later && sent.isNotEmpty() && cfg != null)
+                waitForQueue(cfg, { it.renaming }) { n -> renaming = renaming?.copy(onServer = n) } else null
+            val listed = drive.isEmpty() || syncAndWait()
             val left = renaming?.onServer ?: 0
             // Which Drive files have their new name, as the server's list shows them now; those still queued there aren't failures.
             val inDrive = if (listed) Subsonic.renamed(serverSongs, Navidrome.PREFIX, sent) else emptyList()
@@ -889,30 +884,74 @@ class AppState(private val scope: CoroutineScope) {
         }
     }
 
-    /** "Rename files" while it runs: [done] of [total] handled here; Onda Server still renames [onServer]. The page shows it when you come back. */
-    data class Renaming(val done: Int, val total: Int, val onServer: Int = 0)
-    var renaming by mutableStateOf<Renaming?>(null); private set
+    /**
+     * "Rename files" or "Write your edits into the files" while it runs: [done] of [total] handled here; Onda Server still has [onServer]
+     * to do. The page shows it when you come back.
+     */
+    data class Progress(val done: Int, val total: Int, val onServer: Int = 0)
+    var renaming by mutableStateOf<Progress?>(null); private set
     /** What the last "Rename files" did, for the page when you come back; [renameNote]: what Onda Server still does. */
     var renamed by mutableStateOf<Renames.Result?>(null)
     var renameNote by mutableStateOf<String?>(null); private set
-    internal var renamePollMs = 5_000L
+    internal var serverPollMs = 5_000L
 
     private fun progress(more: Int, onServer: Int = 0) { renaming = renaming?.let { it.copy(done = it.done + more, onServer = onServer) } }
 
-    /** Asks Onda Server how many renames are left until none are; the problem when it's stuck (Proton signed out). Gives up after 4 hours. */
-    private suspend fun waitForServerRenames(cfg: Subsonic.Config): String? {
+    /** Lists the server's songs again and waits for it (after a sync already running, which may list the old state); false if it couldn't. */
+    private suspend fun syncAndWait(): Boolean {
+        while (syncing) delay(200)
+        sync()
+        while (syncing) delay(200)
+        return serverNote == null
+    }
+
+    /**
+     * Asks Onda Server how many of a queue are left ([left]) until none are, telling [onLeft] each count; gives up after [maxMs]. Returns
+     * the server's problem when the queue stood still for a minute with one (Proton signed out: it carries on once connected again).
+     */
+    private suspend fun waitForQueue(cfg: Subsonic.Config, left: (Subsonic.Scan) -> Int, maxMs: Long = 12 * 3_600_000L, onLeft: (Int) -> Unit): String? {
         var waited = 0L
-        while (waited < 4 * 3_600_000L) {
-            delay(renamePollMs); waited += renamePollMs
-            val st = withContext(Dispatchers.IO) {
-                runCatching { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }.getOrNull()
-            } ?: continue // out of reach for a moment: it carries on there
-            val before = renaming?.onServer
-            renaming = renaming?.copy(onServer = st.renaming)
-            if (st.renaming == 0) return null
-            if (st.problem != null && st.renaming == before) return st.problem
+        var before = -1
+        var still = 0L
+        while (waited < maxMs) {
+            delay(serverPollMs); waited += serverPollMs
+            val st = serverStatus(cfg) ?: continue // out of reach for a moment: it carries on there
+            val n = left(st)
+            onLeft(n)
+            if (n == 0) return null
+            still = if (st.problem != null && n == before) still + serverPollMs else 0
+            if (still >= maxOf(60_000L, serverPollMs * 3)) return st.problem
+            before = n
         }
         return null
+    }
+
+    /** Shows renames and writes Onda Server still works through (from the phone, or before Onda was closed) until they're done. */
+    fun watchServerQueues() {
+        val cfg = settings.server ?: return
+        launch {
+            val st = serverStatus(cfg) ?: return@launch
+            if (canRenameLater && st.renaming > 0 && renaming == null) launch {
+                renaming = Progress(st.renaming, st.renaming, st.renaming)
+                try {
+                    val stuck = waitForQueue(cfg, { it.renaming }) { n -> renaming = renaming?.copy(onServer = n) }
+                    syncAndWait()
+                    renameNote = renaming?.onServer?.takeIf { it > 0 }?.let { "Onda Server still renames $it in your Drive" + (stuck?.let { p -> " once this is solved: $p" } ?: ".") }
+                } finally { renaming = null }
+            }
+            if (canWriteTags && st.writing > 0 && writing == null) launch {
+                writing = Progress(st.writing, st.writing, st.writing)
+                try {
+                    val stuck = waitForQueue(cfg, { it.writing }) { n -> writing = writing?.copy(onServer = n) }
+                    syncAndWait()
+                    writeNote = writing?.onServer?.takeIf { it > 0 }?.let { stillWriting(it, stuck) }
+                } finally { writing = null }
+            }
+        }
+    }
+
+    private suspend fun serverStatus(cfg: Subsonic.Config): Subsonic.Scan? = withContext(Dispatchers.IO) {
+        runCatching { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }.getOrNull()
     }
 
     private suspend fun renameOwnDrive(plan: List<FileNames.Rename>): List<FileNames.Rename> {
@@ -944,41 +983,72 @@ class AppState(private val scope: CoroutineScope) {
         return Overrides.toWrite(local.filter { it.id.startsWith("file:") } + drive, Overrides.meta.value) // the newest edits, also right after one
     }
 
+    /** [drive]: Proton Drive files whose new details Onda Server's list shows; [failed]: titles that kept their details. */
     class Written(val files: Int, val drive: Int, val failed: List<String>)
+    var writing by mutableStateOf<Progress?>(null); private set
+    /** What the last "Write your edits into the files" did, for the page when you come back; [writeNote]: what Onda Server still does. */
+    var written by mutableStateOf<Written?>(null)
+    var writeNote by mutableStateOf<String?>(null); private set
+
+    private fun stillWriting(left: Int, problem: String?) =
+        "Onda Server still writes $left ${if (left == 1) "file" else "files"} in your Drive" + (problem?.let { " once this is solved: $it" } ?: ", also when Onda is closed.")
 
     /**
      * Writes the details into the files: yours here at once (their copy in the copy folder too, so your backup gets them), Drive songs
-     * through Onda Server (it writes them in the background, as new revisions).
+     * through Onda Server, which takes them all at once and writes them one after another (each downloaded and uploaded as a new
+     * revision, so hundreds take hours) while Onda shows how far it is.
      */
     suspend fun writeTags(changes: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): Written {
-        val (drive, files) = changes.partition { it.from.id.startsWith(Navidrome.PREFIX) }
-        val dir = settings.copyDir?.let { java.io.File(it).absoluteFile }
-        val roots = settings.folders.map { java.io.File(it).absoluteFile }
-        val failed = ArrayList<String>()
-        var written = 0
-        withContext(Dispatchers.IO) {
+        writing = Progress(0, changes.size)
+        writeNote = null
+        try {
+            val (drive, files) = changes.partition { it.from.id.startsWith(Navidrome.PREFIX) }
+            val dir = settings.copyDir?.let { java.io.File(it).absoluteFile }
+            val roots = settings.folders.map { java.io.File(it).absoluteFile }
+            val failed = ArrayList<String>()
+            var here = 0
             for (c in files) {
-                val f = runCatching { java.io.File(java.net.URI(c.from.id)) }.getOrNull()
-                if (f == null || !TagWriter.write(f, c.title, c.artist, c.album)) { failed += c.from.title; continue }
-                written++
-                dir?.let { copyOf(f.absoluteFile, roots, it) }?.takeIf { it.isFile }?.let { copy ->
-                    // Whole first, then in its place, as the copy folder always does: a backup never sees half a song.
-                    val part = java.io.File(copy.parentFile, ".${copy.name}.part")
-                    runCatching {
-                        java.nio.file.Files.copy(f.toPath(), part.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                        java.nio.file.Files.move(part.toPath(), copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                    }.onFailure { part.delete() }
+                val ok = withContext(Dispatchers.IO) {
+                    val f = runCatching { java.io.File(java.net.URI(c.from.id)) }.getOrNull()
+                    if (f == null || !TagWriter.write(f, c.title, c.artist, c.album)) return@withContext false
+                    dir?.let { copyOf(f.absoluteFile, roots, it) }?.takeIf { it.isFile }?.let { copy ->
+                        // Whole first, then in its place, as the copy folder always does: a backup never sees half a song.
+                        val part = java.io.File(copy.parentFile, ".${copy.name}.part")
+                        runCatching {
+                            java.nio.file.Files.copy(f.toPath(), part.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                            java.nio.file.Files.move(part.toPath(), copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        }.onFailure { part.delete() }
+                    }
+                    true
                 }
+                if (ok) here++ else failed += c.from.title
+                writing = writing?.let { it.copy(done = it.done + 1) }
             }
-        }
-        if (written > 0) rescanNow()
-        val cfg = settings.server
-        val queued = if (cfg == null) emptyList() else withContext(Dispatchers.IO) {
-            drive.filter { c ->
-                runCatching { Subsonic.unwrap(Http.get(Subsonic.writeTagsUrl(cfg, c.from.id.removePrefix(Navidrome.PREFIX), c.title, c.artist, c.album), readTimeoutMs = 30_000)) }.isSuccess
+            if (here > 0) rescanNow()
+            val cfg = settings.server
+            val sent = ArrayList<io.github.realkhfan.onda.core.SpotifyImport.Details>()
+            if (cfg != null) for (c in drive) {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { Subsonic.unwrap(Http.get(Subsonic.writeTagsUrl(cfg, c.from.id.removePrefix(Navidrome.PREFIX), c.title, c.artist, c.album), readTimeoutMs = 30_000)) }.isSuccess
+                }
+                if (ok) sent += c
+                writing = writing?.let { it.copy(done = it.done + 1, onServer = sent.size) }
             }
+            val stuck = if (sent.isNotEmpty() && cfg != null) waitForQueue(cfg, { it.writing }) { n -> writing = writing?.copy(onServer = n) } else null
+            val listed = drive.isEmpty() || syncAndWait()
+            val left = writing?.onServer ?: 0
+            // What the server's list shows now: a file it couldn't write keeps its old details (and shows up again to try once more).
+            val inDrive = if (listed) Subsonic.written(serverSongs, Navidrome.PREFIX, sent) else emptyList()
+            val refused = drive.filterNot { it in sent } + if (listed && left == 0) sent.filterNot { it in inDrive } else emptyList()
+            writeNote = when {
+                left > 0 -> stillWriting(left, stuck)
+                !listed -> "Your server's list couldn't be read again to show what was written: press Sync now."
+                else -> null
+            }
+            return Written(here, inDrive.size, failed + refused.map { it.from.title })
+        } finally {
+            writing = null
         }
-        return Written(written, queued.size, failed + drive.filterNot { it in queued }.map { it.from.title })
     }
 
     /** Drive songs only this PC's own sign-in lists (with your edits), as files "Rename files" can name: a folder of their own per Drive folder. */

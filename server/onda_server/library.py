@@ -67,6 +67,7 @@ class Library:
         self._renames = threading.Lock()  # a rename, or a scan's listing: never both at once (a scan would bring the old name back)
         self._renamer = None
         self.rename_failed = 0
+        self.write_failed = 0
 
     # ---------- the list ----------
 
@@ -86,7 +87,7 @@ class Library:
             songs = list(self.songs.values())
         return {"songs": len(songs), "withDetails": sum(1 for s in songs if s.get("tagged") == s["rev"]), "scanned": self.scanned,
                 "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem, "writing": sum(1 for s in songs if s.get("want")),
-                "renaming": sum(1 for s in songs if s.get("renameTo")), "renameFailed": self.rename_failed}
+                "renaming": sum(1 for s in songs if s.get("renameTo")), "renameFailed": self.rename_failed, "writeFailed": self.write_failed}
 
     def want_tags(self, sid, wanted):
         """Details to write into the song's file (title, artist, album); the background pass writes them and uploads a new revision."""
@@ -103,9 +104,10 @@ class Library:
         if not clean:
             raise Failed("Nothing to write.")
         with self._lock:
+            if not any(x.get("want") for x in self.songs.values()):
+                self.write_failed = 0  # a new round of writes
             s["want"] = clean
-        self.save()
-        return s
+        return s  # saved by the pass that writes it: hundreds of saves of the whole index would slow the app down
 
     def _new(self, uid, path, rel, parent, node):
         s = {"id": song_id(self.owner, uid), "uid": uid, "path": path, "rel": rel, "parent": parent, "size": node.size, "rev": node.rev,
@@ -416,6 +418,11 @@ class Library:
 
     def _write_missing(self, s, path, info, want=None, missing=True):
         """Writes what the file lacks ([missing]) and the details you asked for ([want]) into a copy, and uploads it as the song's new revision."""
+        # Renames wait meanwhile: the copy is uploaded under the file's name, and an old name would make a second file instead.
+        with self._renames:
+            self._write_into(s, path, info, want, missing)
+
+    def _write_into(self, s, path, info, want, missing):
         add = tags.missing(info, tags.from_names(s["rel"]), self._folder_cover(s["parent"])) if missing else {}
         add.update({k: v for k, v in (want or {}).items() if v != info.get(k)})
         if not add:
@@ -449,10 +456,11 @@ class Library:
         with self._work:
             self.indexing = True
             try:
-                done = 0
-                for sid in [s["id"] for s in self.list() if s.get("tagged") != s["rev"] or s.get("want") or (s.get("cover") and not self._cover_file(s))]:
+                done, tried = 0, set()
+                for sid in self._to_index(tried):
                     if stop is not None and stop.is_set():
                         break
+                    tried.add(sid)
                     waited = 0
                     while self.busy() and waited < 300:
                         time.sleep(1)
@@ -460,31 +468,42 @@ class Library:
                     s = self.songs.get(sid)
                     if s is None:
                         continue
+                    want = s.get("want")
                     try:
                         path = self.wait_file(s)
                         info = self._read_tags(s, path)
-                        want = s.get("want")
                         missing = self.hub.store.settings(self.owner).get("writeTags", True)
                         if missing or want:
                             self._write_missing(s, path, info, want, missing)
-                        if want:
-                            with self._lock:
-                                s.pop("want", None)  # written (or already so); a failed upload left it for next time
                     except Failed as e:
                         if e.signed_out:
                             self.problem = str(e)
-                            raise
-                        continue  # this song stays as it was; tried again next time
+                            raise  # what you asked to write stays for when Proton is connected again
+                        if want:
+                            self.write_failed += 1  # the app shows it again: it can be asked for once more
+                            with self._lock:
+                                s.pop("want", None)
+                        continue  # read again next time
                     with self._lock:
+                        s.pop("want", None)  # written (or already so)
                         s["tagged"] = s["rev"]
                         self._dirty_drive = True
                     done += 1
-                    if done % 10 == 0:
+                    if done % 10 == 1:
                         self.save()
                 self.save()
                 self.send_index()
             finally:
                 self.indexing = False
+
+    def _to_index(self, tried):
+        """Songs to read or write, asked for again after each round: what you ask to write during a pass is done in that pass."""
+        while True:
+            todo = [s["id"] for s in self.list() if s["id"] not in tried and
+                    (s.get("tagged") != s["rev"] or s.get("want") or (s.get("cover") and not self._cover_file(s)))]
+            if not todo:
+                return
+            yield from todo
 
     # ---------- the index file in the user's Drive ----------
 

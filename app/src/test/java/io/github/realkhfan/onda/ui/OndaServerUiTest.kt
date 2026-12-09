@@ -94,11 +94,11 @@ class OndaServerUiTest {
         rule.setContent { ServerSection() }
         rule.onNodeWithText("Connected to Onda Server 0.1.2 as tim").assertIsDisplayed()
         rule.onNodeWithText("Check Proton Drive now").assertDoesNotExist()
-        rule.onNodeWithText("Update Onda Server to 0.1.5 or newer", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Update Onda Server to 0.1.6 or newer", substring = true).assertIsDisplayed()
     }
 
     @Test fun aNewServerOffersCheckingDriveNow() {
-        connected(onda = true, version = "0.1.5")
+        connected(onda = true, version = "0.1.6")
         rule.setContent { ServerSection() }
         rule.onNodeWithText("Check Proton Drive now").assertIsDisplayed()
         rule.onNodeWithText("Update Onda Server", substring = true).assertDoesNotExist()
@@ -108,14 +108,14 @@ class OndaServerUiTest {
         connected(onda = true, version = "0.1.4")
         rule.setContent { ServerSection() }
         rule.onNodeWithText("Check Proton Drive now").assertIsDisplayed()
-        rule.onNodeWithText("renames your Drive files in the background", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("renames your Drive files and writes your edits into them in the background", substring = true).assertIsDisplayed()
     }
 
     @Test fun writingIntoDriveFilesNeedsANewerServer() {
         val t = Track("srv:1", "srv:1", "Glass", "Dunes", "", "Dunes", 0, 0, "Music server", null, "Dunes - Glass.mp3")
         val plan = listOf(io.github.realkhfan.onda.core.SpotifyImport.Details(t, "Glass (2024)", "Dunes", "Singles"))
         rule.setContent { WriteTagsScreen(plan, canWrite = false, onBack = {}) }
-        rule.onNodeWithText("Update Onda Server to 0.1.4 or newer for this", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Update Onda Server to 0.1.6 or newer for this", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Write into 1 file").assertDoesNotExist()
         rule.onNodeWithText("Dunes - Glass (2024) · Singles").assertIsDisplayed()
     }

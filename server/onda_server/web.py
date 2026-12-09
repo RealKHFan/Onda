@@ -245,7 +245,7 @@ def make_handler(store, hub):
                 return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": stats["songs"], "ondaIndexing": stats["indexing"],
                                                 "ondaWithDetails": stats["withDetails"], "ondaProblem": stats["problem"],
                                                 "ondaWriting": stats["writing"], "ondaRenaming": stats["renaming"],
-                                                "ondaRenameFailed": stats["renameFailed"]})
+                                                "ondaRenameFailed": stats["renameFailed"], "ondaWriteFailed": stats["writeFailed"]})
             if method == "ondaWriteTags":
                 # Write details into a file: only songs in your own Drive. Queued; the background pass writes and uploads them.
                 lib = hub.library(user)
@@ -255,7 +255,7 @@ def make_handler(store, hub):
                     lib.want_tags(q["id"], q)
                 except Failed as e:
                     return self._sub_err(0, str(e))
-                hub.work(user)
+                hub.write_soon(user)  # not a scan: hundreds of these would list your whole Drive again each time
                 return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": lib.stats()["songs"],
                                                 "ondaWriting": lib.stats()["writing"]})
             if method == "ondaRename":

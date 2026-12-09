@@ -33,6 +33,21 @@ object RenameJob {
     internal var waitForServerMs = 4 * 3_600_000L
     internal var pollMs = 5_000L
 
+    /** Shows renames Onda Server still works through (Onda was closed meanwhile, or they came from your PC) until they're done. */
+    fun watch() {
+        if (_state.value.running || !Server.canRenameLater()) return
+        scope.launch {
+            val n = Server.status()?.renaming ?: 0
+            if (n == 0 || _state.value.running) return@launch
+            _state.value = State(running = true, done = n, total = n, onServer = n)
+            val problem = Server.waitForQueue(pollMs, waitForServerMs, { it.renaming }) { left -> _state.update { it.copy(onServer = left) } }
+            Server.syncAndWait()
+            val left = _state.value.onServer
+            _state.value = State(message = if (left == 0) "Onda Server has renamed your Drive files." else
+                "Onda Server still renames $left in your Drive" + (problem?.let { " once this is solved: $it" } ?: "."))
+        }
+    }
+
     fun start(context: Context, changes: List<FileNames.Rename>, undoing: Boolean) {
         if (_state.value.running || changes.isEmpty()) return
         val app = context.applicationContext
@@ -48,19 +63,8 @@ object RenameJob {
                 if (Server.rename(c.id, c.to, later)) sent += c
                 _state.update { it.copy(done = it.done + 1, onServer = if (later) sent.size else 0) }
             }
-            var problem: String? = null
-            if (later && sent.isNotEmpty()) {
-                var waited = 0L
-                while (waited < waitForServerMs) {
-                    delay(pollMs); waited += pollMs
-                    val st = Server.status() ?: continue // out of reach for a moment: it carries on there
-                    val before = _state.value.onServer
-                    _state.update { it.copy(onServer = st.renaming) }
-                    if (st.renaming == 0) break
-                    // Stuck because Proton is signed out: the server keeps the rest and goes on once it's connected again.
-                    if (st.problem != null && st.renaming == before) { problem = st.problem; break }
-                }
-            }
+            val problem = if (later && sent.isNotEmpty())
+                Server.waitForQueue(pollMs, waitForServerMs, { it.renaming }) { n -> _state.update { it.copy(onServer = n) } } else null
             if (drive.isNotEmpty()) Server.syncAndWait()
             val listed = Server.problem.value == null
             // Which Drive files have their new name, as the server's list shows them now.

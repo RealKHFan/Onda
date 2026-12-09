@@ -1768,9 +1768,9 @@ internal fun MusicServerSettings(state: AppState) {
                 }
                 TextButton(onClick = { state.disconnect() }) { Text("Disconnect", color = TextDim) }
             }
-            if (state.serverIsOnda && state.serverVersion.isNotEmpty() && !state.canRenameLater) Text(
-                "Update Onda Server to ${Subsonic.RENAME_LATER} or newer: it renames your Drive files in the background (also when Onda is " +
-                    "closed), checks Proton Drive on request and writes details into your files. In CasaOS, pull " +
+            if (state.serverIsOnda && state.serverVersion.isNotEmpty() && !state.canWriteTags) Text(
+                "Update Onda Server to ${Subsonic.WRITE_TAGS} or newer: it renames your Drive files and writes your edits into them in the " +
+                    "background (also when Onda is closed) and checks Proton Drive on request. In CasaOS, pull " +
                     "ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = TextDim, fontSize = 13.sp)
             if (state.serverIsOnda) {
                 Text("Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
@@ -1885,8 +1885,8 @@ private fun SettingsPage(ctx: Ctx) {
                     if (m.proposals.isNotEmpty()) OutlinedButton(onClick = { ctx.push(View.Match) }) { Text("Review ${m.proposals.size}") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { ctx.push(View.Rename) }) { Text("Rename files from tags") }
-                    OutlinedButton(onClick = { ctx.push(View.WriteTags) }) { Text("Write your edits into the files") }
+                    OutlinedButton(onClick = { ctx.push(View.Rename) }) { Text(if (ctx.state.renaming != null) "Renaming… view progress" else "Rename files from tags") }
+                    OutlinedButton(onClick = { ctx.push(View.WriteTags) }) { Text(if (ctx.state.writing != null) "Writing edits… view progress" else "Write your edits into the files") }
                     OutlinedButton(onClick = { ctx.push(View.Duplicates) }) { Text("Find duplicates") }
                 }
                 Text("Names your files “Artist - Title”. You see every change first, and can undo it.", color = TextDim, fontSize = 12.sp)
@@ -3655,6 +3655,7 @@ private fun RenamePage(ctx: Ctx, back: (() -> Unit)?) {
     val result = state.renamed
     val running = state.renaming
     val busy = running != null
+    LaunchedEffect(Unit) { state.watchServerQueues() }
     fun run(p: List<io.github.realkhfan.onda.core.FileNames.Rename>, undo: Boolean) {
         if (busy) return
         state.launch {
@@ -3766,26 +3767,45 @@ private fun WriteTagsPage(ctx: Ctx, back: (() -> Unit)?) {
     val state = ctx.state
     val plan = remember(state.local, state.serverSongs, state.meta) { state.toWrite }
     var selected by remember(plan) { mutableStateOf(plan.map { it.from.id }.toSet()) }
-    var busy by remember { mutableStateOf(false) }
-    var done by remember { mutableStateOf<AppState.Written?>(null) }
+    // Kept in the app's state: it carries on when you go elsewhere, and shows here again when you come back.
+    val running = state.writing
+    val busy = running != null
+    val done = state.written
+    LaunchedEffect(Unit) { state.watchServerQueues() }
     LazyColumn(Modifier.fillMaxSize()) {
         item { Header("Write your edits into the files", "Title, artist and album, so every app sees them · the audio stays as it is", back = back) }
         item {
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.serverIsOnda && !state.canWriteTags) Text("Update Onda Server to ${Subsonic.WRITE_TAGS} or newer to write into your Proton Drive files too: " +
                     "in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = TextDim, fontSize = 13.sp)
-                val d = done
                 when {
-                    busy -> LinearProgressIndicator(Modifier.width(480.dp), color = Accent, trackColor = Raised)
-                    d != null -> Text(listOfNotNull(
-                        "Wrote ${d.files} files here".takeIf { d.files > 0 || d.drive == 0 },
-                        "${d.drive} Proton Drive songs go to Onda Server, which writes them in the background".takeIf { d.drive > 0 },
-                        "${d.failed.size} couldn't be written (${d.failed.take(3).joinToString()})".takeIf { d.failed.isNotEmpty() },
-                    ).joinToString(". ") + ".", color = TextMain)
+                    running != null -> {
+                        Text(
+                            when {
+                                running.done < running.total -> "Writing ${running.done} of ${running.total}… You can go elsewhere: it carries on."
+                                running.onServer > 0 -> "Onda Server writes ${running.onServer} more in your Drive (each is downloaded and uploaded " +
+                                    "again, so hundreds take hours). It carries on when you close Onda."
+                                else -> "Finishing…"
+                            },
+                            color = TextMain,
+                        )
+                        LinearProgressIndicator(
+                            { if (running.total == 0) 0f else (running.done - running.onServer).coerceAtLeast(0).toFloat() / running.total },
+                            Modifier.width(480.dp), color = Accent, trackColor = Raised,
+                        )
+                    }
+                    done != null -> {
+                        Text(listOfNotNull(
+                            "Wrote ${done.files} files here".takeIf { done.files > 0 },
+                            "Wrote ${done.drive} files in your Proton Drive".takeIf { done.drive > 0 },
+                            "${done.failed.size} couldn't be written and kept their details (${done.failed.take(3).joinToString()})".takeIf { done.failed.isNotEmpty() },
+                        ).joinToString(". ").ifEmpty { "Nothing was written" } + ".", color = TextMain)
+                        state.writeNote?.let { Text(it, color = TextDim, fontSize = 13.sp) }
+                        if (plan.isNotEmpty()) TextButton(onClick = { state.written = null }) { Text("See what's left (${plan.size})") }
+                    }
                     plan.isEmpty() -> Text("Your files already say what Onda shows.", color = TextDim)
                     else -> Button(onClick = {
-                        busy = true
-                        state.launch { done = state.writeTags(plan.filter { it.from.id in selected }); busy = false }
+                        state.launch { state.written = state.writeTags(plan.filter { it.from.id in selected }) }
                     }, enabled = selected.isNotEmpty()) { Text("Write into ${selected.size} files") }
                 }
             }

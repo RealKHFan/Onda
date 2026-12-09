@@ -45,6 +45,8 @@ class ServerScanTest {
         Server.disconnect(ctx)
         aNewerServerRenamesInTheBackground()
         Server.disconnect(ctx)
+        theNewestServerWritesInTheBackground()
+        Server.disconnect(ctx)
         anUnreachableServerIsSaidToBe()
     }
 
@@ -81,8 +83,9 @@ class ServerScanTest {
                 }
             }
             connect(s)
-            assertTrue(Server.canScanAndRename() && Server.canWriteTags())
+            assertTrue(Server.canScanAndRename())
             assertFalse(Server.canRenameLater()) // 0.1.4 renames one by one, while Onda waits
+            assertFalse(Server.canWriteTags()) // and lists the whole Drive again for each file to write
             assertEquals(listOf("a"), Server.songs.value.map { it.id })
             Server.scanNow()
             waitFor("scanned and listed again") { !Server.scanning.value && !Server.syncing.value && Server.songs.value.size == 2 }
@@ -129,6 +132,57 @@ class ServerScanTest {
             assertEquals(listOf("1", "1", "1"), s.called("ondaRename").map { it["queue"] }) // all handed over at once, none waited for
             assertEquals("Renamed 2 files. 1 couldn't be renamed and kept their names.", RenameJob.state.value.message)
             assertEquals(listOf("srv:a", "srv:b"), RenameJob.state.value.undo.map { it.id }) // undo only what was renamed
+        }
+    }
+
+    private fun theNewestServerWritesInTheBackground() {
+        MockOndaServer("0.1.6").use { s ->
+            var queued = 0
+            var written = false
+            var fromElsewhere = 0
+            s.answer = { method, q ->
+                when (method) {
+                    "ondaWriteTags" -> { queued++; s.ok(""","scanStatus":{"ondaWriting":$queued}""") }
+                    // One fewer each time it's asked; then two more someone asked for elsewhere (the PC), seen by watch().
+                    "getScanStatus" -> {
+                        if (queued > 0) { queued--; if (queued == 0) written = true } else if (fromElsewhere > 0) fromElsewhere--
+                        s.ok(""","scanStatus":{"scanning":false,"count":3,"ondaWriting":${queued + fromElsewhere},"ondaWriteFailed":1}""")
+                    }
+                    // Afterwards two files say what was asked; the third couldn't be written and kept its details.
+                    "search3" -> if (q["songOffset"] == "0") s.ok(""","searchResult3":{"song":[""" +
+                        """{"id":"a","title":"${if (written) "Glass (Live)" else "Glass"}","artist":"Dunes","album":"Sand"},""" +
+                        """{"id":"b","title":"Late","artist":"${if (written) "Arrival" else "arrival"}","album":"Unknown album"},""" +
+                        """{"id":"c","title":"Taken","artist":"Arrival","album":"Old"}]}""") else s.ok(""","searchResult3":{"song":[]}""")
+                    else -> null
+                }
+            }
+            connect(s)
+            assertTrue(Server.canWriteTags())
+            WriteJob.pollMs = 100
+            fun t(id: String, title: String, artist: String, album: String) =
+                io.github.realkhfan.onda.core.Track(id, "", title, artist, album, artist, 0, 0, "", null)
+            WriteJob.start(listOf(
+                io.github.realkhfan.onda.core.SpotifyImport.Details(t("srv:a", "Glass", "Dunes", "Sand"), "Glass (Live)", "Dunes", "Sand"),
+                io.github.realkhfan.onda.core.SpotifyImport.Details(t("srv:b", "Late", "arrival", "Unknown album"), "Late", "Arrival", "Unknown album"),
+                io.github.realkhfan.onda.core.SpotifyImport.Details(t("srv:c", "Taken", "Arrival", "Old"), "Taken", "Arrival", "New"),
+            ))
+            assertTrue(WriteJob.state.value.running)
+            var sawServerWorking = false
+            waitFor("written on the server") {
+                sawServerWorking = sawServerWorking || WriteJob.state.value.onServer in 1..2
+                !WriteJob.state.value.running
+            }
+            assertTrue(sawServerWorking)
+            assertEquals(3, s.called("ondaWriteTags").size) // all handed over at once
+            assertEquals("", s.called("ondaWriteTags")[1]["album"]) // "Unknown album" is never written
+            assertEquals("Wrote your edits into 2 files. 1 couldn't be written and kept their details; they show here again.", WriteJob.state.value.message)
+
+            // Writes the server still works through (Onda was closed, or the PC asked): shown until they're done.
+            fromElsewhere = 2
+            WriteJob.watch()
+            waitFor("seen") { WriteJob.state.value.running }
+            waitFor("done there") { !WriteJob.state.value.running }
+            assertEquals("Onda Server has written your edits into your Drive files.", WriteJob.state.value.message)
         }
     }
 

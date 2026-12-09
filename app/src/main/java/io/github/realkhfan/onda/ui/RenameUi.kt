@@ -16,11 +16,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,9 +34,9 @@ import io.github.realkhfan.onda.core.SpotifyImport
 import io.github.realkhfan.onda.data.Overrides
 import io.github.realkhfan.onda.core.Track
 import io.github.realkhfan.onda.data.RenameJob
+import io.github.realkhfan.onda.data.WriteJob
 import io.github.realkhfan.onda.data.Renamer
 import io.github.realkhfan.onda.data.Server
-import kotlinx.coroutines.launch
 
 /**
  * "Rename files": shows every change (old -> new) before anything happens. Uses the tags as shown in Onda,
@@ -54,6 +54,7 @@ internal fun RenameScreen(
     val ctx = LocalContext.current
     val job by RenameJob.state.collectAsState()
     val busy = job.running
+    LaunchedEffect(Unit) { RenameJob.watch() }
     val readOnly = remember(folders) { folders.filterNot { Renamer.canWrite(ctx, it) } }
     val writable = remember(localTracks, readOnly) { localTracks.filter { t -> readOnly.none { t.id.startsWith(it) } } }
     val plan = remember(writable, driveTracks) { FileNames.plan(writable + driveTracks) }
@@ -183,10 +184,10 @@ private fun DetailsRow(d: SpotifyImport.Details, on: Boolean, enabled: Boolean, 
  */
 @Composable
 internal fun WriteTagsScreen(plan: List<SpotifyImport.Details>, canWrite: Boolean, onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val job by WriteJob.state.collectAsState()
+    val busy = job.running
+    LaunchedEffect(Unit) { WriteJob.watch() }
     var selected by remember(plan) { mutableStateOf(plan.map { it.from.id }.toSet()) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize()) {
         BackTopBar("Write edits into files", onBack)
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -197,25 +198,33 @@ internal fun WriteTagsScreen(plan: List<SpotifyImport.Details>, canWrite: Boolea
             )
             if (!canWrite) Text("Update Onda Server to ${io.github.realkhfan.onda.data.Subsonic.WRITE_TAGS} or newer for this: in CasaOS, pull " +
                 "ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = ErrorRed, fontSize = 13.sp)
-            message?.let { Text(it, color = TextMain, fontSize = 13.sp) }
-            if (canWrite && plan.isNotEmpty() && message == null) Button(onClick = {
-                busy = true
-                scope.launch {
-                    val chosen = plan.filter { it.from.id in selected }
-                    val sent = chosen.count { Server.writeTags(it.from.id, it.title, it.artist, it.album) }
-                    message = "Onda Server writes ${songCount(sent).replace("song", "file")} in the background" +
-                        (if (sent < chosen.size) "; ${chosen.size - sent} it couldn't take." else ".")
-                    busy = false
-                }
-            }, enabled = !busy && selected.isNotEmpty()) { Text(if (busy) "Sending…" else "Write into ${songCount(selected.size).replace("song", "file")}") }
-            if (plan.isEmpty()) Text("Your Proton Drive files already say what Onda shows.", color = TextDim, modifier = Modifier.padding(vertical = 16.dp))
+            if (busy) {
+                Text(writeProgress(job), color = TextMain, fontSize = 13.sp)
+                LinearProgressIndicator(
+                    progress = { if (job.total == 0) 0f else (job.sent - job.onServer).coerceAtLeast(0).toFloat() / job.total },
+                    Modifier.fillMaxWidth(), color = Accent,
+                )
+            }
+            job.message?.let { Text(it, color = TextMain, fontSize = 13.sp) }
+            if (canWrite && plan.isNotEmpty()) Button(onClick = { WriteJob.start(plan.filter { it.from.id in selected }) }, enabled = !busy && selected.isNotEmpty()) {
+                Text(if (busy) "Writing…" else "Write into ${songCount(selected.size).replace("song", "file")}")
+            }
+            if (plan.isEmpty() && !busy) Text("Your Proton Drive files already say what Onda shows.", color = TextDim, modifier = Modifier.padding(vertical = 16.dp))
         }
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
-            if (message == null) items(plan, key = { it.from.id }) { d ->
+            items(plan, key = { it.from.id }) { d ->
                 DetailsRow(d, d.from.id in selected, canWrite && !busy) { selected = if (it) selected + d.from.id else selected - d.from.id }
             }
         }
     }
+}
+
+/** What "Write edits into your Drive files" is doing right now. */
+internal fun writeProgress(s: WriteJob.State): String = when {
+    s.sent < s.total -> "Handing ${s.sent} of ${s.total} to Onda Server… You can leave this screen: it carries on."
+    s.onServer > 0 -> "Onda Server writes ${s.onServer} more ${if (s.onServer == 1) "file" else "files"} (each is downloaded and uploaded again, so " +
+        "hundreds take hours). It carries on when you leave or close Onda."
+    else -> "Finishing…"
 }
 
 /** What "Rename files" is doing right now, for the screen and Settings. */

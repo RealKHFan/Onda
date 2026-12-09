@@ -92,13 +92,24 @@ class Hub:
             ev.set()
         threading.Thread(target=self._run, args=(name,), daemon=True).start()
 
-    def _run(self, name):
+    def write_soon(self, name):
+        """Details to write into files: a tag pass does them, without listing Drive again (one running takes them on before it ends)."""
+        threading.Thread(target=self._run, args=(name, False), daemon=True).start()
+
+    def _run(self, name, scan=True):
         with self._lock:
             if name in self._busy:
                 return
             self._busy.add(name)
         try:
             lib = self.library(name)
+            if not scan:
+                try:
+                    stop = self._interrupt[name] = threading.Event()
+                    lib.index(stop)
+                except Failed as e:
+                    if e.signed_out:
+                        self._status[name] = {"proton": "signedOut", "problem": None, "checked": time.time()}
             while name in self._wanted and self.store.user(name):
                 if not self.store.settings(name)["folders"]:
                     self._wanted.discard(name)
@@ -156,5 +167,7 @@ class Hub:
                 lib = self.library(name)
                 if time.time() - lib.scanned > SCAN_EVERY:
                     self.work(name)
+                elif lib.stats()["writing"] and name not in self._busy:
+                    self.write_soon(name)  # left over (a restart, Proton signed out for a while, asked for just as a pass ended)
                 elif not lib.indexing:
                     lib.send_index()

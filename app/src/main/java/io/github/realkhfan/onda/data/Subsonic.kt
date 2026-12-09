@@ -39,11 +39,12 @@ object Subsonic {
      * of this round couldn't be (a name taken meanwhile, a file gone).
      */
     data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?, val writing: Int = 0,
-                    val renaming: Int = 0, val renameFailed: Int = 0)
+                    val renaming: Int = 0, val renameFailed: Int = 0, val writeFailed: Int = 0)
 
     fun parseScan(r: JSONObject): Scan = r.optJSONObject("scanStatus").let { o ->
         Scan(o?.optBoolean("scanning") == true, o?.optInt("count") ?: 0, o?.optBoolean("ondaIndexing") == true, o?.optInt("ondaWithDetails") ?: 0,
-            o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0, o?.optInt("ondaRenaming") ?: 0, o?.optInt("ondaRenameFailed") ?: 0)
+            o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0, o?.optInt("ondaRenaming") ?: 0, o?.optInt("ondaRenameFailed") ?: 0,
+            o?.optInt("ondaWriteFailed") ?: 0)
     }
 
     /**
@@ -51,8 +52,18 @@ object Subsonic {
      * missing details ("Unknown artist") are sent empty, so they never end up in a file.
      */
     fun writeTagsUrl(c: Config, id: String, title: String, artist: String, album: String): String {
-        fun v(s: String) = Http.enc(s.takeUnless { it == "Unknown artist" || it == "Unknown album" }.orEmpty())
+        fun v(s: String) = Http.enc(s.takeUnless(::placeholder).orEmpty())
         return url(c, "ondaWriteTags", "id=${Http.enc(id)}&title=${v(title)}&artist=${v(artist)}&album=${v(album)}")
+    }
+
+    /** What Onda shows for a missing artist or album: never written into a file. */
+    fun placeholder(s: String) = s.isBlank() || s == "Unknown artist" || s == "Unknown album"
+
+    /** Of the details handed to Onda Server to write, those its song list (read again afterwards) shows. */
+    fun written(songs: List<Song>, prefix: String, sent: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): List<io.github.realkhfan.onda.core.SpotifyImport.Details> {
+        val byId = songs.associateBy { prefix + it.id }
+        fun same(want: String, now: String) = placeholder(want) || want == now
+        return sent.filter { d -> byId[d.from.id]?.let { same(d.title, it.title) && same(d.artist, it.artist) && same(d.album, it.album) } == true }
     }
 
     /**
@@ -126,7 +137,8 @@ object Subsonic {
 
     /** Onda Server versions that can do more: look through Drive and rename files on request, then write details into files. */
     const val SCAN_AND_RENAME = "0.1.3"
-    const val WRITE_TAGS = "0.1.4"
+    /** Writing details into Drive files: 0.1.4 and 0.1.5 listed your whole Drive again for each file asked for. */
+    const val WRITE_TAGS = "0.1.6"
     /** Takes a whole list of renames at once and works through them by itself. */
     const val RENAME_LATER = "0.1.5"
 

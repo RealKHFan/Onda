@@ -593,6 +593,70 @@ class WriteTagsTest(Base):
         self.assertEqual(self.hub.library("tim").stats()["writing"], 0)
 
 
+class WriteQueueTest(Base):
+    def counting(self, lib, method):
+        calls = []
+        real = getattr(lib, method)
+        setattr(lib, method, lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+        return calls
+
+    def test_many_writes_dont_list_the_drive_again_and_join_a_running_pass(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        scans, passes = self.counting(lib, "scan"), self.counting(lib, "index")
+        songs = self.songs()
+        with lib._renames:  # holds the first write midway, so the others are asked for while its pass runs
+            self.assertEqual(self.sub("ondaWriteTags", "tim", "secret pass", id=songs["Song One"]["id"], title="One (Live)")[0]["status"], "ok")
+            until(lambda: lib.indexing)
+            for title, new in (("Tagged Title", "Tagged (Edit)"), ("No Cover", "No Cover (Demo)")):
+                r = self.sub("ondaWriteTags", "tim", "secret pass", id=songs[title]["id"], title=new)[0]
+                self.assertEqual(r["scanStatus"]["ondaWriting"], 3 if new.endswith("(Demo)") else 2)
+        until(lambda: lib.stats()["writing"] == 0 and not lib.indexing, 60)
+        self.assertEqual(scans, [], "writing never lists your Drive again")
+        self.assertEqual(len(passes), 1, "the running pass took the later ones on")
+        self.assertEqual({"One (Live)", "Tagged (Edit)", "No Cover (Demo)"} - set(self.songs()), set())
+        self.assertEqual(self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaWriteFailed"], 0)
+
+    def test_a_file_that_cant_be_written_is_counted_and_not_tried_forever(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        s = lib.get(self.songs()["No Cover"]["id"])
+        os.unlink(lib._cached_name(s))
+        os.environ["ONDA_FAKE_FAIL"] = "No Cover"  # its download breaks
+        self.sub("ondaWriteTags", "tim", "secret pass", id=s["id"], title="No Cover (Demo)")
+        until(lambda: lib.stats()["writing"] == 0 and not lib.indexing, 60)
+        st = self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]
+        self.assertEqual((st["ondaWriteFailed"], st["ondaWriting"]), (1, 0))
+        self.assertIn("No Cover", self.songs())
+        os.environ.pop("ONDA_FAKE_FAIL")
+        self.sub("ondaWriteTags", "tim", "secret pass", id=s["id"], title="No Cover (Demo)")  # asked again: a new round
+        until(lambda: lib.stats()["writing"] == 0 and not lib.indexing, 60)
+        self.assertEqual(self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaWriteFailed"], 0)
+        self.assertIn("No Cover (Demo)", self.songs())
+
+    def test_writes_left_over_are_done_by_the_next_round(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        sid = self.songs()["Song One"]["id"]
+        lib.songs[sid]["want"] = {"title": "One (Live)"}  # as left by a restart
+        lib.save()
+        self.hub.tick()
+        until(lambda: lib.stats()["writing"] == 0 and not lib.indexing, 60)
+        self.assertIn("One (Live)", self.songs())
+
+    def test_a_rename_and_a_write_of_one_file_leave_one_file(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        sid = self.songs()["Tagged Title"]["id"]
+        self.sub("ondaWriteTags", "tim", "secret pass", id=sid, title="Tagged (Edit)")
+        self.sub("ondaRename", "tim", "secret pass", id=sid, name="Band - Tagged (Edit).mp3", queue="1")
+        until(lambda: lib.stats()["writing"] == 0 and lib.stats()["renaming"] == 0 and not lib.indexing, 60)
+        names = os.listdir(os.path.join(self.drive, "Music"))
+        self.assertIn("Band - Tagged (Edit).mp3", names)
+        self.assertNotIn("Band - Tagged.mp3", names)
+        self.assertEqual(tags.read(os.path.join(self.drive, "Music/Band - Tagged (Edit).mp3"))["title"], "Tagged (Edit)")
+
+
 class AlbumArtistTest(unittest.TestCase):
     def test_the_album_artist_follows_a_renamed_artist_but_not_a_different_one(self):
         d = tempfile.mkdtemp()
