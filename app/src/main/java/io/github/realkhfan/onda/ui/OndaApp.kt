@@ -233,6 +233,7 @@ import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.SelectAll
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -290,7 +291,9 @@ fun OndaApp(player: PlayerState?) {
     val serverSongs by Server.songs.collectAsState()
     val serverKbps by Server.kbps.collectAsState()
     val meta by Overrides.meta.collectAsState()
-    val coversHere by Overrides.coversHere.collectAsState()
+    // Once per batch: a sync can bring many pictures, and each would work out the whole song list again.
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    val coversHere by remember { Overrides.coversHere.debounce(800) }.collectAsState(Overrides.coversHere.value)
     val artistPics by Overrides.artistPics.collectAsState()
     val matching by Matcher.state.collectAsState()
     val offlineFiles by Offline.files.collectAsState()
@@ -1919,6 +1922,30 @@ private fun QueueRow(
 
 /* ---------------- Settings (in the drawer) ---------------- */
 
+/** Onda's last freeze or crash (Android keeps it), to save as a text file and send to whoever fixes it. */
+@Composable
+private fun ExitReportSetting() {
+    val ctx = LocalContext.current
+    val report = remember { io.github.realkhfan.onda.data.ExitReports.last(ctx) } ?: return
+    var note by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) scope.launch {
+            note = withContext(Dispatchers.IO) {
+                runCatching { ctx.contentResolver.openOutputStream(uri)?.use { io.github.realkhfan.onda.data.ExitReports.write(report, it) } }
+                    .fold({ "Saved. It holds what Onda was doing then, no songs or account details." }, { "Couldn't save it there." })
+            }
+        }
+    }
+    SectionLabel("Freeze or crash report", Modifier.padding(0.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("${report.reason}: ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(report.at))}",
+            color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        TextButton(onClick = { save.launch("onda-report.txt") }) { Text("Save report", color = Accent) }
+    }
+    note?.let { Text(it, color = TextDim, fontSize = 12.sp) }
+}
+
 @Composable
 internal fun SettingsScreen(
     folders: List<String>,
@@ -2205,6 +2232,7 @@ internal fun SettingsScreen(
                 "(needs a Jamendo account). Leave empty to keep Jamendo off.", color = TextDim, fontSize = 12.sp)
             OutlinedButton(onClick = { openAppInfo(ctx) }) { Text("Network permission (Android settings)") }
             Text("Opens Onda's app info. Go to Permissions → Network.", color = TextDim, fontSize = 12.sp)
+            ExitReportSetting()
             TextButton(onClick = { showLicenses = true }) { Text("Open-source licenses", color = Accent) }
             Text("Onda ${BuildConfig.VERSION_NAME}. No account, no tracking, no Google code.", color = TextDim, fontSize = 12.sp)
         }

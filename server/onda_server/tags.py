@@ -128,6 +128,16 @@ def replay_gain(f):
     return [round(gain, 2), round(peak, 4) if peak and 0 < peak < 10 else 1.0]
 
 
+def length(path, ffprobe=None, timeout=120):
+    """The song's length in whole seconds through ffprobe, for files whose tags don't say it (or mutagen can't read); 0 if unknown."""
+    try:
+        r = subprocess.run([ffprobe or os.environ.get("ONDA_FFPROBE", "ffprobe"), "-v", "error", "-show_entries", "format=duration",
+                            "-of", "default=noprint_wrappers=1:nokey=1", path], capture_output=True, text=True, timeout=timeout)
+        return max(0, int(round(float(r.stdout.strip().splitlines()[0])))) if r.returncode == 0 and r.stdout.strip() else 0
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return 0
+
+
 def loudness(path, ffmpeg=None, timeout=600):
     """
     Measures the song (EBU R128 through ffmpeg) as a ReplayGain track gain (-18 LUFS reference) and its true peak; None when

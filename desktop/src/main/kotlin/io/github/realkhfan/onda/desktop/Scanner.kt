@@ -23,7 +23,9 @@ object Scanner {
 
     private val exts = setOf("mp3", "m4a", "flac", "ogg", "oga", "opus", "wav", "aac")
     fun isAudio(f: File) = f.isFile && f.extension.lowercase() in exts
-    private val artDir = File(Store.cache, "art").apply { mkdirs() }
+    // Covers by their picture (before 0.28.3 by album: songs of one album shared the first cover found, and a new cover in a file
+    // never replaced it). Those old ones go, so files with a cover are read again once.
+    private val artDir = File(Store.cache, "covers").apply { mkdirs(); File(Store.cache, "art").takeIf { it.isDirectory }?.deleteRecursively() }
 
     init {
         Logger.getLogger("org.jaudiotagger").level = Level.OFF // it logs every file it reads
@@ -37,10 +39,18 @@ object Scanner {
                 .filter { it.isFile && it.extension.lowercase() in exts }
                 .forEach { f ->
                     val m = f.lastModified()
-                    out[f.absolutePath] = known[f.absolutePath]?.takeIf { it.first == m } ?: (m to read(f, root.name))
+                    out[f.absolutePath] = known[f.absolutePath]?.takeIf { (d, t) -> d == m && t.artUri?.let { File(it).isFile } != false }
+                        ?: (m to read(f, root.name))
                 }
         }
+        if (folders.all { File(it).isDirectory }) tidyArt(out.values.map { it.second })
         return out
+    }
+
+    /** Covers no song uses any more go (after a scan that read every folder). */
+    internal fun tidyArt(songs: List<Track>) {
+        val used = songs.mapNotNullTo(HashSet()) { t -> t.artUri?.let { File(it).name } }
+        artDir.listFiles()?.filter { it.name !in used && !it.name.endsWith(".part") }?.forEach { it.delete() }
     }
 
     fun read(f: File, folderName: String): Track {
@@ -66,14 +76,13 @@ object Scanner {
         val alb = album.ifEmpty { "Unknown album" }
         val aa = albumArtist.ifEmpty { a }
         val uri = f.toURI().toString()
-        return Track(uri, uri, title, a, alb, aa, trackNo, durMs, folderName, art?.let { cover(it, aa, alb) }, f.name)
+        return Track(uri, uri, title, a, alb, aa, trackNo, durMs, folderName, art?.let { cover(it) }, f.name)
     }
 
-    private fun cover(bytes: ByteArray, albumArtist: String, album: String): String? = runCatching {
-        val key = MessageDigest.getInstance("SHA-1").digest("${albumArtist.lowercase()}|${album.lowercase()}".toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        val file = File(artDir, "$key.jpg")
-        if (!file.exists()) file.writeBytes(bytes)
-        file.absolutePath
+    /** A file's cover, kept by its picture: songs with the same picture share one file, each song shows its own. */
+    internal fun cover(bytes: ByteArray): String? = runCatching {
+        val file = File(artDir, MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) })
+        if (!file.exists()) File(artDir, file.name + ".part").apply { writeBytes(bytes) }.renameTo(file)
+        file.absolutePath.takeIf { file.isFile }
     }.getOrNull()
 }

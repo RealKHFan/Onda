@@ -63,6 +63,17 @@ class WriteTagsTest {
         val art = AudioFileIO.read(song).tag.artworkList
         assertEquals(1, art.size) // replaced, not a second one
         assertTrue(art[0].binaryData.contentEquals(jpeg + 1))
+        // Read again, the new cover shows; another song of the same album shows its own (before 0.28.3 both kept the first one).
+        val shown = Scanner.read(song, "Music").artUri!!
+        assertTrue(File(shown).readBytes().contentEquals(jpeg + 1))
+        val other = mp3(File(dir, "Dunes - Salt.mp3"))
+        assertTrue(TagWriter.write(other, "Salt", "Dunes", "Sand", jpeg + 2))
+        val otherShown = Scanner.read(other, "Music").artUri!!
+        assertTrue(File(otherShown).readBytes().contentEquals(jpeg + 2))
+        // After a scan, covers no song has any more go.
+        Scanner.tidyArt(listOf(Scanner.read(song, "Music")))
+        assertTrue(File(shown).exists())
+        assertEquals(false, File(otherShown).exists())
         dir.deleteRecursively()
     }
 

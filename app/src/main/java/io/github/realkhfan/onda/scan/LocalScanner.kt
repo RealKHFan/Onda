@@ -33,19 +33,31 @@ object LocalScanner {
         context: Context, trees: List<Uri>, modified: MutableMap<String, Long> = HashMap(), known: Map<String, Pair<Long, Track>> = emptyMap(),
     ): List<Track> =
         withContext(Dispatchers.IO) {
-            val artDir = File(context.cacheDir, "art").apply { mkdirs() }
+            // Covers by their picture (before 0.38.3 by album: songs of one album shared the first cover found, and a new cover
+            // in a file never replaced it). Those old ones go, so files with a cover are read again once.
+            File(context.cacheDir, "art").takeIf { it.isDirectory }?.deleteRecursively()
+            val artDir = File(context.cacheDir, "covers").apply { mkdirs() }
             val out = ArrayList<Track>()
+            var all = true
             for (tree in trees) {
                 val rootId = try {
                     DocumentsContract.getTreeDocumentId(tree)
                 } catch (_: Throwable) {
+                    all = false
                     continue
                 }
                 val rootName = documentName(context, tree, rootId) ?: "Folder"
                 traverse(context, tree, rootId, rootName, artDir, out, modified, known)
             }
+            if (all) tidyArt(artDir, out)
             out
         }
+
+    /** Covers no song uses any more go (after a scan that read every folder). */
+    internal fun tidyArt(artDir: File, songs: List<Track>) {
+        val used = songs.mapNotNullTo(HashSet()) { t -> t.artUri?.let { Uri.parse(it).lastPathSegment } }
+        artDir.listFiles()?.filter { it.name !in used && !it.name.endsWith(".part") }?.forEach { it.delete() }
+    }
 
     private fun traverse(
         context: Context,
@@ -130,7 +142,7 @@ object LocalScanner {
             trackNo = platform?.trackNo?.takeIf { it > 0 } ?: media3?.trackNo ?: 0,
             durationMs = duration,
             folderName = folderName,
-            artUri = (platform?.art ?: media3?.art)?.let { cacheArt(it, albumArtist, album, artDir) },
+            artUri = (platform?.art ?: media3?.art)?.let { cacheArt(it, artDir) },
             fileName = fileName,
         )
     }
@@ -202,13 +214,15 @@ object LocalScanner {
     /** Android may clear the cached covers; then the file is read again. */
     private fun artStillThere(artUri: String?) = artUri == null || Uri.parse(artUri).path?.let { File(it).exists() } == true
 
-    private fun cacheArt(bytes: ByteArray, albumArtist: String, album: String, artDir: File): String? {
-        val key = sha1("${albumArtist.lowercase()}|${album.lowercase()}")
-        val file = File(artDir, "$key.jpg")
+    /** A file's cover, kept by its picture: songs with the same picture share one file, each song shows its own. */
+    internal fun cacheArt(bytes: ByteArray, artDir: File): String? {
+        val file = File(artDir, sha1(bytes))
         if (file.exists()) return Uri.fromFile(file).toString()
         return try {
-            file.writeBytes(bytes)
-            Uri.fromFile(file).toString()
+            val part = File(artDir, file.name + ".part")
+            part.writeBytes(bytes)
+            if (!part.renameTo(file)) part.delete()
+            Uri.fromFile(file).toString().takeIf { file.exists() }
         } catch (_: Throwable) {
             null
         }
@@ -227,7 +241,6 @@ object LocalScanner {
         }
     }
 
-    private fun sha1(s: String): String =
-        MessageDigest.getInstance("SHA-1").digest(s.toByteArray())
-            .joinToString("") { "%02x".format(it) }
+    private fun sha1(b: ByteArray): String =
+        MessageDigest.getInstance("SHA-1").digest(b).joinToString("") { "%02x".format(it) }
 }

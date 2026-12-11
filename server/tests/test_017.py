@@ -31,7 +31,7 @@ JPEG = b"\xff\xd8\xff\xe0" + b"new cover" * 20
 class NewIn017Test(Base):
     def setUp(self):
         super().setUp()
-        self.saved_env = {k: os.environ.get(k) for k in ("ONDA_FFMPEG", "ONDA_FPCALC", "ONDA_ACOUSTID_URL", "ONDA_ACOUSTID_PAUSE")}
+        self.saved_env = {k: os.environ.get(k) for k in ("ONDA_FFMPEG", "ONDA_FFPROBE", "ONDA_FPCALC", "ONDA_ACOUSTID_URL", "ONDA_ACOUSTID_PAUSE")}
         os.environ["ONDA_ACOUSTID_PAUSE"] = "0"
 
     def tearDown(self):
@@ -177,6 +177,49 @@ class NewIn017Test(Base):
         last = [i for i in ids if i != first][-1]
         lib.songs[last]["want"] = {"title": "Asked for"}
         self.assertEqual(next(order), last)  # before the rest of the round
+
+    # ---------- 0.1.10: lengths ----------
+
+    def test_a_song_whose_tags_dont_give_a_length_gets_it_from_ffprobe(self):
+        # Opus in a Matroska file: mutagen can't read it, ffprobe can.
+        odd = os.path.join(self.tmp, "Odd - Container.mka")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=7", "-c:a", "libopus", odd],
+                       check=True)
+        self.assertEqual(tags.read(odd)["duration"], 0)
+        self.assertEqual(tags.length(odd), 7)
+        os.environ["ONDA_FFPROBE"] = "/nonexistent/ffprobe"
+        self.assertEqual(tags.length(odd), 0, "no ffprobe: unknown, not an error")
+        self.read_library()
+        lib = self.hub.library("tim")
+        s = next(x for x in lib.list() if x["rel"].endswith("Band - Tagged.mp3"))
+        self.assertGreater(s["duration"], 0)
+        # A song without a length (read before 0.1.10) is read again once...
+        with lib._lock:
+            s["duration"] = 0
+        self.assertTrue(lib._unread(s))
+        # ...and one nothing can time isn't read again and again (until its file changes).
+        broken = os.path.join(self.tmp, "broken.mp3")
+        with open(broken, "wb") as f:
+            f.write(b"not audio at all" * 100)
+        lib._read_tags(s, broken)
+        self.assertFalse(s.get("duration"))
+        self.assertEqual(s["lengthTried"], s["rev"])
+        self.assertFalse(lib._unread(s))
+        os.environ.pop("ONDA_FFPROBE")
+        lib._read_tags(s, odd)
+        self.assertEqual(s["duration"], 7)
+        self.assertNotIn("lengthTried", s)
+
+    def test_songs_not_read_yet_go_before_those_only_waiting_to_be_measured(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        songs = lib.list()
+        with lib._lock:
+            for s in songs:
+                s.pop("gain", None)  # every song waits to be measured (as after updating to 0.1.7)
+            new = songs[-1]
+            new["tagged"] = None  # and one is new: not read at all
+        self.assertEqual(next(lib._to_index(set())), new["id"])
 
     # ---------- telling songs by their sound ----------
 

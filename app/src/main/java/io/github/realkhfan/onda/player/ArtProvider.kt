@@ -22,7 +22,7 @@ class ArtProvider : ContentProvider() {
 
     companion object {
         const val AUTHORITY = "io.github.realkhfan.onda.art"
-        private val NAME = Regex("""[A-Za-z0-9_-]{1,64}(\.jpg)?""")
+        private val NAME = Regex("""[A-Za-z0-9_-]{1,128}(\.jpg)?""")
         private const val MAX_BYTES = 5 shl 20
         private val WEB_NAME = Regex("""[A-Za-z0-9_-]{8,1200}""")
         // Only known cover hosts, so the provider can never be used to fetch anything else.
@@ -39,8 +39,11 @@ class ArtProvider : ContentProvider() {
         }
 
         fun uriFor(t: Track): Uri? = when {
-            t.artUri?.startsWith("file:") == true ->
-                Uri.parse(t.artUri).lastPathSegment?.let { Uri.parse("content://$AUTHORITY/art/$it") }
+            t.artUri?.startsWith("file:") == true -> Uri.parse(t.artUri).let { u ->
+                // A picture of yours as the cover (Edit details), or the cover the song's file holds.
+                val kind = if (u.pathSegments.getOrNull(u.pathSegments.size - 2) == "song-covers") "own" else "art"
+                u.lastPathSegment?.let { Uri.parse("content://$AUTHORITY/$kind/$it") }
+            }
             t.id.startsWith(Server.PREFIX) && t.artUri != null ->
                 Uri.parse("content://$AUTHORITY/srv/" + Uri.encode(t.id.removePrefix(Server.PREFIX)))
             else -> null
@@ -54,7 +57,8 @@ class ArtProvider : ContentProvider() {
         val ctx = context ?: throw FileNotFoundException()
         val seg = uri.pathSegments.getOrNull(1) ?: throw FileNotFoundException()
         val file = when (uri.pathSegments.firstOrNull()) {
-            "art" -> seg.takeIf { NAME.matches(it) }?.let { File(File(ctx.cacheDir, "art"), it) }
+            "art" -> seg.takeIf { NAME.matches(it) }?.let { File(File(ctx.cacheDir, "covers"), it) }
+            "own" -> seg.takeIf { NAME.matches(it) }?.let { io.github.realkhfan.onda.data.Overrides.coverFile(it) }
             "srv" -> seg.takeIf { NAME.matches(it) }?.let { serverCover(File(ctx.cacheDir, "server_art"), it) }
             "web" -> seg.takeIf { WEB_NAME.matches(it) }?.let { webCover(File(ctx.cacheDir, "web_art"), it) }
             else -> null

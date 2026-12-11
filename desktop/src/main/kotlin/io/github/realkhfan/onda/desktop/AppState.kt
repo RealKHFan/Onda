@@ -33,6 +33,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -619,7 +620,8 @@ class AppState(private val scope: CoroutineScope) {
 
     fun start() {
         scope.launch { Overrides.meta.collect { meta = it } }
-        scope.launch { Overrides.coversHere.collect { if (it > 0) meta = Overrides.meta.value } }
+        @OptIn(kotlinx.coroutines.FlowPreview::class) // once per batch of pictures, not once each
+        scope.launch { Overrides.coversHere.debounce(800).collect { if (it > 0) meta = Overrides.meta.value } }
         scope.launch { Overrides.names.collect { names = it } }
         scope.launch { Overrides.artistPics.collect { artistPics = it } }
         if (settings.folders.isNotEmpty()) rescan()

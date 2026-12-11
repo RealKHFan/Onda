@@ -437,6 +437,8 @@ class Library:
 
     def _read_tags(self, s, path):
         info = tags.read(path)
+        if not info["duration"]:  # some files only ffprobe can time (or mutagen can't read them at all)
+            info["duration"] = tags.length(path)
         names = tags.from_names(s["rel"])
         with self._lock:
             for k in FIELDS:
@@ -456,6 +458,10 @@ class Library:
             else:
                 s.pop("lyrics", None)
             s["tagless"] = not (info["title"] and info["artist"])
+            if s.get("duration"):
+                s.pop("lengthTried", None)
+            else:
+                s["lengthTried"] = s["rev"]  # not tried again until the file changes
             if info["gain"]:
                 s["gain"] = info["gain"]  # measured by a tagger already
         return info
@@ -585,9 +591,12 @@ class Library:
         pass, such as measuring every song once, doesn't keep it waiting) and is done in this pass.
         """
         while True:
-            todo = [s["id"] for s in self.list() if s["id"] not in tried and (self._needs_file(s) or self._lrc_changed(s))]
+            todo = [s for s in self.list() if s["id"] not in tried and (self._needs_file(s) or self._lrc_changed(s))]
             if not todo:
                 return
+            # Songs not read yet (new, changed, no length) before those that only wait to be measured, so a new song gets its
+            # details in minutes, not after a pass over the whole library.
+            todo = [s["id"] for s in sorted(todo, key=lambda s: 0 if self._unread(s) else 1)]
             for sid in todo:
                 while True:
                     with self._lock:
@@ -599,7 +608,10 @@ class Library:
                     yield sid
 
     def _needs_file(self, s):
-        return (s.get("tagged") != s["rev"] or s.get("want") or (s.get("cover") and not self._cover_file(s))) or "gain" not in s
+        return self._unread(s) or (s.get("cover") and not self._cover_file(s)) or "gain" not in s
+
+    def _unread(self, s):
+        return s.get("tagged") != s["rev"] or bool(s.get("want")) or (not s.get("duration") and s.get("lengthTried") != s["rev"])
 
     def _lrc_of(self, s):
         return self.lrcs.get(s["path"].rsplit(".", 1)[0].lower())
