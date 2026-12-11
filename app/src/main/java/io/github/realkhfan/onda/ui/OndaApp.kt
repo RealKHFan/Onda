@@ -1926,7 +1926,8 @@ private fun QueueRow(
 @Composable
 private fun ExitReportSetting() {
     val ctx = LocalContext.current
-    val report = remember { io.github.realkhfan.onda.data.ExitReports.last(ctx) } ?: return
+    var cleared by remember { mutableStateOf(false) }
+    val report = remember(cleared) { io.github.realkhfan.onda.data.ExitReports.last(ctx) } ?: return
     var note by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -1943,7 +1944,14 @@ private fun ExitReportSetting() {
             color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
         TextButton(onClick = { save.launch("onda-report.txt") }) { Text("Save report", color = Accent) }
     }
-    note?.let { Text(it, color = TextDim, fontSize = 12.sp) }
+    note?.let {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(it, color = TextDim, fontSize = 12.sp, modifier = Modifier.weight(1f))
+            // What Onda noted itself can go once sent; Android's own record stays until Android drops it.
+            if (io.github.realkhfan.onda.data.Watchdog.recorded() != null)
+                TextButton(onClick = { io.github.realkhfan.onda.data.Watchdog.clear(); note = null; cleared = !cleared }) { Text("Clear Onda's notes", color = TextDim) }
+        }
+    }
 }
 
 @Composable

@@ -16,14 +16,18 @@ import java.util.Locale
 object ExitReports {
     data class Report(val reason: String, val at: Long, val text: () -> String)
 
-    /** The newest freeze or crash in the last [days] days, or null. */
+    /** The newest freeze or crash in the last [days] days (Android's, or a hang Onda noted itself), or null. */
     fun last(ctx: Context, days: Int = 7): Report? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val am = ctx.getSystemService(ActivityManager::class.java) ?: return null
         val since = System.currentTimeMillis() - days * 86_400_000L
-        val info = runCatching { am.getHistoricalProcessExitReasons(ctx.packageName, 0, 16) }.getOrNull().orEmpty()
-            .filter { it.timestamp >= since && reasonName(it.reason) != null }.maxByOrNull { it.timestamp } ?: return null
-        return Report(reasonName(info.reason)!!, info.timestamp) { text(ctx, info) }
+        val info = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) null
+        else runCatching { ctx.getSystemService(ActivityManager::class.java)?.getHistoricalProcessExitReasons(ctx.packageName, 0, 16) }
+            .getOrNull().orEmpty().filter { it.timestamp >= since && reasonName(it.reason) != null }.maxByOrNull { it.timestamp }
+        val hung = Watchdog.recordedAt().takeIf { it >= since && Watchdog.recorded() != null }
+        return when {
+            info != null && (hung == null || info.timestamp >= hung) -> Report(reasonName(info.reason)!!, info.timestamp) { text(ctx, info) }
+            hung != null -> Report("Hung", hung) { text(ctx, info) }
+            else -> null
+        }
     }
 
     fun write(report: Report, out: OutputStream) = out.write(report.text().toByteArray())
@@ -37,10 +41,14 @@ object ExitReports {
         else -> null
     }
 
-    private fun text(ctx: Context, info: ApplicationExitInfo): String = buildString {
+    private fun text(ctx: Context, info: ApplicationExitInfo?): String = buildString {
         val version = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()
         appendLine("Onda ${version ?: "?"} on Android ${Build.VERSION.RELEASE} (${Build.MODEL})")
-        appendLine("What happened: ${reasonName(info.reason)} at ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(info.timestamp))}")
+        // What Onda noted itself: the screen's thread when it hung, every thread when memory ran high.
+        Watchdog.recorded()?.let { appendLine(); appendLine("Noted by Onda:"); appendLine(it) }
+        if (info == null) return@buildString
+        appendLine()
+        appendLine("Android's record: ${reasonName(info.reason)} at ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(info.timestamp))}")
         appendLine("Android's note: ${info.description ?: "-"}")
         appendLine("Memory: ${info.pss / 1024} MB in use, ${info.rss / 1024} MB resident")
         appendLine()

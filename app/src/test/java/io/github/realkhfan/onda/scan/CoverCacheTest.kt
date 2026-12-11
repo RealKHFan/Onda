@@ -42,6 +42,25 @@ class CoverCacheTest {
         assertFalse(File(Uri.parse(b).path!!).exists())
     }
 
+    @Test fun aHangOndaNotedItselfIsInTheReport() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val f = File(ctx.filesDir, "hangs.txt")
+        io.github.realkhfan.onda.data.Watchdog.at(f)
+        assertNull(ExitReports.last(ctx))
+        for (i in 1..6) io.github.realkhfan.onda.data.Watchdog.note("hang $i", everyThread = i == 6)
+        val noted = io.github.realkhfan.onda.data.Watchdog.recorded()!!
+        assertEquals("the last four", 4, Regex("(?m)^=== ").findAll(noted).count())
+        assertTrue(noted.contains("hang 3") && noted.contains("hang 6") && !noted.contains("hang 2"))
+        assertTrue("the screen's thread, where it was", noted.contains("(the screen's thread):") && noted.contains("    at "))
+        assertTrue(noted.contains("Memory: ") && noted.contains("MB resident"))
+        val r = ExitReports.last(ctx)!!
+        assertEquals("Hung", r.reason)
+        val out = ByteArrayOutputStream().also { ExitReports.write(r, it) }.toString()
+        assertTrue(out.contains("Noted by Onda:") && out.contains("hang 6"))
+        io.github.realkhfan.onda.data.Watchdog.clear()
+        assertNull(ExitReports.last(ctx))
+    }
+
     @Test fun theLastFreezeCanBeSavedWithEveryThread() {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         val am = shadowOf(ctx.getSystemService(ActivityManager::class.java))

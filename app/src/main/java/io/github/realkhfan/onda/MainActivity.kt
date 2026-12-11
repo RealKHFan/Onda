@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         System.setProperty("http.agent", "Onda") // default would send the phone model to preview/art servers
 
+        io.github.realkhfan.onda.data.Watchdog.start(applicationContext) // notes hangs for Settings → Freeze or crash report
         AppData.load(this)
         Downloads.resume(this) // downloads that didn't finish last time
         lifecycleScope.launch(Dispatchers.IO) { Backup.autoIfDue(applicationContext) }
