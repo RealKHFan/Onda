@@ -1,5 +1,5 @@
 "use strict";
-// Onda Server's page: sign in, connect Proton Drive, choose folders, and (admins) manage users. Built from the DOM only
+// Onda Server's page: sign in, connect Proton Drive, choose folders, and (admins) update the server and manage users. Built from the DOM only
 // with textContent, so names and paths from Drive can't inject anything.
 
 const main = document.getElementById("main");
@@ -91,9 +91,10 @@ function render(me) {
   if (me.shared.length) parts.push(el("section", {}, el("h2", {}, "Shared with you"),
     me.shared.map((s) => el("div", { class: "row" }, el("span", { class: "grow" }, `${s.owner}'s Proton Drive`), el("span", { class: "dim" }, `${s.songs} songs`)))));
   parts.push(apps(me), account(me));
-  if (me.admin) parts.push(el("section", { id: "users" }, el("h2", {}, "Users"), el("p", { class: "dim" }, "Loading…")));
+  if (me.admin) parts.push(el("section", { id: "update" }, el("h2", {}, "Server update"), el("p", { class: "dim" }, "Loading…")),
+    el("section", { id: "users" }, el("h2", {}, "Users"), el("p", { class: "dim" }, "Loading…")));
   show(...parts);
-  if (me.admin) users(me);
+  if (me.admin) { serverUpdate(); users(me); }
   const busy = me.proton.proton === "waiting" || me.library.scanning || me.library.indexing;
   poll = setTimeout(refresh, busy ? 3000 : 30000);
 }
@@ -192,6 +193,42 @@ function account(me) {
       el("button", { class: "quiet", onclick: async () => { await api("devices/" + d.id, {}, "DELETE"); refresh(); } }, "Sign out"))),
     el("p", { class: "dim small" }, "After a password change, sign in again in Onda on your phone and PC."));
   return s;
+}
+
+const INSTALL = "curl -fsSLo onda-update.sh https://raw.githubusercontent.com/RealKHFan/Onda/main/server/onda-update.sh && sudo sh onda-update.sh --install";
+let updating = null;
+
+async function serverUpdate() {
+  const s = document.getElementById("update");
+  if (!s) return;
+  let u;
+  try { u = await api("update"); } catch (x) { s.replaceChildren(el("h2", {}, "Server update"), el("p", { class: "bad" }, x.message)); return; }
+  const busy = u.requested || u.state === "running";
+  const last = u.state && !busy ? el("p", { class: u.state === "failed" ? "bad" : "dim" }, `${u.message} (${when(u.at)})`) : null;
+  s.replaceChildren(el("h2", {}, "Server update"),
+    el("p", {}, "Onda Server " + u.version),
+    busy ? el("p", { class: "dim" }, "Updating… This page comes back by itself when the server runs again.") : last,
+    u.button
+      ? el("div", { class: "actions" }, el("button", { disabled: busy, onclick: async () => {
+          try { await api("update", {}); waitForUpdate(u.version); } catch (x) { alert(x.message); }
+          serverUpdate();
+        } }, "Update now"))
+      : el("p", { class: "dim small" }, "For an Update now button here, run this once in a terminal on the machine the server runs on: ",
+          el("code", {}, INSTALL)),
+    el("p", { class: "dim small" }, "Or update there with: ", el("code", {}, "sudo onda-update"), ". Your users, sign-ins and songs stay."));
+  if (busy) waitForUpdate(u.version);
+}
+
+// While an update runs the server goes away for a moment; when it's back with another version the page starts over.
+function waitForUpdate(from) {
+  if (updating) return;
+  updating = setInterval(async () => {
+    try {
+      if ((await api("status")).version !== from) { clearInterval(updating); updating = null; start(); return; }
+      const u = await api("update");
+      if (!u.requested && u.state !== "running") { clearInterval(updating); updating = null; serverUpdate(); }
+    } catch (x) { /* restarting: try again */ }
+  }, 3000);
 }
 
 async function users(me) {

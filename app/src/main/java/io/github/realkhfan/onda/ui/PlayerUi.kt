@@ -326,7 +326,7 @@ internal fun FullPlayer(
                             tint = if (saved) Accent else TextMain)
                     } else {
                         Icon(if (saved) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            if (saved) "Remove from Liked Songs" else "Add to Liked Songs",
+                            if (saved) "In Liked Songs, add to playlist" else "Add to playlist",
                             tint = if (saved) Accent else TextMain)
                     }
                 }

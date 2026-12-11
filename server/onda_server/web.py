@@ -14,7 +14,7 @@ import urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import VERSION, tags
+from . import VERSION, tags, update
 from .library import COVER_MAX
 from .proton import ROOT, Failed
 from .store import Refused
@@ -485,9 +485,13 @@ def make_handler(store, hub):
             if path.startswith("devices/") and m == "DELETE":
                 store.drop_device(me, path[8:])
                 return self._send(200, {})
-            if path.startswith("users"):
+            if path.startswith("users") or path == "update":
                 if not user["admin"]:
                     return self._send(403, {"error": "Only an admin can do that."})
+                if path == "update":
+                    if m == "POST" and not update.request(hub.data):
+                        raise Refused("The button isn't set up on this machine yet: run onda-update.sh --install once (see Server update).")
+                    return self._send(200, {"version": VERSION, **update.page(hub.data)})
                 return self._users(path, m, body, me)
             self._send(404, {"error": "Not found"})
 

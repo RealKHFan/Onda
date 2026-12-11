@@ -839,7 +839,7 @@ fun OndaApp(player: PlayerState?) {
                             title = "Liked Songs", subtitle = "Playlist · ${songCount(likedShown.size)}", art = null,
                             tracks = likedShown, kind = "Playlist", sourceId = LIKED_ID, player = player,
                             tile = Icons.Rounded.Favorite,
-                            emptyText = "Songs you like show up here. Tap ♥ in the player or Add to Liked Songs in a song's ⋮ menu.",
+                            emptyText = "Songs you like show up here. Tap ♥ in the player and tick Liked Songs, or Add to Liked Songs in a song's ⋮ menu.",
                             onBack = { pop() }, onMenu = { menuFor = MenuFor(it, LIKED_ID, false) }, onQueue = ::queue,
                             onDownload = downloadAll(likedTracks.filterNot { it.id.startsWith(Server.PREFIX) }),
                             offline = offlineSwitch(Offline.LIKED, liked),
@@ -1069,8 +1069,10 @@ fun OndaApp(player: PlayerState?) {
                     tint = tint,
                     saved = if (remote != null) remote.key in wantKeys else liked.contains(likeId),
                     onClose = { fullPlayer = false },
+                    // The heart opens Add to playlist (Liked Songs is its first row), like Spotify's.
                     onSave = {
-                        if (remote != null) PlaylistStore.toggleWant(remote) else likeId?.let { PlaylistStore.toggleLike(it) }
+                        if (remote != null) PlaylistStore.toggleWant(remote)
+                        else likeId?.let { id -> adding = AddRequest(listOf(id), canLike = true) { pl -> PlaylistStore.addToPlaylist(pl.id, listOf(id)) } }
                     },
                     onMenu = {
                         if (remote != null) remoteMenu = remote

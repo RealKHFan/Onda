@@ -307,6 +307,7 @@ fun OndaDesktop(state: AppState, player: Player?) {
         var panel by remember { mutableStateOf(Panel.NONE) }
         var lyricsBig by remember { mutableStateOf(false) }
         var naming by remember { mutableStateOf<Naming?>(null) }
+        LaunchedEffect(state.pickFor) { state.pickFor?.let { naming = Naming.AddTo(it, true); state.pickFor = null } }
         val scope = rememberCoroutineScope()
         var toast by remember { mutableStateOf<String?>(null) }
         var undo by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -833,10 +834,10 @@ private fun TrackRow(
             trailing = {
                 val catalog = if (s.isPreviewRow(t)) s.catalogSong(t.id) else null
                 if (catalog != null) WantButton(s, catalog)
-                // The heart of a liked song takes the like away (with Undo), like Spotify's.
-                else if (s.isLiked(t.id)) Tip("Remove from Liked Songs") {
-                    IconButton(onClick = { s.toggleLike(t.id); ctx.undoable("Removed from Liked Songs") { s.toggleLike(t.id) } }) {
-                        Icon(Icons.Rounded.Favorite, "Remove from Liked Songs", tint = Accent)
+                // The heart of a liked song opens Add to playlist (Liked Songs is its first row), like Spotify's.
+                else if (s.isLiked(t.id)) Tip("Add to playlist") {
+                    IconButton(onClick = { ctx.dialog(Naming.AddTo(listOf(t.id), true)) }) {
+                        Icon(Icons.Rounded.Favorite, "In Liked Songs, add to playlist", tint = Accent)
                     }
                 }
             }) {
@@ -2536,17 +2537,24 @@ private fun rememberSmoothPosition(player: Player): MutableLongState {
     return pos
 }
 
-/** The player's save button: your songs go to Liked Songs, a catalog song (a preview) to Want to listen, as on the phone. */
+/**
+ * The player's save button, as on the phone: the heart of your songs opens Add to playlist through [pick] (Liked Songs is its
+ * first row); a catalog song (a preview) goes to Want to listen.
+ */
 @Composable
-private fun SaveButton(state: AppState, id: String) {
+private fun SaveButton(state: AppState, id: String, pick: (Naming.AddTo) -> Unit) {
     val r = state.catalogSong(id)
     val saved = if (r != null) state.isWanted(r) else state.isLiked(id)
-    val what = if (r != null) "Want to listen" else "Liked Songs"
-    Tip(if (saved) "Remove from $what" else "Add to $what") {
-        IconButton(onClick = { if (r != null) state.toggleWant(r) else state.toggleLike(id) }) {
+    val label = when {
+        r != null -> if (saved) "Remove from Want to listen" else "Add to Want to listen"
+        saved -> "In Liked Songs, add to playlist"
+        else -> "Add to playlist"
+    }
+    Tip(if (r == null) "Add to playlist" else label) {
+        IconButton(onClick = { if (r != null) state.toggleWant(r) else pick(Naming.AddTo(listOf(id), true)) }) {
             Icon(
                 when { r != null && saved -> Icons.Rounded.Bookmark; r != null -> Icons.Rounded.BookmarkBorder; saved -> Icons.Rounded.Favorite; else -> Icons.Rounded.FavoriteBorder },
-                if (saved) "Remove from $what" else "Add to $what", tint = if (saved) Accent else TextDim,
+                label, tint = if (saved) Accent else TextDim,
             )
         }
     }
@@ -2634,7 +2642,7 @@ private fun PlayerBar(ctx: Ctx, panel: Panel, toggle: (Panel) -> Unit) {
                     player.error?.let { Text(it, color = ErrorRed, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         ?: Text(qualityOf(state, cur).orEmpty(), color = Accent.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1) // keeps its line: nothing jumps when it arrives
                 }
-                if (state.canSave(cur.id)) SaveButton(state, cur.id)
+                if (state.canSave(cur.id)) SaveButton(state, cur.id, ctx.dialog)
             }
         }
         Column(Modifier.weight(1.3f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2752,7 +2760,7 @@ internal fun MiniPlayer(state: AppState, player: Player, openMain: () -> Unit) {
                     Icon(if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (player.playing) "Pause" else "Play", tint = Color.Black)
                 }
                 Tip("Next") { IconButton(onClick = { player.next() }) { Icon(Icons.Rounded.SkipNext, "Next", tint = TextMain) } }
-                if (cur != null && state.canSave(cur.id)) SaveButton(state, cur.id)
+                if (cur != null && state.canSave(cur.id)) SaveButton(state, cur.id) { state.pickFor = it.ids; openMain() }
                 Spacer(Modifier.weight(1f))
                 Tip("Open Onda") { IconButton(onClick = openMain) { Icon(Icons.Rounded.OpenInFull, "Open Onda", tint = TextDim) } }
             }

@@ -36,4 +36,6 @@ jobs:
           tags: |
             ghcr.io/realkhfan/onda-server:latest
             ghcr.io/realkhfan/onda-server:${{ steps.v.outputs.version }}
-          labels: org.opencontainers.image.source=https://github.com/RealKHFan/Onda
+          labels: |  # the version is what onda-update reports ("Updated from 0.1.7 to 0.1.8")
+            org.opencontainers.image.source=https://github.com/RealKHFan/Onda
+            org.opencontainers.image.version=${{ steps.v.outputs.version }}

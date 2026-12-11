@@ -500,6 +500,9 @@ class AppState(private val scope: CoroutineScope) {
     /** The mini player window is open. */
     var mini by mutableStateOf(false)
 
+    /** Songs the mini player's heart wants in Add to playlist; the main window opens it. */
+    var pickFor by mutableStateOf<List<String>?>(null)
+
     /** A playlist file (M3U) becomes a playlist; returns its name and how many songs were found. */
     fun importPlaylistFile(file: java.io.File): Pair<String, Int> {
         val (name, ids) = M3u.read(file, library)

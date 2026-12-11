@@ -23,6 +23,17 @@ It's for your home network and VPN (WireGuard): it speaks plain HTTP, like Navid
 
 To add someone: **Users → Add a user**. They sign in on the same page and connect their own Proton Drive. Tick "Also listens to" to share a library.
 
+## Update
+Once, in a terminal on the machine the server runs on (over SSH, say):
+```
+curl -fsSLo onda-update.sh https://raw.githubusercontent.com/RealKHFan/Onda/main/server/onda-update.sh && sudo sh onda-update.sh --install
+```
+After that, either press **Update now** under **Server update** on the server's page (admins), or run `sudo onda-update`.
+
+It downloads the newest image and puts the container on it with everything else as it was (CasaOS's folders, port and settings), then removes the old image. If the new version doesn't keep running, the old one is started again and the page says so. Users, sign-ins and songs are in `/data` and stay. The button works like this: the page leaves `update-requested` in the data folder; a systemd path unit (`onda-update.path`) sees it and runs `onda-update --from-button`, which writes `update-status.json` back. The server itself never gets access to Docker: only `onda-update` does, for the minute it runs, through a short-lived container of the new image (`python3 -m onda_server.update`, no network). `sudo onda-update --uninstall` takes the button and the command away. The container is `onda-server` unless `ONDA_CONTAINER` names another; it follows the image tag it was made with (`latest` in the CasaOS file).
+
+Without the script: in CasaOS, pull `ghcr.io/realkhfan/onda-server:latest` and recreate the container.
+
 ## Without CasaOS
 ```
 docker run -d --name onda-server --restart unless-stopped -p 4747:4747 \
