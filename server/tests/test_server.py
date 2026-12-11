@@ -126,7 +126,7 @@ class ServerTest(unittest.TestCase):
             server.server_close()
             hub.stop()
             hub.store.close()
-        shutil.rmtree(self.tmp)
+        shutil.rmtree(self.tmp, ignore_errors=True)  # the server's threads may still be finishing a file in it
 
     def start(self, data):
         store = Store(data)

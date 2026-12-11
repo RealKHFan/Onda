@@ -157,7 +157,7 @@ class UpdaterTest(unittest.TestCase):
 
     def tearDown(self):
         self.docker.close()
-        shutil.rmtree(self.tmp)
+        shutil.rmtree(self.tmp, ignore_errors=True)  # the server's threads may still be finishing a file in it
 
     def run_update(self, previous="onda-update:previous"):
         return update.update(self.api, "onda-server", settle=0.2, previous=previous, log=self.logged.append)
@@ -297,7 +297,7 @@ with open(os.environ["STUB_LOG"], "a") as f:
 """)
 
     def tearDown(self):
-        shutil.rmtree(self.tmp)
+        shutil.rmtree(self.tmp, ignore_errors=True)  # the server's threads may still be finishing a file in it
 
     def stub(self, name, code):
         path = os.path.join(self.bin, name)
@@ -412,7 +412,7 @@ class ButtonTest(unittest.TestCase):
         self.server.server_close()
         self.hub.stop()
         self.hub.store.close()
-        shutil.rmtree(self.tmp)
+        shutil.rmtree(self.tmp, ignore_errors=True)  # the server's threads may still be finishing a file in it
 
     def call(self, method, path, body=None, token=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)

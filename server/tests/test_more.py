@@ -201,7 +201,7 @@ class Base(unittest.TestCase):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        shutil.rmtree(self.tmp)
+        shutil.rmtree(self.tmp, ignore_errors=True)  # the server's threads may still be finishing a file in it
 
     def start(self, data, write_tags=True):
         store = Store(data)
