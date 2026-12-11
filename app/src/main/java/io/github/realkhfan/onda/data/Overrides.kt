@@ -300,34 +300,50 @@ object Overrides {
 
     private fun keysOf(t: Track): List<String> = (listOf(LinkSync.fileKey(t)) + _keys[t.id].orEmpty()).distinct()
 
-    /** Call before writing your edits into these files ([raw]: as they are now): their present keys stay theirs. */
+    /**
+     * Call before writing your edits into these files ([raw]: as they are now): their present keys stay theirs. Only songs with
+     * a file name: Onda Server's songs have none (both devices read their tags from the server, so they agree once both have
+     * the new list).
+     */
     fun rememberKeys(raw: List<Track>) {
-        var keys = _keys
-        for (t in raw) keys = withKey(keys, t.id, LinkSync.fileKey(t))
+        val keys = HashMap(_keys)
+        for (t in raw) if (t.fileName.isNotBlank()) addKey(keys, t.id, LinkSync.fileKey(t))
         if (keys != _keys) { _keys = keys; write() }
     }
 
-    private fun withKey(keys: Map<String, List<String>>, id: String, key: String): Map<String, List<String>> {
+    private fun addKey(keys: MutableMap<String, List<String>>, id: String, key: String) {
         val had = keys[id].orEmpty()
-        return if (key in had) keys else keys + (id to (had + key).takeLast(8))
+        if (key !in had) keys[id] = (had + key).takeLast(8)
     }
 
     /**
      * Keys a song here had before an edit was written into its file, found from [edits]: an edit under another key with the
      * same file name, whose artist and title this file now holds. For files written before Onda remembered their keys, and on
-     * the device that didn't write them (its copy got the new tags from the other one).
+     * the device that didn't write them (its copy got the new tags from the other one). Runs at every sync, on the screen's
+     * thread: one pass over each list through an index (0.38.2 compared every song with every edit of the same file name, and
+     * Onda Server's songs all have none: millions of comparisons each sync, the app froze).
      */
     private fun learnKeys(raw: List<Track>, edits: Map<String, LinkSync.Edit>) {
         if (edits.isEmpty()) return
-        val byStem = edits.entries.filter { !it.key.startsWith("~") }.groupBy { LinkSync.stemPart(it.key) }
-        var keys = _keys
+        // file name + the artist and title an edit sets -> its keys
+        val index = HashMap<String, MutableList<String>>()
+        for ((key, e) in edits) {
+            val stem = LinkSync.stemPart(key)
+            if (stem.isEmpty() || key.startsWith("~")) continue
+            index.getOrPut(LinkSync.writtenKey(stem, e.artist, e.title)) { ArrayList(1) } += key
+        }
+        if (index.isEmpty()) return
+        var keys: HashMap<String, List<String>>? = null
         for (t in raw) {
+            if (t.fileName.isBlank()) continue
             val k = LinkSync.fileKey(t)
-            for ((key, e) in byStem[LinkSync.stemPart(k)] ?: continue) {
-                if (key != k && LinkSync.songPart(key) != LinkSync.songPart(k) && LinkSync.carries(t, e)) keys = withKey(keys, t.id, key)
+            val found = index[LinkSync.writtenKey(LinkSync.stemPart(k), t.artist, t.title)] ?: continue
+            for (key in found) {
+                if (key == k || LinkSync.songPart(key) == LinkSync.songPart(k) || key in _keys[t.id].orEmpty()) continue
+                addKey(keys ?: HashMap(_keys).also { keys = it }, t.id, key)
             }
         }
-        if (keys != _keys) { _keys = keys; write() }
+        keys?.let { _keys = it; write() }
     }
 
     /** Files renamed here ([LinkSync.nameOf]): by you, or to match the other device (with its date), so each is done once. */
@@ -366,8 +382,10 @@ object Overrides {
             val ap = root.optJSONObject("artistPics") ?: JSONObject()
             _artistPics.value = ap.keys().asSequence().associateWith { ap.getString(it) }
             _writtenCovers = root.optJSONObject("writtenCovers")?.let { o -> o.keys().asSequence().associateWith { o.getString(it) } }.orEmpty()
+            // Keys without a file name (Onda Server's songs) could be another song's (0.38.2): dropped.
             _keys = root.optJSONObject("keys")?.let { o ->
                 o.keys().asSequence().associateWith { id -> o.getJSONArray(id).let { a -> (0 until a.length()).map { a.getString(it) } } }
+                    .mapValues { (_, k) -> k.filter { LinkSync.stemPart(it).isNotEmpty() } }.filterValues { it.isNotEmpty() }
             }.orEmpty()
         } catch (_: Throwable) {
             // Keep the unreadable file aside so the next save can't silently wipe the user's matches.

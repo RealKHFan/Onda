@@ -225,8 +225,8 @@ object LinkSync {
     /** The file name part of a [fileKey]. */
     fun stemPart(key: String) = key.substringAfterLast('#')
 
-    /** [raw]'s file says what [e] says (artist and title): your edit was written into it, here or on the other device. */
-    fun carries(raw: Track, e: Edit) = exact(raw.artist) == exact(e.artist) && exact(raw.title) == exact(e.title)
+    /** File name + artist + title, compared exactly (case and spaces aside): what a file holds once an edit was written into it. */
+    fun writtenKey(stem: String, artist: String, title: String) = stem + "\u0000" + exact(artist) + "|" + exact(title)
 
     private val spaces = Regex("\\s+")
     private fun exact(s: String) = s.lowercase().trim().replace(spaces, " ")

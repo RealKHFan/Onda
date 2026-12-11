@@ -3,6 +3,7 @@ package io.github.realkhfan.onda.data
 import io.github.realkhfan.onda.core.LinkSync
 import io.github.realkhfan.onda.core.Track
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -119,6 +120,39 @@ class EditKeysTest {
         assertEquals("https://covers.example/a.jpg", coverOn(phone, phoneA.id))
         assertEquals(null, coverOn(phone, phoneB.id))
         assertEquals(null, coverOn(pc, b.id))
+    }
+
+    /**
+     * 0.38.2 froze the phone at every sync: Onda Server's songs have no file name, so each was compared with every other one's
+     * edit (with text work each time), millions of times, on the screen's thread. A library this size must sync in a blink.
+     */
+    @Test fun aBigLibraryWithDriveSongsSyncsQuickly() {
+        fun drive(i: Int) = Track("srv:$i", "srv:$i", "Song $i", "Artist ${i % 300}", "Album", "Artist ${i % 300}", 0, 200_000, "Music server", null)
+        val files = (0 until 3000).map { song("content://phone/$it.mp3", "Song $it", "Artist ${it % 300}").copy(fileName = "Artist - Song $it.mp3") }
+        val songs = (0 until 1500).map(::drive)
+        val edits = (songs + files).associate { t -> LinkSync.fileKey(t) to LinkSync.Edit(t.title + " (Edit)", t.artist, "Sea", null, 0, 1000) } +
+            files.take(1000).associate { t -> LinkSync.fileKey(t.copy(title = "old " + t.title)) to LinkSync.Edit(t.title, t.artist, "Sea", null, 0, 900) }
+        Overrides.load(phone)
+        val start = System.nanoTime()
+        repeat(3) {
+            Overrides.forSync(songs + files, edits)
+            Overrides.fromSync(songs + files, edits)
+        }
+        val ms = (System.nanoTime() - start) / 1_000_000
+        assertTrue("three syncs took $ms ms", ms < 3000)
+        assertEquals("Song 7 (Edit)", Overrides.meta.value["srv:7"]?.title)
+    }
+
+    @Test fun aDriveSongNeverTakesAnotherDriveSongsEdit() {
+        // Two Drive songs (no file names); the second was edited to say what the first one's tags say.
+        val a = Track("srv:a", "srv:a", "Tides", "Lumen Trio", "Sea", "Lumen Trio", 0, 200_000, "Music server", null)
+        val b = Track("srv:b", "srv:b", "Tides (slowed)", "Lumen Trio", "Sea", "Lumen Trio", 0, 200_000, "Music server", null)
+        Overrides.load(pc)
+        Overrides.edit(b, "Tides", "Lumen Trio", "Sea", "https://covers.example/b.jpg")
+        sync(listOf(a, b), listOf(a, b))
+        assertEquals(null, coverOn(phone, a.id))
+        assertEquals(null, coverOn(pc, a.id))
+        assertEquals("https://covers.example/b.jpg", coverOn(phone, b.id))
     }
 
     @Test fun aChangeOnThePhonesOldCopyReachesThePcsWrittenFile() {
