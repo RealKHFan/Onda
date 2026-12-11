@@ -36,10 +36,14 @@ class OndaServerToolsTest {
         // 0.1.6 writes details the same way: queued, one done each time it's asked; its list then shows them.
         val details = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
         val writes = Collections.synchronizedList(ArrayList<Pair<String, List<String>>>())
+        val pictures = Collections.synchronizedList(ArrayList<Int>())
+        val coversFrom = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val lists = Collections.synchronizedList(ArrayList<String>()) // methods that came as one list
         fun song(id: String, title: String, artist: String, path: String, owner: String, suffix: String = "mp3", kbps: Int = 320): String {
             val now = names[id]?.let { n -> path.substringBeforeLast('/', "").let { if (it.isEmpty()) n else "$it/$n" } } ?: path
             val (t, a, al) = details[id] ?: listOf(title, artist, "A")
-            return """{"id":"$id","title":"$t","artist":"$a","album":"$al","duration":200,"ondaDriveId":"v~$id","path":"$now","suffix":"$suffix","bitRate":$kbps,"parent":"$owner"}"""
+            val from = coversFrom[id]?.let { ""","ondaCoverFrom":"$it"""" } ?: ""
+            return """{"id":"$id","title":"$t","artist":"$a","album":"$al","duration":200,"ondaDriveId":"v~$id","path":"$now","suffix":"$suffix","bitRate":$kbps,"parent":"$owner"$from}"""
         }
         val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var version = "0.1.4"
@@ -47,7 +51,12 @@ class OndaServerToolsTest {
         fun ok(body: String) = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"onda","serverVersion":"$version"$body}}"""
         fun failed(m: String) = """{"subsonic-response":{"status":"failed","version":"1.16.1","type":"onda","serverVersion":"$version","error":{"code":0,"message":"$m"}}}"""
         http.createContext("/rest/") { ex ->
-            val q = ex.requestURI.rawQuery.split('&').associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") }
+            // 0.1.7 takes lists as a form post (and a picture as the body of ondaPutCover).
+            val sent = ex.requestBody.readBytes()
+            val form = if (ex.requestHeaders.getFirst("Content-Type")?.startsWith("application/x-www-form-urlencoded") == true) String(sent) else ""
+            val q = (ex.requestURI.rawQuery.split('&') + form.split('&')).filter { '=' in it }
+                .associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") }
+            if (ex.requestURI.path.endsWith("ondaPutCover")) pictures += sent.size
             val body = when (ex.requestURI.path.removePrefix("/rest/")) {
                 "search3" -> if (q["songOffset"] == "0") ok(""","searchResult3":{"song":[""" + listOfNotNull(
                     song("s1", "Bad example", "takayan", "takayan/Takayan - Bad Example.flac", "tim", "flac", 905),
@@ -66,12 +75,29 @@ class OndaServerToolsTest {
                     if (id.isNotEmpty()) details[id] = d
                     ok(""","scanStatus":{"scanning":false,"count":4,"ondaWriting":${writes.size}}""")
                 } else (statusCalls.incrementAndGet() >= 3).let { done -> scanned = done; ok(""","scanStatus":{"scanning":${!done},"count":${if (done) 4 else 3}}""") }
-                "ondaRename" -> {
+                "ondaRename" -> if (q.containsKey("items")) {
+                    lists += "ondaRename"
+                    val items = org.json.JSONArray(q.getValue("items"))
+                    for (i in 0 until items.length()) items.getJSONObject(i).let { o ->
+                        renamed += "${o.getString("id")}:${o.getString("name")} (list)"; queue += o.getString("id") to o.getString("name")
+                    }
+                    ok(""","scanStatus":{"ondaRenaming":${queue.size}},"ondaRefused":[]""")
+                } else {
                     renamed += "${q["id"]}:${q["name"]}" + if (q["queue"] == "1") " (queued)" else ""
                     if (q["queue"] == "1") { queue += q.getValue("id") to q.getValue("name"); ok(""","scanStatus":{"ondaRenaming":${queue.size}}""") }
                     else { names[q.getValue("id")] = q.getValue("name"); ok(""","song":{}""") }
                 }
-                "ondaWriteTags" -> {
+                "ondaPutCover" -> ok(""","ondaCover":"${"ab".repeat(32)}"""")
+                "ondaWriteTags" -> if (q.containsKey("items")) {
+                    lists += "ondaWriteTags"
+                    val items = org.json.JSONArray(q.getValue("items"))
+                    for (i in 0 until items.length()) items.getJSONObject(i).let { o ->
+                        written += "${o.getString("id")}:${o.optString("title")}|${o.optString("artist")}|${o.optString("album")}|${o.optString("cover")}|${o.optString("coverFrom")}"
+                        writes += o.getString("id") to listOf(o.optString("title"), o.optString("artist"), o.optString("album").ifEmpty { "A" })
+                        o.optString("coverFrom").takeIf { it.isNotEmpty() }?.let { coversFrom[o.getString("id")] = it }
+                    }
+                    ok(""","scanStatus":{"ondaWriting":${writes.size}},"ondaRefused":[]""")
+                } else {
                     written += "${q["id"]}:${q["title"]}|${q["artist"]}|${q["album"]}"
                     writes += q.getValue("id") to listOf(q.getValue("title"), q.getValue("artist"), q.getValue("album").ifEmpty { "A" })
                     ok(""","scanStatus":{"ondaWriting":${writes.size}}""")
@@ -160,6 +186,32 @@ class OndaServerToolsTest {
             onUi { s.watchServerQueues() }
             waitFor("seen") { s.writing != null }
             waitFor("done there") { s.writing == null }
+
+            // 0.1.7: whole lists in one request each; a cover goes first (once) and counts until the list says the file holds it.
+            version = "0.1.7"
+            onUi { s.sync() }
+            waitFor("0.1.7 known") { s.serverVersion == "0.1.7" && !s.syncing }
+            assertTrue(s.canSendLists)
+            written.clear(); renamed.clear(); lists.clear()
+            val picture = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + "made-up cover".toByteArray()
+            val cover = io.github.realkhfan.onda.data.Overrides.saveOwnCover(picture)!!
+            val late = onUi { s.library.first { it.id == "srv:s4" } }
+            io.github.realkhfan.onda.data.Overrides.edit(late, late.title, late.artist, late.album, cover)
+            val withCover = onUi { s.toWrite }.filter { it.from.id.startsWith("srv:") }
+            assertEquals(listOf("srv:s4" to cover), withCover.map { it.from.id to it.cover })
+            val wj3 = CoroutineScope(ui).async { s.writeTags(withCover) }
+            waitFor("cover written") { wj3.isCompleted }
+            assertEquals(1, runBlocking { wj3.await() }.drive)
+            assertEquals(listOf(picture.size), pictures.toList())
+            assertEquals(listOf("ondaWriteTags"), lists.toList())
+            assertEquals("s4:${late.title}|${late.artist}|${late.album}|${"ab".repeat(32)}|$cover", written.single())
+            assertEquals(emptyList<String>(), onUi { s.toWrite }.filter { it.from.id.startsWith("srv:") }.map { it.from.id }) // the file holds it now
+            io.github.realkhfan.onda.data.Overrides.restore(late.id)
+            val rn = onUi { s.driveFiles }.first { it.id == "srv:s1" }.fileName
+            val rj = CoroutineScope(ui).async { s.renameFiles(listOf(FileNames.Rename("srv:s1", rn, "takayan - Bad example (2025).flac"))) }
+            waitFor("renamed as a list") { rj.isCompleted }
+            assertEquals(listOf("ondaWriteTags", "ondaRename"), lists.toList())
+            assertEquals(listOf("srv:s1"), runBlocking { rj.await() }.undo.map { it.id })
 
             // An older server: it answers, but can't; Onda says so (not "out of reach") and offers none of it.
             waitFor("no sync running") { !s.syncing }

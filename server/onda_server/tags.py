@@ -1,10 +1,17 @@
 """A song's details: from its tags (mutagen), else from its file and folder names; missing tags can be written back."""
+import base64
+import math
+import os
 import re
+import subprocess
 
 import mutagen
 from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3
 from mutagen.mp4 import MP4, MP4Cover
+
+LYRICS_MAX = 100_000
+LRC_TIME = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 
 NUMBER = re.compile(r"^(\d{1,3})(?:\s*[-._]\s*|\s+)(?=\S)")
 TEXT = ("title", "artist", "album", "albumArtist", "genre")
@@ -66,10 +73,101 @@ def cover(f):
     return None
 
 
+def _text(v):
+    if isinstance(v, list):
+        v = "\n".join(str(x) for x in v)
+    if isinstance(v, bytes):
+        v = v.decode("utf-8", errors="replace")
+    v = str(v).replace("\r\n", "\n").strip() if v is not None else ""
+    return v[:LYRICS_MAX] or None
+
+
+def lyrics(f):
+    """Lyrics kept in the file (ID3 USLT/SYLT, Vorbis LYRICS, MP4 ©lyr), as plain text or LRC lines; None when there are none."""
+    tags = getattr(f, "tags", None)
+    if tags is None:
+        return None
+    if isinstance(tags, ID3):
+        for frame in tags.getall("SYLT"):  # synced: (text, ms) pairs, written out as LRC
+            if getattr(frame, "format", 2) == 2 and frame.text:
+                return _text("\n".join(f"[{t // 60000:02d}:{t // 1000 % 60:02d}.{t % 1000 // 10:02d}]{x.strip()}" for x, t in frame.text))
+        uslt = tags.getall("USLT")
+        return _text(uslt[0].text) if uslt else None
+    if isinstance(f, MP4):
+        return _text(tags.get("\xa9lyr"))
+    if hasattr(tags, "get"):
+        return _text(tags.get("lyrics") or tags.get("unsyncedlyrics"))
+    return None
+
+
+def _db(v):
+    m = re.match(r"\s*([-+]?\d+(?:\.\d+)?)", _text(v) or "")
+    return float(m.group(1)) if m else None
+
+
+def replay_gain(f):
+    """The ReplayGain track gain (dB) and peak (1.0 = full scale) a tagger already stored, or None."""
+    tags = getattr(f, "tags", None)
+    if tags is None:
+        return None
+    gain = peak = None
+    if isinstance(tags, ID3):
+        for t in tags.getall("TXXX"):
+            d = (t.desc or "").lower()
+            if d == "replaygain_track_gain":
+                gain = _db(t.text)
+            elif d == "replaygain_track_peak":
+                peak = _db(t.text)
+    elif isinstance(f, MP4):
+        gain = _db(tags.get("----:com.apple.iTunes:replaygain_track_gain"))
+        peak = _db(tags.get("----:com.apple.iTunes:replaygain_track_peak"))
+    elif hasattr(tags, "get"):
+        gain, peak = _db(tags.get("replaygain_track_gain")), _db(tags.get("replaygain_track_peak"))
+    if gain is None or not -60 < gain < 60:
+        return None
+    return [round(gain, 2), round(peak, 4) if peak and 0 < peak < 10 else 1.0]
+
+
+def loudness(path, ffmpeg=None, timeout=600):
+    """
+    Measures the song (EBU R128 through ffmpeg) as a ReplayGain track gain (-18 LUFS reference) and its true peak; None when
+    ffmpeg isn't there or can't read it.
+    """
+    try:
+        r = subprocess.run([ffmpeg or os.environ.get("ONDA_FFMPEG", "ffmpeg"), "-hide_banner", "-nostats", "-i", path, "-map", "0:a:0",
+                            "-filter:a", "ebur128=peak=true", "-f", "null", "-"], stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = r.stderr.decode(errors="replace")
+    summary = out[out.rfind("Summary:"):] if "Summary:" in out else ""
+    i = re.search(r"\bI:\s*([-\d.]+) LUFS", summary)
+    pk = re.search(r"Peak:\s*([-\d.]+|-inf) dBFS", summary)
+    if r.returncode != 0 or not i or float(i.group(1)) < -60:
+        return None  # silence or unreadable
+    peak = 10 ** (float(pk.group(1)) / 20) if pk and pk.group(1) != "-inf" else 1.0
+    return [round(-18 - float(i.group(1)), 2), round(min(peak, 10.0), 4)]
+
+
+def lrc_lines(text):
+    """LRC text as (ms, line) pairs in time order; None when it has no time stamps (plain lyrics)."""
+    lines = []
+    for raw in (text or "").splitlines():
+        stamps = list(LRC_TIME.finditer(raw))
+        if not stamps or stamps[0].start() != 0:
+            continue
+        words = raw[stamps[-1].end():].strip()
+        for m in stamps:
+            frac = m.group(3) or "0"
+            ms = int(frac) * (10 if len(frac) == 2 else 100 if len(frac) == 1 else 1)
+            lines.append((int(m.group(1)) * 60_000 + int(m.group(2)) * 1000 + ms, words))
+    return sorted(lines, key=lambda x: x[0]) or None
+
+
 def read(path):
     """Everything found in the file: text tags, numbers, length, bit rate, and the cover (bytes, mime) or None."""
     out = {"title": None, "artist": None, "album": None, "albumArtist": None, "genre": None, "track": 0, "disc": 0, "year": 0,
-           "duration": 0, "bitRate": 0, "cover": None}
+           "duration": 0, "bitRate": 0, "cover": None, "lyrics": None, "gain": None}
     try:
         f = mutagen.File(path)
     except mutagen.MutagenError:
@@ -80,6 +178,7 @@ def read(path):
         out["duration"] = int(round(getattr(f.info, "length", 0) or 0))
         out["bitRate"] = int((getattr(f.info, "bitrate", 0) or 0) / 1000)
     out["cover"] = cover(f)
+    out["lyrics"], out["gain"] = lyrics(f), replay_gain(f)
     easy = mutagen.File(path, easy=True)
     t = easy.tags if easy is not None and easy.tags is not None else {}
     for key, names in (("title", ["title"]), ("artist", ["artist"]), ("album", ["album"]), ("albumArtist", ["albumartist", "album artist"]),
@@ -128,18 +227,22 @@ def write(path, add):
         easy.tags["tracknumber"] = str(add["track"])
     easy.save()
     if add.get("cover"):
+        # The new picture replaces the old front cover (a file with two would show either).
         data, mime = add["cover"]
         f = mutagen.File(path)
+        p = Picture()
+        p.type, p.mime, p.data, p.desc = 3, mime, data, "Cover"
         if isinstance(f, FLAC):
-            p = Picture()
-            p.type, p.mime, p.data = 3, mime, data
+            f.clear_pictures()
             f.add_picture(p)
-            f.save()
         elif isinstance(f, MP4):
             f.tags["covr"] = [MP4Cover(data, MP4Cover.FORMAT_PNG if mime == "image/png" else MP4Cover.FORMAT_JPEG)]
-            f.save()
         elif isinstance(f.tags, ID3):
+            f.tags.delall("APIC")
             f.tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=data))
-            f.save()
-        # Other formats (Ogg, Opus…) keep the text tags only.
+        elif f.tags is not None and hasattr(f.tags, "get"):  # Ogg Vorbis / Opus
+            f.tags["metadata_block_picture"] = [base64.b64encode(p.write()).decode("ascii")]
+        else:
+            return True
+        f.save()
     return True

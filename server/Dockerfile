@@ -1,9 +1,10 @@
-# Onda Server: Python + Proton's official Drive CLI, with a password store (pass) for each user's Proton sign-in.
+# Onda Server: Python + Proton's official Drive CLI, with a password store (pass) for each user's Proton sign-in;
+# ffmpeg measures loudness, fpcalc (Chromaprint) fingerprints songs for AcoustID.
 FROM debian:trixie-slim
 ARG TARGETARCH
 ARG PROTON_DRIVE_VERSION=0.9.0
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 python3-mutagen python3-cryptography pass \
+ && apt-get install -y --no-install-recommends python3 python3-mutagen python3-cryptography pass ffmpeg libchromaprint-tools \
       ca-certificates curl \
  && case "$TARGETARCH" in \
       amd64) arch=linux-x64; sum=3533025ba69ae112b64e3e01fbcc1ad0688136a4043f6cf6a72886967d85fdcd9ec235479c2e113171614be5225bfba93427509a05ca5aa6071d924fa7e91ca8 ;; \

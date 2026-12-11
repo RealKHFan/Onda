@@ -239,6 +239,40 @@ object Server {
         }
     }
 
+    /** The lyrics a Drive song brings itself (an .lrc next to it, or in the file), when the server says it has some; else null. */
+    suspend fun ownLyrics(id: String): Lrclib.Lyrics? {
+        val cfg = _config.value ?: return null
+        val sid = id.removePrefix(PREFIX)
+        if (_songs.value.none { it.id == sid && it.lyrics }) return null
+        return withContext(Dispatchers.IO) { runCatching { OwnLyrics.fromServer(Subsonic.unwrap(Http.get(Subsonic.lyricsUrl(cfg, sid), readTimeoutMs = 30_000))) }.getOrNull() }
+    }
+
+    /** Onda Server takes whole lists of renames and writes in one request, writes covers, tells songs by their sound (0.1.7). */
+    fun canSendLists(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.LISTS)
+
+    /** Hands [details] to Onda Server as lists (their covers first); the ids it didn't take. [onSent] counts what went. */
+    suspend fun writeList(details: List<io.github.realkhfan.onda.core.SpotifyImport.Details>, onSent: (Int) -> Unit = {}): Set<String> {
+        val cfg = _config.value ?: return details.map { it.from.id }.toSet()
+        return withContext(Dispatchers.IO) {
+            DriveLists.send(cfg, "ondaWriteTags", DriveLists.writeItems(cfg, details, PREFIX), onSent = onSent).map { PREFIX + it }.toSet()
+        }
+    }
+
+    /** Hands [renames] to Onda Server as lists, renamed by it in the background; the ids it didn't take. */
+    suspend fun renameList(renames: List<io.github.realkhfan.onda.core.FileNames.Rename>, onSent: (Int) -> Unit = {}): Set<String> {
+        val cfg = _config.value ?: return renames.map { it.id }.toSet()
+        return withContext(Dispatchers.IO) {
+            DriveLists.send(cfg, "ondaRename", renames.map { org.json.JSONObject().put("id", it.id.removePrefix(PREFIX)).put("name", it.to) }, onSent = onSent)
+                .map { PREFIX + it }.toSet()
+        }
+    }
+
+    /** Asks Onda Server to tell [ids] by their sound with your AcoustID [key] (kept there); [forget] drops answers instead. */
+    suspend fun identify(ids: List<String>, key: String?, forget: Boolean = false): String? {
+        val cfg = _config.value ?: return "Not connected to Onda Server."
+        return withContext(Dispatchers.IO) { DriveLists.identify(cfg, ids.map { it.removePrefix(PREFIX) }, key, forget) }
+    }
+
     /** Onda Server takes a list of renames at once and works through it by itself (0.1.5 or newer). */
     fun canRenameLater(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.RENAME_LATER)
 
@@ -278,13 +312,16 @@ object Server {
         }
     }
 
-    /** Server songs as library tracks; stream and cover URLs carry the login token, so they're built in memory only. */
+    /**
+     * Server songs as library tracks; stream and cover URLs carry the login token, so they're built in memory only. Songs of a
+     * playlist kept offline play from their file here.
+     */
     fun toTracks(songs: List<Subsonic.Song>, cfg: Subsonic.Config?, kbps: Int): List<Track> {
         if (cfg == null) return emptyList()
         return songs.map { s ->
             Track(
                 id = PREFIX + s.id,
-                uri = Subsonic.streamUrl(cfg, s.id, kbps),
+                uri = Offline.uriFor(s.id) ?: Subsonic.streamUrl(cfg, s.id, kbps), // kept on the phone: plays from there, also offline
                 title = s.title,
                 artist = s.artist.ifBlank { "Unknown artist" },
                 album = s.album.ifBlank { "Unknown album" },
@@ -299,15 +336,7 @@ object Server {
 
     private fun readCache(): List<Subsonic.Song> = try {
         val arr = JSONArray(cache?.takeIf { it.exists() }?.readText() ?: "[]")
-        (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            Subsonic.Song(
-                o.getString("id"), o.getString("title"), o.optString("artist"), o.optString("album"),
-                o.optString("albumArtist"), o.optInt("track"), o.optInt("duration"), o.optString("cover").ifBlank { null },
-                o.optString("drive").ifBlank { null }, o.optString("path").ifBlank { null }, o.optString("suffix"), o.optInt("kbps"),
-                o.optString("owner").ifBlank { null },
-            )
-        }
+        (0 until arr.length()).map { i -> Subsonic.songFrom(arr.getJSONObject(i)) }
     } catch (_: Exception) {
         emptyList() // only a cache: the next sync rebuilds it
     }
@@ -332,11 +361,7 @@ object Server {
     private fun writeCache(songs: List<Subsonic.Song>) {
         val f = cache ?: return
         val arr = JSONArray()
-        songs.forEach { s ->
-            arr.put(JSONObject().put("id", s.id).put("title", s.title).put("artist", s.artist).put("album", s.album)
-                .put("albumArtist", s.albumArtist).put("track", s.track).put("duration", s.durationSec).put("cover", s.coverArt).put("drive", s.driveId)
-                .put("path", s.path).put("suffix", s.suffix).put("kbps", s.bitRate).put("owner", s.owner))
-        }
+        songs.forEach { s -> arr.put(Subsonic.songJson(s)) }
         val tmp = File(f.path + ".tmp")
         tmp.writeText(arr.toString())
         tmp.renameTo(f)

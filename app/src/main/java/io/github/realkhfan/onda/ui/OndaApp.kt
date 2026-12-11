@@ -107,6 +107,15 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.DropdownMenu
@@ -187,6 +196,8 @@ import io.github.realkhfan.onda.data.Overrides
 import io.github.realkhfan.onda.data.Prefs
 import io.github.realkhfan.onda.data.ReleaseJob
 import io.github.realkhfan.onda.data.Releases
+import io.github.realkhfan.onda.data.IdentifyJob
+import io.github.realkhfan.onda.data.Offline
 import io.github.realkhfan.onda.data.RenameJob
 import io.github.realkhfan.onda.data.WriteJob
 import io.github.realkhfan.onda.data.Server
@@ -242,8 +253,9 @@ private data object SettingsRoute : Route
 private data object MatchRoute : Route
 private data object RenameRoute : Route
 private data object WriteTagsRoute : Route
+private data object IdentifyRoute : Route
 /** Your songs with Spotify's details, from an export you picked ([plan]: only songs whose details differ). */
-private data class SpotifyDetailsRoute(val plan: List<io.github.realkhfan.onda.core.SpotifyImport.Details>) : Route
+private data object SpotifyDetailsRoute : Route
 private data object StatsRoute : Route
 private data object HistoryRoute : Route
 private data object SmartRoute : Route
@@ -280,7 +292,9 @@ fun OndaApp(player: PlayerState?) {
     val meta by Overrides.meta.collectAsState()
     val artistPics by Overrides.artistPics.collectAsState()
     val matching by Matcher.state.collectAsState()
-    val serverTracks = remember(serverSongs, serverCfg, serverKbps) { Server.toTracks(serverSongs, serverCfg, serverKbps) }
+    val offlineFiles by Offline.files.collectAsState()
+    val offlineLists by Offline.lists.collectAsState()
+    val serverTracks = remember(serverSongs, serverCfg, serverKbps, offlineFiles) { Server.toTracks(serverSongs, serverCfg, serverKbps) }
     // What the app shows: local files plus server songs you don't have locally, with accepted Deezer matches on top.
     val hidden by UserCollection.hidden.collectAsState()
     // Songs you hid stay out of the library (playlists that hold them still play them).
@@ -322,6 +336,7 @@ fun OndaApp(player: PlayerState?) {
     val keptWant = remember { mutableSetOf<String>() }
     var exporting by remember { mutableStateOf<PlaylistStore.Playlist?>(null) }
     var exportingMissing by remember { mutableStateOf<List<RemoteTrack>>(emptyList()) }
+    var exportingText by remember { mutableStateOf("") }
     val remoteSongs by PlaylistStore.remote.collectAsState()
 
     val byId = remember(everyTrack) { everyTrack.associateBy { it.id } }
@@ -375,7 +390,7 @@ fun OndaApp(player: PlayerState?) {
     var remoteMenu by remember { mutableStateOf<RemoteTrack?>(null) }
     var remoteMenuPlaylist by remember { mutableStateOf<String?>(null) } // set when opened from a playlist row
     // What "Add to playlist" adds once a playlist is picked: your songs, or a catalog song.
-    var adding by remember { mutableStateOf<((PlaylistStore.Playlist) -> Unit)?>(null) }
+    var adding by remember { mutableStateOf<AddRequest?>(null) }
     var pendingAdd by remember { mutableStateOf<((PlaylistStore.Playlist) -> Unit)?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
@@ -435,6 +450,25 @@ fun OndaApp(player: PlayerState?) {
             if (snackbar.showSnackbar(msg, actionLabel = "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) undo()
         }
     }
+    /** Keeps the Drive songs of the lists you download on this phone (and drops the rest); null, or why it can't now. */
+    fun syncOffline(lists: Set<String> = offlineLists): String? {
+        val ids = (playlists.filter { it.id in lists }.flatMap { it.trackIds } + if (Offline.LIKED in lists) liked else emptyList())
+            .filter { it.startsWith(Server.PREFIX) }.toSet()
+        val byId = serverTracks.associateBy { it.id }
+        val suffix = serverSongs.associate { it.id to it.suffix }
+        return Offline.sync(ctx, ids, ids.mapNotNull { byId[it] }, serverCfg) { suffix[it].orEmpty() }
+    }
+    /** The download switch of a list with Drive songs ([id]: the playlist's, or Offline.LIKED). */
+    fun offlineSwitch(id: String, ids: List<String>): OfflineSwitch? {
+        val drive = ids.filter { it.startsWith(Server.PREFIX) }.distinct().takeIf { it.isNotEmpty() } ?: return null
+        return OfflineSwitch(id in offlineLists, drive.count { it.removePrefix(Server.PREFIX) in offlineFiles }, drive.size) { on ->
+            Offline.set(ctx, id, on)
+            val why = syncOffline(Offline.lists.value)
+            toast(why ?: if (on) "Downloading ${songCount(drive.size)} to listen offline…" else "Removed from this phone")
+        }
+    }
+    // Songs added to a list you keep here follow it; songs taken out (or a list turned off) leave the phone.
+    LaunchedEffect(offlineLists, playlists, liked, serverTracks) { if (offlineLists.isNotEmpty() || offlineFiles.isNotEmpty()) syncOffline() }
     fun download(items: List<Downloads.Item>) {
         toast(Downloads.start(ctx, items) ?: "Downloading ${songCount(items.size)}…")
     }
@@ -505,14 +539,22 @@ fun OndaApp(player: PlayerState?) {
         PlaylistStore.addToPlaylist(pl.id, list.map { it.id })
         toast(if (list.size == 1) "Added to ${pl.name}" else "Added ${songCount(list.size)} to ${pl.name}")
     }
-    fun addSongs(list: List<Track>) { adding = { pl -> addToPlaylist(pl, list) } }
+    fun addSongs(list: List<Track>) {
+        adding = AddRequest(list.map { it.id }, canLike = list.none { LinkSync.isMissing(it.id) }) { pl -> PlaylistStore.addToPlaylist(pl.id, list.map { it.id }) }
+    }
     // A catalog song: your own copy if you have it, else the song itself (playable as a preview), like the desktop.
     fun addCatalogSong(r: RemoteTrack) {
-        adding = { pl ->
-            val own = localFor(r)
+        val own = localFor(r)
+        adding = AddRequest(listOf(own?.id ?: r.key), canLike = own != null) { pl ->
             PlaylistStore.addToPlaylist(pl.id, listOf(own?.id ?: r.key), if (own == null) listOf(r) else emptyList())
-            toast("Added to ${pl.name}")
         }
+    }
+    /** What you ticked and unticked in "Add to playlist", done at once, with one note of what changed. */
+    fun applyPicks(req: AddRequest, picks: PlaylistPicks) {
+        picks.add.forEach(req.add)
+        picks.remove.forEach { pl -> req.ids.forEach { PlaylistStore.removeFromPlaylist(pl.id, it) } }
+        picks.like?.let { want -> req.ids.filter { (it in liked) != want }.forEach(PlaylistStore::toggleLike) }
+        picks.note(req.ids.size)?.let(::toast)
     }
     fun togglePin(id: String) {
         pinned = if (id in pinned) pinned - id else listOf(id) + pinned
@@ -531,6 +573,13 @@ fun OndaApp(player: PlayerState?) {
         toast(if (ok) "Saved “${pl.name}” as a playlist file" else "Couldn't save the file")
     }
     // The songs of a playlist you don't own yet, "Artist - Title" per line, like Want to listen's export.
+    val exportText = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val text = exportingText
+        exportingText = ""
+        if (uri == null || text.isEmpty()) return@rememberLauncherForActivityResult
+        val ok = runCatching { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) } }.isSuccess
+        toast(if (ok) "Saved" else "Couldn't save the file")
+    }
     val exportMissing = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val list = exportingMissing
         exportingMissing = emptyList()
@@ -671,15 +720,20 @@ fun OndaApp(player: PlayerState?) {
                             onViewMatch = { push(MatchRoute) },
                             onRename = { push(RenameRoute) },
                             onWriteTags = { push(WriteTagsRoute) },
+                            onIdentify = { push(IdentifyRoute) },
                             onImport = { uris -> SpotifyImporter.start(ctx, uris, tracks) },
                             onSpotifyDetails = { uris ->
                                 scope.launch {
                                     val songs = runCatching { SpotifyImporter.songsIn(ctx, uris) }.getOrDefault(emptyList())
                                     if (songs.isEmpty()) toast("No Spotify playlists or liked songs in that file")
-                                    // Your files and your Proton Drive songs (as Onda shows them), each once.
-                                    else push(SpotifyDetailsRoute(withContext(Dispatchers.Default) {
-                                        io.github.realkhfan.onda.core.SpotifyImport.details(songs, everyTrack.filterNot { LinkSync.isMissing(it.id) }.distinctBy { it.id })
-                                    }))
+                                    else {
+                                        // Your files and your Proton Drive songs (as Onda shows them, with their file names), each once.
+                                        val drive = serverCfg?.takeIf { onda }?.let { Subsonic.driveFiles(serverTracks, serverSongs, it.user, Server.PREFIX) }.orEmpty()
+                                        val byId = drive.associateBy { it.id }
+                                        io.github.realkhfan.onda.data.SpotifyMatch.start(songs, everyTrack.filterNot { LinkSync.isMissing(it.id) }.distinctBy { it.id }
+                                            .map { byId[it.id] ?: it }, java.io.File(ctx.filesDir, "spotify-lookups.json"))
+                                        push(SpotifyDetailsRoute)
+                                    }
                                 }
                             },
                             library = tracks,
@@ -688,11 +742,26 @@ fun OndaApp(player: PlayerState?) {
                             getAllFromPc = getMissing((playlists.flatMap { it.trackIds } + liked).distinct().mapNotNull(LinkSync::missingTrack)).firstOrNull(),
                         ) { pop() }
                         MatchRoute -> MatchScreen(onBack = { pop() }, onRename = { push(RenameRoute) })
-                        is SpotifyDetailsRoute -> SpotifyDetailsScreen(d.plan, onBack = { pop() }, onRename = { pop(); push(RenameRoute) },
-                            onWrite = { pop(); push(WriteTagsRoute) })
+                        SpotifyDetailsRoute -> SpotifyDetailsScreen(onBack = { pop() }, onRename = { pop(); push(RenameRoute) },
+                            onWrite = { pop(); push(WriteTagsRoute) }, onExport = { name, text -> exportingText = text; exportText.launch(name) })
+                        IdentifyRoute -> {
+                            val user = serverCfg?.user
+                            val shown = remember(serverTracks, meta) { Overrides.apply(serverTracks, meta) }
+                            val byId = remember(shown) { shown.associateBy { it.id } }
+                            val candidates = remember(serverSongs, meta, user) {
+                                if (user == null || !onda) emptyList()
+                                else Subsonic.toIdentify(serverSongs, user, meta.keys, Server.PREFIX).mapNotNull { byId[Server.PREFIX + it.id] }
+                            }
+                            IdentifyScreen(candidates, remember(shown, serverSongs) { Subsonic.identified(shown, serverSongs, Server.PREFIX) },
+                                serverSongs.count { it.identified?.none == true }, Server.canSendLists()) { pop() }
+                        }
                         WriteTagsRoute -> WriteTagsScreen(
                             remember(serverTracks, serverSongs, meta, serverCfg, onda) {
-                                serverCfg?.takeIf { onda }?.let { Overrides.toWrite(Subsonic.driveFiles(serverTracks, serverSongs, it.user, Server.PREFIX), meta) }.orEmpty()
+                                serverCfg?.takeIf { onda }?.let { cfg ->
+                                    // A cover counts until the server's list says the file holds it.
+                                    val held = serverSongs.associate { Server.PREFIX + it.id to it.coverFrom }
+                                    Overrides.toWrite(Subsonic.driveFiles(serverTracks, serverSongs, cfg.user, Server.PREFIX), meta) { held[it.id] }
+                                }.orEmpty()
                             },
                             canWrite = Server.canWriteTags(), onBack = { pop() },
                         )
@@ -772,7 +841,8 @@ fun OndaApp(player: PlayerState?) {
                             tile = Icons.Rounded.Favorite,
                             emptyText = "Songs you like show up here. Tap ♥ in the player or Add to Liked Songs in a song's ⋮ menu.",
                             onBack = { pop() }, onMenu = { menuFor = MenuFor(it, LIKED_ID, false) }, onQueue = ::queue,
-                            onDownload = downloadAll(likedTracks),
+                            onDownload = downloadAll(likedTracks.filterNot { it.id.startsWith(Server.PREFIX) }),
+                            offline = offlineSwitch(Offline.LIKED, liked),
                             more = getMissing(likedShown),
                             onAddTo = { addSongs(it) }, onEdit = { editMany = it },
                             // Your own order (Custom): drag to move, as in a playlist; the order syncs.
@@ -875,7 +945,9 @@ fun OndaApp(player: PlayerState?) {
                                     onMove = { from, to ->
                                         PlaylistStore.moveInPlaylist(pl.id, pl.trackIds.indexOf(ownedIds[from]), pl.trackIds.indexOf(ownedIds[to]))
                                     },
-                                    onDownload = downloadAll(owned.filterNot { LinkSync.isMissing(it.id) }, previews),
+                                    // Drive songs: the download switch keeps them here; the button saves the rest as files.
+                                    onDownload = downloadAll(owned.filterNot { LinkSync.isMissing(it.id) || it.id.startsWith(Server.PREFIX) }, previews),
+                                    offline = offlineSwitch(pl.id, pl.trackIds),
                                 )
                             }
                         }
@@ -1138,12 +1210,13 @@ fun OndaApp(player: PlayerState?) {
         SongMenu(r.title, r.artist, r.cover, actions) { remoteMenu = null; remoteMenuPlaylist = null }
     }
 
-    adding?.let { add ->
+    adding?.let { req ->
         AddToPlaylistSheet(
-            orderedPlaylists, playlistArt,
+            orderedPlaylists, playlistArt, req.ids, if (req.canLike) liked.toSet() else null,
             onDismiss = { adding = null },
-            onPick = { pl -> add(pl); adding = null },
-            onCreate = { pendingAdd = add; adding = null; showCreate = true },
+            onDone = { picks -> applyPicks(req, picks); adding = null },
+            // A new playlist: what you ticked so far is done first, then the new one gets the songs.
+            onCreate = { picks -> applyPicks(req, picks); pendingAdd = req.add; adding = null; showCreate = true },
         )
     }
 
@@ -1595,6 +1668,8 @@ internal fun TrackListScreen(
     /** Saves the [previews] (songs you don't own) as a .txt, "Artist - Title" per line. */
     onExportPreviews: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
+    /** The list's Proton Drive songs kept on this phone for listening offline (null: it has none); [OfflineSwitch.set] turns it on or off. */
+    offline: OfflineSwitch? = null,
     onMove: ((from: Int, to: Int) -> Unit)? = null,
     /** The playlist's own ⋮ menu (edit, pin, duplicate, save as file, delete). */
     more: List<MenuAction> = emptyList(),
@@ -1683,6 +1758,15 @@ internal fun TrackListScreen(
                                 onClick = { player?.play(playable, Random.nextInt(playable.size), kind, title, sourceId, shuffled = true) },
                                 enabled = playable.isNotEmpty(),
                             ) { Icon(Icons.Rounded.Shuffle, null); Text("Shuffle") }
+                            offline?.let { o ->
+                                IconToggleButton(o.on, o.set, Modifier.semantics { contentDescription = if (o.on) "Kept on this phone: remove the downloads" else "Download to listen offline" }) {
+                                    Icon(if (o.on) Icons.Rounded.DownloadDone else Icons.Rounded.Download, null, tint = if (o.on) Accent else TextDim)
+                                }
+                            }
+                        }
+                        offline?.takeIf { it.on }?.let { o ->
+                            Text(if (o.kept >= o.total) "On this phone: plays without a connection" else "Downloading: ${o.kept} of ${o.total} on this phone",
+                                color = Accent, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
                         }
                     }
                 }
@@ -1848,6 +1932,7 @@ internal fun SettingsScreen(
     onRename: () -> Unit,
     onImport: (List<Uri>) -> Unit,
     onWriteTags: () -> Unit = {},
+    onIdentify: () -> Unit = {},
     /** Picked a Spotify export for "Use Spotify's details for your songs". */
     onSpotifyDetails: (List<Uri>) -> Unit = {},
     library: List<Track> = emptyList(),
@@ -1933,9 +2018,11 @@ internal fun SettingsScreen(
             val renaming = RenameJob.state.collectAsState().value
             OutlinedButton(onClick = onRename) { Text(if (renaming.running) "Renaming… view progress" else "Rename files from tags") }
             if (Server.onda.collectAsState().value) {
-                LaunchedEffect(Unit) { RenameJob.watch(); WriteJob.watch() } // what the server still does, also after Onda was closed
+                LaunchedEffect(Unit) { RenameJob.watch(); WriteJob.watch(); IdentifyJob.watch() } // what the server still does, also after Onda was closed
                 val writing = WriteJob.state.collectAsState().value.running
                 OutlinedButton(onClick = onWriteTags) { Text(if (writing) "Writing edits… view progress" else "Write edits into your Drive files") }
+                val listening = IdentifyJob.state.collectAsState().value.running
+                OutlinedButton(onClick = onIdentify) { Text(if (listening) "Identifying… view progress" else "Identify songs by their sound") }
             }
             Text("Names your files “Artist - Title”. You see every change first, and can undo it.",
                 color = TextDim, fontSize = 12.sp)
@@ -1985,6 +2072,13 @@ internal fun SettingsScreen(
                     Text("Off: downloads only start on Wi-Fi.", color = TextDim, fontSize = 12.sp)
                 }
                 Switch(checked = mobileDl, onCheckedChange = { mobileDl = it; Prefs.setMobileDownloads(ctx, it) })
+            }
+            // Playlists kept offline (their download switch): in Onda's own storage.
+            val kept by Offline.files.collectAsState()
+            if (kept.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Kept for listening offline: ${songCount(kept.size)}, ${"%.0f".format(Offline.bytes() / 1_048_576.0)} MB", color = TextMain,
+                    fontSize = 13.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { Offline.clear(ctx); onMessage("Removed every song kept for offline") }) { Text("Remove all", color = Accent) }
             }
             SectionLabel("Equalizer", Modifier.padding(0.dp))
             CrossfadeSetting(ctx)
@@ -2414,27 +2508,74 @@ private fun MenuRow(label: String, icon: ImageVector, onClick: () -> Unit) {
     }
 }
 
+/** A list's download switch: [on] when its Drive songs are kept here ([kept] of [total] already are). */
+internal class OfflineSwitch(val on: Boolean, val kept: Int, val total: Int, val set: (Boolean) -> Unit)
+
+/** "Add to playlist" for song [ids]: [add] puts them in a playlist; [canLike]: they're your own songs, so Liked Songs is offered. */
+private class AddRequest(val ids: List<String>, val canLike: Boolean, val add: (PlaylistStore.Playlist) -> Unit)
+
+/** What changed in the picker: playlists to add to and to take the songs out of; [like]: true/false to like or unlike, null unchanged. */
+internal data class PlaylistPicks(val add: List<PlaylistStore.Playlist>, val remove: List<PlaylistStore.Playlist>, val like: Boolean?) {
+    fun note(songs: Int): String? {
+        val what = if (songs == 1) "" else "${songCount(songs)} "
+        return listOfNotNull(
+            add.takeIf { it.isNotEmpty() }?.let { "Added ${what}to ${if (it.size == 1) it[0].name else "${it.size} playlists"}" },
+            remove.takeIf { it.isNotEmpty() }?.let { "Removed from ${if (it.size == 1) it[0].name else "${it.size} playlists"}" },
+            when (like) { true -> "Saved to Liked Songs"; false -> "Removed from Liked Songs"; null -> null },
+        ).joinToString(" · ").ifEmpty { null }
+    }
+}
+
+/**
+ * Spotify's "Add to playlist": every playlist with its cover and a box ticked when it already has the song(s), Liked Songs first
+ * ([liked]: your liked ids, null when they can't be liked), a search, and New playlist. Tick several, untick to take them out,
+ * then Done.
+ */
 @Composable
-private fun AddToPlaylistSheet(
+internal fun AddToPlaylistSheet(
     playlists: List<PlaylistStore.Playlist>,
     art: (PlaylistStore.Playlist) -> String?,
+    ids: List<String>,
+    liked: Set<String>?,
     onDismiss: () -> Unit,
-    onPick: (PlaylistStore.Playlist) -> Unit,
-    onCreate: () -> Unit,
+    onDone: (PlaylistPicks) -> Unit,
+    onCreate: (PlaylistPicks) -> Unit,
 ) {
+    val had = remember(playlists, ids) { playlists.filter { pl -> ids.isNotEmpty() && ids.all { it in pl.trackIds } }.map { it.id }.toSet() }
+    val wasLiked = liked != null && ids.isNotEmpty() && ids.all { it in liked }
+    var ticked by remember(had) { mutableStateOf(had) }
+    var like by remember(wasLiked) { mutableStateOf(wasLiked) }
+    var query by remember { mutableStateOf("") }
+    fun picks() = PlaylistPicks(playlists.filter { it.id in ticked && it.id !in had }, playlists.filter { it.id in had && it.id !in ticked },
+        like.takeIf { liked != null && it != wasLiked })
     MenuSheet(onDismiss) {
-        Text("Add to playlist", color = TextMain, fontWeight = FontWeight.Bold, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 16.dp))
-        MenuRow("New playlist", Icons.Rounded.Add, onCreate)
+        Row(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 8.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Add to playlist", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+            Button(onClick = { onDone(picks()) }, colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Done") }
+        }
+        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true,
+            placeholder = { Text("Find a playlist") }, leadingIcon = { Icon(Icons.Rounded.Search, null) })
+        MenuRow("New playlist", Icons.Rounded.Add) { onCreate(picks()) }
         HorizontalDivider(color = Raised)
-        // Each with its cover (yours, or its first song's), to find the right one at a glance.
-        playlists.forEach { pl ->
-            Row(Modifier.fillMaxWidth().clickable { onPick(pl) }.padding(16.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Art(art(pl), 44.dp)
+        @Composable fun PickRow(name: String, sub: String, on: Boolean, cover: @Composable () -> Unit, toggle: () -> Unit) {
+            Row(Modifier.fillMaxWidth().toggleable(on, onValueChange = { toggle() }, role = Role.Checkbox).padding(16.dp, 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                cover()
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(pl.name, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(songCount(pl.trackIds.size), color = TextDim, fontSize = 12.sp)
+                    Text(name, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sub, color = TextDim, fontSize = 12.sp)
                 }
+                Checkbox(on, null, colors = CheckboxDefaults.colors(checkedColor = Accent))
+            }
+        }
+        val words = query.trim().lowercase()
+        if (liked != null && (words.isEmpty() || "liked songs".contains(words))) {
+            PickRow("Liked Songs", songCount(liked.size), like, { IconTile(Icons.Rounded.Favorite, 44.dp) }) { like = !like }
+        }
+        playlists.filter { words.isEmpty() || it.name.lowercase().contains(words) }.forEach { pl ->
+            PickRow(pl.name, songCount(pl.trackIds.size), pl.id in ticked, { Art(art(pl), 44.dp) }) {
+                ticked = if (pl.id in ticked) ticked - pl.id else ticked + pl.id
             }
         }
     }

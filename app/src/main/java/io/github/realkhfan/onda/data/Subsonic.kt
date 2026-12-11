@@ -28,6 +28,17 @@ object Subsonic {
         val bitRate: Int = 0,
         /** Onda Server: whose Proton Drive it's in (Subsonic's "parent"; other servers put a folder id there). */
         val owner: String? = null,
+        /** ReplayGain track gain (dB) and peak, measured on the server (OpenSubsonic "replayGain"); null when not known. */
+        val gain: Double? = null,
+        val peak: Double? = null,
+        /** Onda Server: lyrics of its own (an .lrc next to it, or in the file): ask getLyricsBySongId. */
+        val lyrics: Boolean = false,
+        /** Onda Server: the cover written into the file came from this edit cover (a link or onda-cover:…). */
+        val coverFrom: String? = null,
+        /** Onda Server: what AcoustID knows this recording as, or [Identified.none] when it doesn't. */
+        val identified: Identified? = null,
+        /** Onda Server: the file's tags don't name it; the details come from its file name. */
+        val tagless: Boolean = false,
     ) {
         /** "FLAC · 900 kbps": the original file's quality (what plays when the server sends originals). */
         val quality: String? get() = suffix.takeIf { it.isNotBlank() }?.let { Quality.badge(Quality.formatOf(null, "x.$it"), bitRate.toLong(), 0, 0) }
@@ -39,32 +50,56 @@ object Subsonic {
      * of this round couldn't be (a name taken meanwhile, a file gone).
      */
     data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?, val writing: Int = 0,
-                    val renaming: Int = 0, val renameFailed: Int = 0, val writeFailed: Int = 0)
+                    val renaming: Int = 0, val renameFailed: Int = 0, val writeFailed: Int = 0,
+                    val identifying: Int = 0, val identifyFailed: Int = 0, val identifyProblem: String? = null)
 
     fun parseScan(r: JSONObject): Scan = r.optJSONObject("scanStatus").let { o ->
         Scan(o?.optBoolean("scanning") == true, o?.optInt("count") ?: 0, o?.optBoolean("ondaIndexing") == true, o?.optInt("ondaWithDetails") ?: 0,
             o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0, o?.optInt("ondaRenaming") ?: 0, o?.optInt("ondaRenameFailed") ?: 0,
-            o?.optInt("ondaWriteFailed") ?: 0)
+            o?.optInt("ondaWriteFailed") ?: 0, o?.optInt("ondaIdentifying") ?: 0, o?.optInt("ondaIdentifyFailed") ?: 0, o?.str("ondaIdentifyProblem"))
     }
 
     /**
      * Onda Server writes these details into the song's file in your Drive (in the background, as a new revision). Onda's stand-ins for
      * missing details ("Unknown artist") are sent empty, so they never end up in a file.
      */
+    /** Your own Drive songs whose tags don't name them (their details come from file names), not edited by you, not asked about yet. */
+    fun toIdentify(songs: List<Song>, user: String, edited: Set<String>, prefix: String): List<Song> =
+        songs.filter { it.owner == user && it.tagless && (prefix + it.id) !in edited && it.identified == null }
+
+    /** AcoustID's answers as details to use, where they differ from what Onda shows ([shown]: songs with your edits). */
+    fun identified(shown: List<io.github.realkhfan.onda.core.Track>, songs: List<Song>, prefix: String): List<io.github.realkhfan.onda.core.SpotifyImport.Details> {
+        val byId = shown.associateBy { it.id }
+        return songs.mapNotNull { s ->
+            val i = s.identified?.takeIf { !it.none } ?: return@mapNotNull null
+            val t = byId[prefix + s.id] ?: return@mapNotNull null
+            io.github.realkhfan.onda.core.SpotifyImport.Details(t, i.title, i.artist, i.album.ifBlank { t.album })
+                .takeUnless { it.title == t.title && it.artist == t.artist && it.album == t.album }
+        }
+    }
+
+    /** A detail to write: placeholders ("Unknown album") as nothing, so they're never written. */
+    fun keep(s: String): String = s.takeUnless(::placeholder).orEmpty()
+
     fun writeTagsUrl(c: Config, id: String, title: String, artist: String, album: String): String {
-        fun v(s: String) = Http.enc(s.takeUnless(::placeholder).orEmpty())
+        fun v(s: String) = Http.enc(keep(s))
         return url(c, "ondaWriteTags", "id=${Http.enc(id)}&title=${v(title)}&artist=${v(artist)}&album=${v(album)}")
     }
 
     /** What Onda shows for a missing artist or album: never written into a file. */
     fun placeholder(s: String) = s.isBlank() || s == "Unknown artist" || s == "Unknown album"
 
-    /** Of the details handed to Onda Server to write, those its song list (read again afterwards) shows. */
+    /** Of the details handed to Onda Server to write, those its song list (read again afterwards) shows (a cover by where it came from). */
     fun written(songs: List<Song>, prefix: String, sent: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): List<io.github.realkhfan.onda.core.SpotifyImport.Details> {
         val byId = songs.associateBy { prefix + it.id }
         fun same(want: String, now: String) = placeholder(want) || want == now
-        return sent.filter { d -> byId[d.from.id]?.let { same(d.title, it.title) && same(d.artist, it.artist) && same(d.album, it.album) } == true }
+        return sent.filter { d ->
+            byId[d.from.id]?.let { same(d.title, it.title) && same(d.artist, it.artist) && same(d.album, it.album) && (d.cover == null || d.cover == it.coverFrom) } == true
+        }
     }
+
+    /** OpenSubsonic: lyrics the song brings (Onda Server: an .lrc next to it, or in the file). */
+    fun lyricsUrl(c: Config, id: String): String = url(c, "getLyricsBySongId", "id=${Http.enc(id)}")
 
     /**
      * Onda Server: gives the song's file in your Drive a new name (same folder; the song keeps its id). [later] (0.1.5): it's queued and
@@ -137,6 +172,8 @@ object Subsonic {
 
     /** Onda Server versions that can do more: look through Drive and rename files on request, then write details into files. */
     const val SCAN_AND_RENAME = "0.1.3"
+    /** Whole lists of renames and writes in one request, covers into files, lyrics and loudness from the files, telling songs by sound. */
+    const val LISTS = "0.1.7"
     /** Writing details into Drive files: 0.1.4 and 0.1.5 listed your whole Drive again for each file asked for. */
     const val WRITE_TAGS = "0.1.6"
     /** Takes a whole list of renames at once and works through them by itself. */
@@ -171,12 +208,21 @@ object Subsonic {
         return r
     }
 
+    /** AcoustID's answer for a song: [none] when it didn't know the recording. */
+    data class Identified(val title: String, val artist: String, val album: String, val score: Double, val none: Boolean = false)
+
+    private fun identified(o: JSONObject?): Identified? = o?.let {
+        if (it.optBoolean("none")) Identified("", "", "", 0.0, none = true)
+        else Identified(it.str("title") ?: return null, it.str("artist") ?: return null, it.str("album").orEmpty(), it.optDouble("score", 0.0))
+    }
+
     fun parseSongs(r: JSONObject): List<Song> {
         val arr = r.optJSONObject("searchResult3")?.optJSONArray("song") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.getJSONObject(i)
             if (o.optBoolean("isDir")) return@mapNotNull null
             val artist = o.str("artist") ?: o.str("displayArtist") ?: ""
+            val rg = o.optJSONObject("replayGain")
             Song(
                 id = o.str("id") ?: return@mapNotNull null,
                 title = o.str("title") ?: return@mapNotNull null,
@@ -191,9 +237,31 @@ object Subsonic {
                 suffix = o.str("suffix").orEmpty().lowercase(),
                 bitRate = o.optInt("bitRate"),
                 owner = o.str("parent"),
+                gain = rg?.takeIf { it.has("trackGain") }?.optDouble("trackGain")?.takeIf { !it.isNaN() },
+                peak = rg?.takeIf { it.has("trackPeak") }?.optDouble("trackPeak")?.takeIf { !it.isNaN() && it > 0 },
+                lyrics = o.optBoolean("ondaLyrics"),
+                coverFrom = o.str("ondaCoverFrom"),
+                identified = identified(o.optJSONObject("ondaIdentified")),
+                tagless = o.optBoolean("ondaTagless"),
             )
         }
     }
+
+    /** A song as both apps keep it between starts (their own short keys). */
+    fun songJson(s: Song): JSONObject = JSONObject().put("id", s.id).put("title", s.title).put("artist", s.artist).put("album", s.album)
+        .put("albumArtist", s.albumArtist).put("track", s.track).put("duration", s.durationSec).put("cover", s.coverArt).put("drive", s.driveId)
+        .put("path", s.path).put("suffix", s.suffix).put("kbps", s.bitRate).put("owner", s.owner).put("gain", s.gain).put("peak", s.peak)
+        .put("lyrics", s.lyrics).put("coverFrom", s.coverFrom).put("tagless", s.tagless)
+        .put("identified", s.identified?.let { i -> if (i.none) JSONObject().put("none", true) else JSONObject().put("title", i.title).put("artist", i.artist).put("album", i.album).put("score", i.score) })
+
+    fun songFrom(o: JSONObject): Song = Song(
+        o.getString("id"), o.optString("title"), o.optString("artist"), o.optString("album"), o.optString("albumArtist"), o.optInt("track"),
+        o.optInt("duration"), o.optString("cover").ifBlank { null }, o.optString("drive").ifBlank { null }, o.optString("path").ifBlank { null },
+        o.optString("suffix"), o.optInt("kbps"), o.optString("owner").ifBlank { null },
+        gain = o.optDouble("gain").takeIf { o.has("gain") && !it.isNaN() }, peak = o.optDouble("peak").takeIf { o.has("peak") && !it.isNaN() },
+        lyrics = o.optBoolean("lyrics"), coverFrom = o.optString("coverFrom").ifBlank { null }, identified = identified(o.optJSONObject("identified")),
+        tagless = o.optBoolean("tagless"),
+    )
 
     /** "192.168.1.20:4533" -> "http://192.168.1.20:4533"; a pasted web-UI link like ".../app/#/album/x" is trimmed too. */
     fun normalizeUrl(input: String): String {

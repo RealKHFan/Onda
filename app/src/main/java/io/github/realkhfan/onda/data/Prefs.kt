@@ -149,6 +149,10 @@ object Prefs {
     fun setReleaseAlerts(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("release_alerts", on).apply()
 
     /** Off by default: downloads wait for Wi-Fi (or any unmetered network). */
+    /** Playlists (and "liked") kept on this phone for listening offline; not synced: each device keeps its own. */
+    fun offlineLists(ctx: Context): Set<String> = p(ctx).getStringSet("offline_lists", emptySet())!!.toSet()
+    fun setOfflineLists(ctx: Context, ids: Set<String>) = p(ctx).edit().putStringSet("offline_lists", ids).apply()
+
     fun mobileDownloads(ctx: Context): Boolean = p(ctx).getBoolean("mobile_downloads", false)
     fun setMobileDownloads(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("mobile_downloads", on).apply()
 

@@ -54,6 +54,38 @@ class WriteTagsTest {
         dir.deleteRecursively()
     }
 
+    @Test fun aCoverGoesIntoTheFileAndReplacesTheOldOne() {
+        val dir = Files.createTempDirectory("onda-cover").toFile()
+        val song = mp3(File(dir, "Dunes - Glass.mp3"))
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + "made-up picture".toByteArray()
+        assertTrue(TagWriter.write(song, "Glass", "Dunes", "Sand", jpeg))
+        assertTrue(TagWriter.write(song, "Glass", "Dunes", "Sand", jpeg + 1))
+        val art = AudioFileIO.read(song).tag.artworkList
+        assertEquals(1, art.size) // replaced, not a second one
+        assertTrue(art[0].binaryData.contentEquals(jpeg + 1))
+        dir.deleteRecursively()
+    }
+
+    @Test fun lyricsComeFromAnLrcNextToTheFileThenFromTheFile() {
+        val dir = Files.createTempDirectory("onda-lyrics").toFile()
+        val song = mp3(File(dir, "Dunes - Glass.mp3"))
+        assertEquals(null, FileLyrics.read(song))
+        AudioFileIO.read(song).let { af -> af.tagOrCreateAndSetDefault.setField(FieldKey.LYRICS, "An invented line\nAnother invented line"); af.commit() }
+        assertEquals("An invented line\nAnother invented line", FileLyrics.read(song)?.plain)
+        File(dir, "Dunes - Glass.lrc").writeText("\uFEFF[00:01.00]Paper boats on the floor\n[00:03.50]Counting tiles\n")
+        val synced = FileLyrics.read(song)!!.synced
+        assertEquals(listOf(1_000L to "Paper boats on the floor", 3_500L to "Counting tiles"), synced.map { it.timeMs to it.text })
+        dir.deleteRecursively()
+    }
+
+    @Test fun driveSongsMeasuredOnTheServerNeedNoMeasuringHere() {
+        Loudness.server = mapOf("srv:loud" to Loudness.Gain(-8.0, 1.0), "srv:quiet" to Loudness.Gain(4.0, 0.5))
+        try {
+            assertTrue(Loudness.factor("srv:loud") < Loudness.factor("srv:quiet")) // the loud one turned down more
+            assertEquals(Loudness.factorFor(-8.0, 1.0), Loudness.factor("srv:loud"))
+        } finally { Loudness.server = emptyMap() }
+    }
+
     @Test fun editsGoIntoYourFilesAndTheirCopies() {
         val music = Files.createTempDirectory("onda-music").toFile()
         val copies = Files.createTempDirectory("onda-copies").toFile()

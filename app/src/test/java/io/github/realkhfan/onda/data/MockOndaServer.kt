@@ -6,10 +6,12 @@ import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * A stand-in Onda Server for tests (the JDK's HTTP server isn't on Android's test classpath): answers Subsonic GETs with what
- * [answer] gives for each method and its parameters, and keeps every request it got.
+ * A stand-in Onda Server for tests (the JDK's HTTP server isn't on Android's test classpath): answers Subsonic GETs and form
+ * posts with what [answer] gives for each method and its parameters, keeps every request it got, and sends [file]'s bytes as a
+ * song ("download"). A posted picture shows as "_bytes" (its size).
  */
 class MockOndaServer(var version: String, var answer: (method: String, q: Map<String, String>) -> String? = { _, _ -> null }) : AutoCloseable {
+    var file: (method: String, q: Map<String, String>) -> ByteArray? = { _, _ -> null }
     val requests = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
     private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     val url = "http://127.0.0.1:${socket.localPort}"
@@ -22,13 +24,33 @@ class MockOndaServer(var version: String, var answer: (method: String, q: Map<St
         Thread {
             while (!socket.isClosed) runCatching {
                 socket.accept().use { s ->
-                    val input = s.getInputStream().bufferedReader()
-                    val target = input.readLine().split(' ')[1]
-                    while (input.readLine()?.isNotEmpty() == true) Unit
+                    val ins = s.getInputStream()
+                    fun line(): String {
+                        val b = java.io.ByteArrayOutputStream()
+                        while (true) { val c = ins.read(); if (c < 0 || c == '\n'.code) break; if (c != '\r'.code) b.write(c) }
+                        return b.toString("UTF-8")
+                    }
+                    val target = line().split(' ')[1]
+                    var length = 0
+                    var form = false
+                    while (true) {
+                        val h = line().takeIf { it.isNotEmpty() } ?: break
+                        if (h.startsWith("Content-Length:", true)) length = h.substringAfter(':').trim().toInt()
+                        if (h.startsWith("Content-Type:", true) && "x-www-form-urlencoded" in h) form = true
+                    }
+                    val sent = ByteArray(length).also { var at = 0; while (at < length) { val n = ins.read(it, at, length - at); if (n < 0) break; at += n } }
                     val method = target.substringBefore('?').removePrefix("/rest/")
-                    val q = target.substringAfter('?', "").split('&').filter { '=' in it }
-                        .associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") }
+                    val q = (target.substringAfter('?', "").split('&') + if (form) String(sent).split('&') else emptyList()).filter { '=' in it }
+                        .associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") } +
+                        if (!form && length > 0) mapOf("_bytes" to length.toString()) else emptyMap()
                     requests += method to q
+                    file(method, q)?.let { bytes ->
+                        s.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write(bytes); flush()
+                        }
+                        return@use
+                    }
                     val body = (answer(method, q) ?: when (method) {
                         "ping" -> ok()
                         "search3" -> ok(""","searchResult3":{"song":[]}""")

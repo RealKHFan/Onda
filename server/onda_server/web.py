@@ -14,7 +14,8 @@ import urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import VERSION
+from . import VERSION, tags
+from .library import COVER_MAX
 from .proton import ROOT, Failed
 from .store import Refused
 
@@ -60,7 +61,25 @@ def subsonic_song(s, owner):
            "contentType": mimetypes.types_map.get("." + (s.get("suffix") or ""), "audio/mpeg")}
     if s.get("cover"):
         out["coverArt"] = s["id"]
+    if s.get("gain"):  # OpenSubsonic: what even loudness needs, measured once on the server
+        out["replayGain"] = {"trackGain": s["gain"][0], "trackPeak": s["gain"][1]}
+    if s.get("lrc") or s.get("lyrics"):
+        out["ondaLyrics"] = True
+    for key, field in (("coverFrom", "ondaCoverFrom"), ("identified", "ondaIdentified")):
+        if s.get(key):
+            out[field] = s[key]
+    if s.get("tagless"):
+        out["ondaTagless"] = True  # its tags don't name it: the details come from its file name
     return out
+
+
+def structured_lyrics(s, text):
+    """OpenSubsonic structured lyrics: timed lines from LRC, else plain lines."""
+    lines = tags.lrc_lines(text)
+    base = {"displayArtist": s.get("artist") or "", "displayTitle": s.get("title") or "", "lang": "xxx", "offset": 0}
+    if lines:
+        return dict(base, synced=True, line=[{"start": ms, "value": v} for ms, v in lines])
+    return dict(base, synced=False, line=[{"value": v} for v in text.splitlines()])
 
 
 def make_handler(store, hub):
@@ -80,11 +99,34 @@ def make_handler(store, hub):
 
         def _query(self):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
-            if self.command == "POST" and self.path.startswith("/rest/"):
+            # OpenSubsonic "formPost": the same parameters in a form body (lists of renames or writes come this way).
+            if self.command == "POST" and self.path.startswith("/rest/") and \
+                    (self.headers.get("Content-Type") or "").startswith("application/x-www-form-urlencoded"):
                 n = int(self.headers.get("Content-Length") or 0)
-                if 0 < n < 65536:
+                if 0 < n <= 4 * 1024 * 1024:
                     q.update(urllib.parse.parse_qs(self.rfile.read(n).decode(errors="replace"), keep_blank_values=True))
+                elif n:
+                    self.close_connection = True  # too big: not read, so this connection can't take another request
             return {k: v[0] for k, v in q.items()}
+
+        def _raw_body(self, limit):
+            """A picture sent as the body; None (and the connection closed) when it's too big."""
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > limit:
+                self.close_connection = True
+                return None
+            return self.rfile.read(n) if n else b""
+
+        @staticmethod
+        def _items(q):
+            """A list sent at once (items = JSON array of objects); None when none was sent."""
+            if "items" not in q:
+                return None
+            try:
+                items = json.loads(q["items"])
+            except ValueError:
+                return []
+            return [i for i in items if isinstance(i, dict)][:5000] if isinstance(items, list) else []
 
         def _send(self, code, body, kind="application/json; charset=utf-8", headers=None):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
@@ -96,6 +138,8 @@ def make_handler(store, hub):
             self.send_header("Cache-Control", headers.pop("Cache-Control", "no-store"))
             for k, v in headers.items():
                 self.send_header(k, v)
+            if self.close_connection:
+                self.send_header("Connection", "close")  # a body left unread: the client must not send more on this connection
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(data)
@@ -204,6 +248,7 @@ def make_handler(store, hub):
 
         def _subsonic(self, method):
             q = self._query()
+            body = self._raw_body(COVER_MAX) if method == "ondaPutCover" and self.command == "POST" else None  # read first, always
             user = self._sub_user(q)
             if user is None:
                 return self._sub_err(40, "Wrong username or password.")
@@ -213,7 +258,7 @@ def make_handler(store, hub):
             if method == "getLicense":
                 return self._sub_ok(license={"valid": True})
             if method == "getOpenSubsonicExtensions":
-                return self._sub_ok(openSubsonicExtensions=[])
+                return self._sub_ok(openSubsonicExtensions=[{"name": "formPost", "versions": [1]}, {"name": "songLyrics", "versions": [1]}])
             if method == "getMusicFolders":
                 return self._sub_ok(musicFolders={"musicFolder": [{"id": i + 1, "name": f"{o}'s Proton Drive"} for i, o in enumerate(owners)]})
             if method in ("search3", "getRandomSongs"):
@@ -245,7 +290,20 @@ def make_handler(store, hub):
                 return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": stats["songs"], "ondaIndexing": stats["indexing"],
                                                 "ondaWithDetails": stats["withDetails"], "ondaProblem": stats["problem"],
                                                 "ondaWriting": stats["writing"], "ondaRenaming": stats["renaming"],
-                                                "ondaRenameFailed": stats["renameFailed"], "ondaWriteFailed": stats["writeFailed"]})
+                                                "ondaRenameFailed": stats["renameFailed"], "ondaWriteFailed": stats["writeFailed"],
+                                                "ondaIdentifying": stats["identifying"], "ondaIdentifyFailed": stats["identifyFailed"],
+                                                "ondaIdentifyProblem": stats["identifyProblem"], "ondaMeasured": stats["measured"]})
+            if method == "ondaPutCover":
+                # A picture to write into files (0.1.7): the body is the picture; it's named by its SHA-256.
+                if body is None:
+                    return self._sub_err(0, "A cover can be at most 10 MB.")
+                try:
+                    return self._sub_ok(ondaCover=hub.library(user).put_cover(body))
+                except Failed as e:
+                    return self._sub_err(0, str(e))
+            items = self._items(q)
+            if items is not None and method in ("ondaWriteTags", "ondaRename", "ondaIdentify"):
+                return self._batch(method, user, q, items)
             if method == "ondaWriteTags":
                 # Write details into a file: only songs in your own Drive. Queued; the background pass writes and uploads them.
                 lib = hub.library(user)
@@ -270,7 +328,7 @@ def make_handler(store, hub):
                     return self._sub_ok(song=subsonic_song(lib.rename(q["id"], q.get("name") or ""), user))
                 except Failed as e:
                     return self._sub_err(0, str(e))
-            if method in ("getSong", "stream", "download", "getCoverArt", "getPlaylist"):
+            if method in ("getSong", "stream", "download", "getCoverArt", "getPlaylist", "getLyricsBySongId"):
                 found = next(((o, hub.library(o)) for o in owners if hub.library(o).get(q.get("id"))), None)
                 if found is None:
                     return self._sub_err(70, "Not found.")
@@ -278,6 +336,9 @@ def make_handler(store, hub):
                 s = lib.get(q["id"])
                 if method == "getSong":
                     return self._sub_ok(song=subsonic_song(s, owner))
+                if method == "getLyricsBySongId":
+                    text = lib.lyrics(s)
+                    return self._sub_ok(lyricsList={"structuredLyrics": [structured_lyrics(s, text)] if text else []})
                 if method == "getCoverArt":
                     f = lib.cover(s)
                     if not f:
@@ -291,6 +352,40 @@ def make_handler(store, hub):
                     except Failed as e:
                         return self._sub_err(0, str(e))
             return self._sub_err(0, f"{method} isn't supported by Onda Server.")
+
+        def _batch(self, method, user, q, items):
+            """A whole list at once (0.1.7): queued, answered at once; what couldn't be taken comes back in ondaRefused."""
+            lib = hub.library(user)
+            refused = []
+            if method == "ondaIdentify":
+                ids = [i.get("id") for i in items if lib.get(i.get("id"))]
+                refused = [{"id": i.get("id"), "message": "Only songs in your own Proton Drive."} for i in items if not lib.get(i.get("id"))]
+                if q.get("forget"):
+                    lib.forget_identified(ids)
+                else:
+                    try:
+                        lib.queue_identify(ids, (q.get("key") or "").strip()[:100] or None)
+                    except Failed as e:
+                        return self._sub_err(0, str(e))
+                stats = lib.stats()
+                return self._sub_ok(scanStatus={"ondaIdentifying": stats["identifying"]}, ondaRefused=refused)
+            for it in items:
+                sid = it.get("id")
+                if not lib.get(sid):
+                    refused.append({"id": sid, "message": "Only songs in your own Proton Drive can be changed."})
+                    continue
+                try:
+                    if method == "ondaWriteTags":
+                        lib.want_tags(sid, it)
+                    else:
+                        lib.queue_rename(sid, it.get("name") or "")
+                except Failed as e:
+                    refused.append({"id": sid, "message": str(e)})
+            stats = lib.stats()
+            if method == "ondaWriteTags":
+                hub.write_soon(user)
+                return self._sub_ok(scanStatus={"ondaWriting": stats["writing"]}, ondaRefused=refused)
+            return self._sub_ok(scanStatus={"ondaRenaming": stats["renaming"]}, ondaRefused=refused)
 
         # ---------- the page's API ----------
 

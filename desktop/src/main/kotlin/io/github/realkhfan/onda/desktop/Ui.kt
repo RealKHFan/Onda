@@ -105,6 +105,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -114,6 +116,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -261,7 +264,8 @@ private sealed interface View {
     data object Rename : View
     data object WriteTags : View
     /** Your songs with Spotify's details, from an export you picked ([plan]: only songs whose details differ). */
-    data class SpotifyDetails(val plan: List<io.github.realkhfan.onda.core.SpotifyImport.Details>) : View
+    data object SpotifyDetails : View
+    data object Identify : View
     data object Stats : View
     data object ReleaseRadar : View
     data class ArtistMix(val name: String) : View
@@ -368,7 +372,8 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         View.Match -> MatchPage(ctx, back)
                         View.Rename -> RenamePage(ctx, back)
                         View.WriteTags -> WriteTagsPage(ctx, back)
-                        is View.SpotifyDetails -> SpotifyDetailsPage(ctx, v.plan, back)
+                        View.SpotifyDetails -> SpotifyDetailsPage(ctx, back)
+                        View.Identify -> IdentifyPage(ctx, back)
                         View.Liked -> SongList(ctx, "Liked Songs", "Playlist", state.likedTracks, back = back, onMove = state::moveLiked) { GetFromPhone(ctx, state.likedTracks) }
                         View.Want -> WantPage(ctx, back)
                         View.Proton -> SongList(ctx, "Proton Drive", when {
@@ -495,13 +500,18 @@ private class Ctx(
     fun exportNotOwned(name: String, tracks: List<Track>) {
         val missing = tracks.filter(state::isPreviewRow)
         if (missing.isEmpty()) return
+        val safe = name.replace(Regex("""[/\\:*?"<>|]"""), "_").ifBlank { "playlist" }
+        exportText("$safe - not owned.txt", "Save the songs you don't own", missing.joinToString("\n") { "${it.artist} - ${it.title}" })
+    }
+
+    /** Saves [text] as a .txt file you choose (suggested as [fileName] in your home folder). */
+    fun exportText(fileName: String, title: String, text: String) {
         state.launch {
-            val safe = name.replace(Regex("""[/\\:*?"<>|]"""), "_").ifBlank { "playlist" }
-            when (val r = FolderPicker.file(true, System.getProperty("user.home") + "/$safe - not owned.txt", "Save the songs you don't own")) {
+            when (val r = FolderPicker.file(true, System.getProperty("user.home") + "/$fileName", title)) {
                 is FolderPicker.Result.Picked -> {
                     val f = java.io.File(r.path).let { if (it.extension.isEmpty()) java.io.File(it.path + ".txt") else it }
-                    val ok = runCatching { withContext(kotlinx.coroutines.Dispatchers.IO) { f.writeText(missing.joinToString("\n") { "${it.artist} - ${it.title}" }) } }.isSuccess
-                    toast(if (ok) "Saved ${missing.size} songs you don't own to ${f.name}" else "Couldn't save to ${f.path}")
+                    val ok = runCatching { withContext(kotlinx.coroutines.Dispatchers.IO) { f.writeText(text) } }.isSuccess
+                    toast(if (ok) "Saved to ${f.name}" else "Couldn't save to ${f.path}")
                 }
                 FolderPicker.Result.NoPicker -> toast("No file picker found on this system.")
                 FolderPicker.Result.Cancelled -> {}
@@ -534,10 +544,76 @@ private sealed interface Naming {
     data class RenameFolder(val id: String, val name: String) : Naming
     data class Delete(val id: String, val name: String) : Naming
     data class Edit(val t: Track) : Naming
+    /** "Add to playlist" for song [ids]; [canLike]: they're your own songs, so Liked Songs is offered. */
+    data class AddTo(val ids: List<String>, val canLike: Boolean) : Naming
     data class Info(val t: Track) : Naming
     data class EditPlaylist(val id: String) : Naming
     /** The same artist or album for every song of a list (an album, an artist). */
     data class EditMany(val tracks: List<Track>) : Naming
+}
+
+/**
+ * Spotify's "Add to playlist": every playlist with its cover and a box ticked when it already has the song(s), Liked Songs first,
+ * a search, and New playlist. Tick several, untick to take them out, then Done.
+ */
+@Composable
+private fun PlaylistPicker(ctx: Ctx, n: Naming.AddTo, close: () -> Unit) {
+    val state = ctx.state
+    val playlists = state.collection.playlists
+    val had = remember(n) { playlists.filter { pl -> n.ids.all { it in pl.trackIds } }.map { it.id }.toSet() }
+    val wasLiked = remember(n) { n.canLike && n.ids.all(state::isLiked) }
+    var ticked by remember(n) { mutableStateOf(had) }
+    var like by remember(n) { mutableStateOf(wasLiked) }
+    var query by remember { mutableStateOf("") }
+    fun apply() {
+        val add = playlists.filter { it.id in ticked && it.id !in had }
+        val remove = playlists.filter { it.id in had && it.id !in ticked }
+        add.forEach { pl -> n.ids.forEach { state.addToPlaylist(pl.id, it) } }
+        remove.forEach { pl -> n.ids.forEach { state.removeFromPlaylist(pl.id, it) } }
+        if (n.canLike && like != wasLiked) n.ids.filter { state.isLiked(it) != like }.forEach(state::toggleLike)
+        val what = if (n.ids.size == 1) "" else "${n.ids.size} songs "
+        listOfNotNull(
+            add.takeIf { it.isNotEmpty() }?.let { "Added ${what}to ${if (it.size == 1) it[0].name else "${it.size} playlists"}" },
+            remove.takeIf { it.isNotEmpty() }?.let { "Removed from ${if (it.size == 1) it[0].name else "${it.size} playlists"}" },
+            if (n.canLike && like != wasLiked) (if (like) "Saved to Liked Songs" else "Removed from Liked Songs") else null,
+        ).joinToString(" · ").takeIf { it.isNotEmpty() }?.let(ctx.toast)
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("Add to playlist") },
+        text = {
+            Column(Modifier.width(420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextBox(query, { query = it }, singleLine = true, placeholder = { Text("Find a playlist") }, modifier = Modifier.fillMaxWidth())
+                TextButton(onClick = { apply(); close(); ctx.dialog(Naming.New(n.ids.firstOrNull(), n.ids.drop(1))) }) { Text("+ New playlist", color = Accent) }
+                val words = query.trim().lowercase()
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    @Composable fun Pick(name: String, count: Int, on: Boolean, art: @Composable () -> Unit, toggle: () -> Unit) {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClick = toggle).padding(6.dp, 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            art()
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(name, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("$count songs", color = TextDim, fontSize = 12.sp)
+                            }
+                            Checkbox(on, { toggle() }, colors = CheckboxDefaults.colors(checkedColor = Accent))
+                        }
+                    }
+                    if (n.canLike && (words.isEmpty() || "liked songs".contains(words))) item {
+                        Pick("Liked Songs", state.collection.liked.size, like, {
+                            Box(Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)).background(Accent), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Favorite, null, tint = Color.White)
+                            }
+                        }) { like = !like }
+                    }
+                    items(playlists.filter { words.isEmpty() || it.name.lowercase().contains(words) }, key = { it.id }) { pl ->
+                        Pick(pl.name, pl.trackIds.size, pl.id in ticked, { Art(pl.cover ?: state.playlistArt(pl.id), 40) }) {
+                            ticked = if (pl.id in ticked) ticked - pl.id else ticked + pl.id
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { apply(); close() }) { Text("Done") } },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel", color = TextDim) } })
 }
 
 @Composable
@@ -558,6 +634,7 @@ private fun NamingDialog(ctx: Ctx, n: Naming, close: () -> Unit) {
         return
     }
     if (n is Naming.Edit) return EditDialog(state, n.t, close)
+    if (n is Naming.AddTo) return PlaylistPicker(ctx, n, close)
     if (n is Naming.Info) return InfoDialog(state, n.t, close)
     if (n is Naming.EditPlaylist) return PlaylistDialog(state, n.id, close)
     if (n is Naming.EditMany) {
@@ -677,7 +754,7 @@ private fun trackMenu(ctx: Ctx, list: List<Track>, t: Track, inPlaylist: String?
         val canLike = many.filter { s.canSave(it.id) && !s.isPreviewRow(it) }
         if (canLike.any { !s.isLiked(it.id) }) add(ContextMenuItem("Add $n to Liked Songs") { canLike.filterNot { s.isLiked(it.id) }.forEach { s.toggleLike(it.id) } })
         else if (canLike.isNotEmpty()) add(ContextMenuItem("Remove $n from Liked Songs") { canLike.forEach { s.toggleLike(it.id) } })
-        add(playlistMenu(s, "Add $n to playlist", inPlaylist, { ctx.dialog(Naming.New(null, many.map { it.id })) }) { pl -> many.forEach { s.addToPlaylist(pl.id, it.id) } })
+        add(ContextMenuItem("Add $n to playlist…") { ctx.dialog(Naming.AddTo(many.map { it.id }, canLike.size == many.size)) })
         if (inPlaylist != null) add(ContextMenuItem("Remove $n from this playlist") { ctx.removeFromPlaylist(inPlaylist, many.map { it.id }) })
         many.mapNotNull { Downloads.forTrack(it, s.settings.server) }.takeIf { it.isNotEmpty() }?.let { d -> add(ContextMenuItem("Download ${d.size}") { ctx.download(d) }) }
         val editable = here.filterNot(s::isPreviewRow)
@@ -700,7 +777,7 @@ private fun trackMenu(ctx: Ctx, list: List<Track>, t: Track, inPlaylist: String?
             s.toggleLike(t.id)
             if (was) ctx.undoable("Removed from Liked Songs") { s.toggleLike(t.id) }
         })
-        add(playlistMenu(s, "Add to playlist", inPlaylist, { ctx.dialog(Naming.New(t.id)) }) { pl -> s.addToPlaylist(pl.id, t.id) })
+        add(ContextMenuItem("Add to playlist…") { ctx.dialog(Naming.AddTo(listOf(t.id), catalog == null && s.canSave(t.id))) })
         if (inPlaylist != null) add(ContextMenuItem("Remove from this playlist") { ctx.removeFromPlaylist(inPlaylist, listOf(t.id)) })
         add(ContextMenuItem("Go to album") {
             Grouping.albums(s.library).firstOrNull { it.key == t.albumKey }?.let { a -> ctx.push(View.LocalList(a.title, "Album · ${a.artist}", a.artUri, a.tracks)) }
@@ -716,12 +793,6 @@ private fun trackMenu(ctx: Ctx, list: List<Track>, t: Track, inPlaylist: String?
     }
 }
 
-/** "Add to playlist ›": your playlists (not [except], the one you're in) on hover, "New playlist…" first when [new] is given. */
-private fun playlistMenu(s: AppState, label: String, except: String?, new: (() -> Unit)?, add: (Store.Playlist) -> Unit) = SubMenu(label) {
-    listOfNotNull(new?.let { ContextMenuItem("New playlist…", it) }) +
-        s.collection.playlists.filter { it.id != except }.map { pl -> ArtItem(pl.name, pl.cover ?: s.playlistArt(pl.id)) { add(pl) } }
-}
-
 /** The right-click menu of a song that's only on your phone: find it here, or tidy the list. */
 private fun missingMenu(ctx: Ctx, t: Track, inPlaylist: String?): List<ContextMenuItem> = buildList {
     val s = ctx.state
@@ -733,7 +804,7 @@ private fun missingMenu(ctx: Ctx, t: Track, inPlaylist: String?): List<ContextMe
     add(ContextMenuItem("Search for it") { s.searchFor = "${t.artist} ${t.title}"; ctx.push(View.Search) })
     ctx.player?.let { add(ContextMenuItem("Start radio") { ctx.artistRadio(t.artist) }) }
     if (s.isLiked(t.id)) add(ContextMenuItem("Remove from Liked Songs") { s.toggleLike(t.id); ctx.undoable("Removed from Liked Songs") { s.toggleLike(t.id) } })
-    add(playlistMenu(s, "Add to playlist", inPlaylist, null) { pl -> s.addToPlaylist(pl.id, t.id) })
+    add(ContextMenuItem("Add to playlist…") { ctx.dialog(Naming.AddTo(listOf(t.id), false)) })
     if (inPlaylist != null) add(ContextMenuItem("Remove from this playlist") { ctx.removeFromPlaylist(inPlaylist, listOf(t.id)) })
     add(ContextMenuItem("Copy song name") { ctx.copy("${t.title} — ${t.artist}", "Song name") })
 }
@@ -1000,7 +1071,7 @@ private fun RemoteRow(ctx: Ctx, list: List<RemoteTrack>, i: Int, numbered: Boole
             }
             // Saving a catalog song is Want to listen (as on the phone); one liked before can still be taken out.
             if (s.isLiked(r.key)) add(ContextMenuItem("Remove from Liked Songs") { s.toggleLike(r.key) })
-            add(playlistMenu(s, "Add to playlist", null, { s.remember(r); ctx.dialog(Naming.New(r.key)) }) { pl -> s.remember(r); s.addToPlaylist(pl.id, r.key) })
+            add(ContextMenuItem("Add to playlist…") { s.remember(r); ctx.dialog(Naming.AddTo(listOf(r.key), false)) })
             add(ContextMenuItem(if (wanted) "Remove from Want to listen" else "Add to Want to listen") { s.toggleWant(r) })
             add(ContextMenuItem(if (s.isHidden(r.key)) "Suggest this song again" else "Not interested in this song") { s.toggleHidden(r.key) })
             add(ContextMenuItem(if (s.isBlocked(r.artist)) "Suggest ${r.artist} again" else "Don't suggest ${r.artist}") { s.toggleBlocked(r.artist) })
@@ -1035,16 +1106,20 @@ private fun WantButton(s: AppState, r: RemoteTrack) {
 private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Naming) -> Unit, undoable: (String, () -> Unit) -> Unit, newPlaylist: () -> Unit) {
     val compact = state.settings.compact
     @Composable
-    fun Entry(v: View, label: String, icon: ImageVector, big: Boolean = false) {
+    fun Entry(v: View, label: String, icon: ImageVector, big: Boolean = false, cover: String? = null, pinned: Boolean = false) {
         val on = top == v
         val row = @Composable {
+            // A playlist shows its cover (yours, or its first songs'), like the phone's library; the pin follows its name.
+            val art = v is View.Playlist
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (on) Raised else Color.Transparent)
-                .clickable { go(v) }.padding(horizontal = 10.dp, vertical = if (big) 10.dp else 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, null, tint = if (on) Accent else TextDim, modifier = Modifier.size(if (big) 24.dp else 20.dp))
+                .clickable { go(v) }.padding(horizontal = if (art) 6.dp else 10.dp, vertical = if (big) 10.dp else if (art) 4.dp else 7.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (art) Art(cover, 36) else Icon(icon, null, tint = if (on) Accent else TextDim, modifier = Modifier.size(if (big) 24.dp else 20.dp))
                 if (!compact) {
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(if (art) 10.dp else 12.dp))
                     Text(label, color = if (on) TextMain else TextDim, fontWeight = FontWeight.SemiBold, fontSize = if (big) 16.sp else 14.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (pinned) Icon(Icons.Rounded.PushPin, "Pinned", tint = Accent, modifier = Modifier.padding(start = 6.dp).size(14.dp))
                 }
             }
         }
@@ -1115,7 +1190,7 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
                         if (pl.folder != null) add(ContextMenuItem("Take out of the folder") { state.moveToFolder(pl.id, null) })
                     }
                 }) {
-                    Entry(View.Playlist(pl.id), pl.name, if (pl.id in pins) Icons.Rounded.PushPin else Icons.AutoMirrored.Rounded.QueueMusic)
+                    Entry(View.Playlist(pl.id), pl.name, Icons.AutoMirrored.Rounded.QueueMusic, cover = pl.cover ?: state.playlistArt(pl.id), pinned = pl.id in pins)
                 } }
             }
             // Folders first, like Spotify: click to open or close; right-click to rename or delete.
@@ -1768,9 +1843,9 @@ internal fun MusicServerSettings(state: AppState) {
                 }
                 TextButton(onClick = { state.disconnect() }) { Text("Disconnect", color = TextDim) }
             }
-            if (state.serverIsOnda && state.serverVersion.isNotEmpty() && !state.canWriteTags) Text(
-                "Update Onda Server to ${Subsonic.WRITE_TAGS} or newer: it renames your Drive files and writes your edits into them in the " +
-                    "background (also when Onda is closed) and checks Proton Drive on request. In CasaOS, pull " +
+            if (state.serverIsOnda && state.serverVersion.isNotEmpty() && !state.canSendLists) Text(
+                "Update Onda Server to ${Subsonic.LISTS} or newer: it renames your Drive files and writes your edits and covers into them in the " +
+                    "background (also when Onda is closed), evens out their loudness, finds their lyrics and tells songs by their sound. In CasaOS, pull " +
                     "ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = TextDim, fontSize = 13.sp)
             if (state.serverIsOnda) {
                 Text("Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
@@ -1887,6 +1962,9 @@ private fun SettingsPage(ctx: Ctx) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { ctx.push(View.Rename) }) { Text(if (ctx.state.renaming != null) "Renaming… view progress" else "Rename files from tags") }
                     OutlinedButton(onClick = { ctx.push(View.WriteTags) }) { Text(if (ctx.state.writing != null) "Writing edits… view progress" else "Write your edits into the files") }
+                    if (ctx.state.serverIsOnda) OutlinedButton(onClick = { ctx.push(View.Identify) }) {
+                        Text(if (ctx.state.identifying != null) "Identifying… view progress" else "Identify songs by their sound")
+                    }
                     OutlinedButton(onClick = { ctx.push(View.Duplicates) }) { Text("Find duplicates") }
                 }
                 Text("Names your files “Artist - Title”. You see every change first, and can undo it.", color = TextDim, fontSize = 12.sp)
@@ -1922,8 +2000,11 @@ private fun SettingsPage(ctx: Ctx) {
                                     val songs = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { SpotifyImports.songsIn(File(r.path)) }.getOrDefault(emptyList()) }
                                     if (songs.isEmpty()) ctx.toast("No Spotify playlists or liked songs in that file.")
                                     else {
-                                        val own = state.ownSongs.filterNot { LinkSync.isMissing(it.id) }
-                                        ctx.push(View.SpotifyDetails(withContext(kotlinx.coroutines.Dispatchers.Default) { io.github.realkhfan.onda.core.SpotifyImport.details(songs, own) }))
+                                        // Your files and Proton Drive songs, with their file names (the Drive ones from the server's list).
+                                        val drive = state.driveFiles.associateBy { it.id }
+                                        val own = state.ownSongs.filterNot { LinkSync.isMissing(it.id) }.map { drive[it.id] ?: it }
+                                        io.github.realkhfan.onda.data.SpotifyMatch.start(songs, own, java.io.File(Store.data, "spotify-lookups.json"))
+                                        ctx.push(View.SpotifyDetails)
                                     }
                                 }
                                 FolderPicker.Result.NoPicker -> ctx.toast("No file picker found on this system.")
@@ -2276,7 +2357,7 @@ private fun rememberLyrics(state: AppState, player: Player): LyricsState {
     LaunchedEffect(cur?.id, full, picked) {
         if (cur == null || !full) return@LaunchedEffect
         val dur = ((cur.durationMs.takeIf { it > 0 } ?: player.durationMs) / 1000).toInt()
-        lyrics = runCatching { if (picked > 0) Lrclib.byId(picked) else Lrclib.get(cur.title, cur.artist, cur.album, dur) }.getOrNull()
+        lyrics = runCatching { if (picked > 0) Lrclib.byId(picked) else state.ownLyrics(cur.id) ?: Lrclib.get(cur.title, cur.artist, cur.album, dur) }.getOrNull()
         failed = lyrics == null
     }
     return LyricsState(full, lyrics, failed, shift)
@@ -2368,13 +2449,29 @@ private fun LyricsLines(state: AppState, player: Player, ls: LyricsState, big: B
     // Lit a moment early, as the line starts; recomposes only when the line changes, not every frame.
     val active by remember(lines, ls.shift) { derivedStateOf { if (lines.isEmpty()) -1 else Lrc.indexAt(lines, pos.longValue + ls.shift + 150) } }
     val list = rememberLazyListState()
-    LaunchedEffect(active) {
-        if (active < 0) return@LaunchedEffect
-        // Glide so the sung line sits a third down; far away (a seek): jump there first.
-        val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == active }
-            ?: return@LaunchedEffect list.scrollToItem((active - if (big) 3 else 2).coerceAtLeast(0))
-        val target = (list.layoutInfo.viewportSize.height * 0.3f).toInt()
-        list.animateScrollBy((item.offset - target).toFloat(), tween(550, easing = FastOutSlowInEasing))
+    // The sung line is followed, until you scroll yourself (wheel or drag, up or down alike): then the lyrics stay where you put
+    // them, and follow again 4 s after you stop, or at once when you click a line.
+    var yours by remember { mutableIntStateOf(0) } // counts your scrolls since the lyrics last followed; 0: following
+    val gliding = remember { booleanArrayOf(false) } // Onda's own scrolling to the sung line, which comes through here too
+    val yourScroll = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+                if (!gliding[0]) yours++
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(yours) { if (yours > 0) { delay(4_000); yours = 0 } } // counted from your last scroll
+    val following = yours == 0
+    LaunchedEffect(active, following) {
+        if (!following || active < 0) return@LaunchedEffect
+        gliding[0] = true
+        try {
+            // Glide so the sung line sits a third down; far away (a seek): jump there first.
+            val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == active }
+            if (item == null) list.scrollToItem((active - if (big) 3 else 2).coerceAtLeast(0))
+            else list.animateScrollBy((item.offset - (list.layoutInfo.viewportSize.height * 0.3f).toInt()).toFloat(), tween(550, easing = FastOutSlowInEasing))
+        } finally { gliding[0] = false }
     }
     val k = state.settings.lyricsScale
     // One layout for every line, so nothing below moves when the line changes; the sung one grows on top, about as much as
@@ -2396,7 +2493,7 @@ private fun LyricsLines(state: AppState, player: Player, ls: LyricsState, big: B
         ls.failed -> Note("Couldn't load lyrics. Check your connection.")
         ls.lyrics == null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(24.dp), color = Accent, trackColor = Raised)
         ls.lyrics.instrumental -> Note("Instrumental")
-        lines.isNotEmpty() -> LyricLineList(lines, active, size, big, list) { player.seek(it - ls.shift) }
+        lines.isNotEmpty() -> Box(Modifier.nestedScroll(yourScroll)) { LyricLineList(lines, active, size, big, list) { yours = 0; player.seek(it - ls.shift) } }
         ls.lyrics.plain != null -> Text(ls.lyrics.plain, color = TextMain, fontSize = if (big) (28 * k).sp else (18 * k).sp,
             modifier = Modifier.padding(if (big) 48.dp else 16.dp).verticalScroll(rememberScrollState()))
         else -> Note("No lyrics for this song.")
@@ -3712,22 +3809,37 @@ private fun RenamePage(ctx: Ctx, back: (() -> Unit)?) {
  * album. They become edits like any other (the files stay as they are), all at once; Undo puts back what was there.
  */
 @Composable
-private fun SpotifyDetailsPage(ctx: Ctx, plan: List<io.github.realkhfan.onda.core.SpotifyImport.Details>, back: (() -> Unit)?) {
-    var selected by remember(plan) { mutableStateOf(plan.map { it.from.id }.toSet()) }
+private fun SpotifyDetailsPage(ctx: Ctx, back: (() -> Unit)?) {
+    val st by io.github.realkhfan.onda.data.SpotifyMatch.state.collectAsState()
+    val m = st.result
+    var selected by remember(m) { mutableStateOf(m?.details.orEmpty().map { it.from.id }.toSet()) }
+    var picks by remember(m) { mutableStateOf<Map<String, io.github.realkhfan.onda.core.SpotifyImport.Details>>(emptyMap()) }
     var undo by remember { mutableStateOf<Map<String, Overrides.Meta?>?>(null) }
+    val chosen = m?.details.orEmpty().filter { it.from.id in selected } + picks.values
     LazyColumn(Modifier.fillMaxSize()) {
-        item { Header("Details from Spotify", "Your songs found in your Spotify export, with the title, artist and album they have there", back = back) }
+        item { Header("Details from Spotify", "Your songs found in your Spotify export by title words, artist, length and album, with the details and cover they have there", back = back) }
         item {
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Onda shows them like any edit; the files stay as they are (right-click → Restore original tags undoes one song).", color = TextDim, fontSize = 13.sp)
+                Text("Onda shows them like any edit; the files stay as they are until you write them (right-click → Restore original tags undoes one song).",
+                    color = TextDim, fontSize = 13.sp)
+                if (st.running) {
+                    Text(if (st.total == 0) "Matching your songs…" else "Looking up lengths and covers on Deezer: ${st.done} of ${st.total}… You can go elsewhere.",
+                        color = TextMain)
+                    LinearProgressIndicator({ if (st.total == 0) 0f else st.done.toFloat() / st.total }, Modifier.width(480.dp), color = Accent, trackColor = Raised)
+                }
+                m?.let {
+                    Text(listOfNotNull("${it.details.size} to change", "${it.same} already the same".takeIf { _ -> it.same > 0 },
+                        "${it.unsure.size} to pick".takeIf { _ -> it.unsure.isNotEmpty() }, "${it.unmatched.size} not found".takeIf { _ -> it.unmatched.isNotEmpty() })
+                        .joinToString(" · "), color = TextMain)
+                }
                 val u = undo
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     when {
-                        plan.isEmpty() -> Text("Nothing to change: your songs already have Spotify's details, or none of them is in this export.", color = TextDim)
+                        m == null -> {}
+                        m.details.isEmpty() && m.unsure.isEmpty() -> Text("Nothing to change: your songs already have Spotify's details, or none of them is in this export.", color = TextDim)
                         u == null -> Button(onClick = {
-                            val chosen = plan.filter { it.from.id in selected }
                             undo = Overrides.editMany(chosen); ctx.toast("Spotify's details are on ${chosen.size} songs")
-                        }, enabled = selected.isNotEmpty()) { Text("Use for ${selected.size} songs") }
+                        }, enabled = chosen.isNotEmpty()) { Text("Use for ${chosen.size} songs") }
                         else -> {
                             OutlinedButton(onClick = { Overrides.putBack(u); undo = null; ctx.toast("Put back the details from before") }) { Text("Undo") }
                             Button(onClick = { ctx.push(View.Rename) }) { Text("Rename files from these details") }
@@ -3737,17 +3849,122 @@ private fun SpotifyDetailsPage(ctx: Ctx, plan: List<io.github.realkhfan.onda.cor
                 }
             }
         }
-        items(plan, key = { it.from.id }) { d ->
+        if (m == null) return@LazyColumn
+        items(m.details, key = { it.from.id }) { d ->
             DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id }
+        }
+        if (m.unsure.isNotEmpty()) {
+            item { ListSection("Pick the right one (${m.unsure.size})", "Each of these fits more than one Spotify song, or only loosely.") }
+            items(m.unsure, key = { "u:" + it.from.id }) { un ->
+                Column(Modifier.fillMaxWidth().padding(24.dp, 6.dp)) {
+                    Text(un.from.fileName.ifEmpty { "${un.from.artist} - ${un.from.title}" }, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    (un.options.map { it as io.github.realkhfan.onda.core.SpotifyImport.Details? } + null).forEach { d ->
+                        val pick = { picks = if (d == null) picks - un.from.id else picks + (un.from.id to d) }
+                        Row(Modifier.fillMaxWidth().clickable(enabled = undo == null, onClick = pick).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(picks[un.from.id] == d, pick, enabled = undo == null, colors = RadioButtonDefaults.colors(selectedColor = Accent))
+                            if (d != null) Art(d.cover, 32)
+                            Text(d?.let { "${it.artist} - ${it.title} · ${it.album}" } ?: "None of these", color = if (d == null) TextDim else TextMain,
+                                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp))
+                        }
+                    }
+                }
+            }
+        }
+        if (m.unmatched.isNotEmpty()) {
+            item {
+                ListSection("Not found in this export (${m.unmatched.size})", "No Spotify song fits these files.") {
+                    ctx.exportText("Not found in Spotify.txt", "Save the songs not found", m.unmatched.joinToString("\n") { it.fileName.ifEmpty { "${it.artist} - ${it.title}" } })
+                }
+            }
+            items(m.unmatched, key = { "n:" + it.id }) { t ->
+                Text(t.fileName.ifEmpty { "${t.artist} - ${t.title}" }, color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(24.dp, 3.dp))
+            }
+        }
+        if (m.missing.isNotEmpty()) {
+            item {
+                ListSection("In Spotify, not in your files (${m.missing.size})", "Songs of the export none of your files is.") {
+                    ctx.exportText("Spotify songs you don't have.txt", "Save the Spotify songs you don't have", m.missing.joinToString("\n") { "${it.artist} - ${it.title}" })
+                }
+            }
+            items(m.missing, key = { "m:" + it.artist + "|" + it.title + "|" + it.album }) { s ->
+                Text("${s.artist} - ${s.title}", color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(24.dp, 3.dp))
+            }
         }
     }
 }
 
-/** One song in a list of changed details: what it was (struck through), what it becomes, ticked to take part. */
+/**
+ * "Identify songs by their sound": Onda Server listens to your Drive songs whose tags don't name them and asks AcoustID which
+ * recording each one is. The answers are offered like Spotify's details: ticked, then used as your edits.
+ */
+@Composable
+private fun IdentifyPage(ctx: Ctx, back: (() -> Unit)?) {
+    val state = ctx.state
+    LaunchedEffect(Unit) { state.watchServerQueues() }
+    val candidates = remember(state.serverSongs, state.meta, state.library) { state.toIdentify }
+    val found = remember(state.serverSongs, state.meta, state.library) { state.identified }
+    val notKnown = state.serverSongs.count { it.identified?.none == true }
+    val running = state.identifying
+    var key by remember { mutableStateOf("") }
+    var selected by remember(found) { mutableStateOf(found.map { it.from.id }.toSet()) }
+    var undo by remember { mutableStateOf<Map<String, Overrides.Meta?>?>(null) }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { Header("Identify by sound", "Your Drive songs whose tags don't name them, told by AcoustID, a free music database", back = back) }
+        item {
+            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Onda Server listens to each song and sends only a fingerprint of its sound and its length: no names, no files.", color = TextDim, fontSize = 13.sp)
+                if (!state.canSendLists) Text("Update Onda Server to ${Subsonic.LISTS} or newer for this: in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app.",
+                    color = ErrorRed, fontSize = 13.sp)
+                if (state.canSendLists && candidates.isNotEmpty() && running == null) {
+                    TextBox(key, { key = it }, singleLine = true, label = { Text("AcoustID key") }, modifier = Modifier.width(480.dp),
+                        placeholder = { Text("Only needed once: Onda Server keeps it") })
+                    Text("Get one free at acoustid.org: sign in, then “Register a new application”.", color = TextDim, fontSize = 12.sp)
+                    Button(onClick = { state.identify(candidates.map { it.id }, key) }) { Text("Identify ${candidates.size} songs") }
+                }
+                if (state.canSendLists && candidates.isEmpty() && found.isEmpty() && running == null)
+                    Text("Every Drive song of yours has tags that name it, or was asked about already.", color = TextDim)
+                if (running != null) {
+                    Text("Onda Server listens: ${running.onServer} of ${running.total} left (a few seconds each). It carries on when you close Onda.", color = TextMain)
+                    LinearProgressIndicator({ if (running.total == 0) 0f else (running.total - running.onServer).toFloat() / running.total },
+                        Modifier.width(480.dp), color = Accent, trackColor = Raised)
+                }
+                state.identifyNote?.let { Text(it, color = TextMain) }
+                if (notKnown > 0) Text("$notKnown songs aren't known to AcoustID.", color = TextDim, fontSize = 13.sp)
+                if (found.isNotEmpty()) {
+                    val u = undo
+                    if (u == null) Button(onClick = { undo = Overrides.editMany(found.filter { it.from.id in selected }) }, enabled = selected.isNotEmpty()) {
+                        Text("Use for ${selected.size} songs")
+                    } else OutlinedButton(onClick = { Overrides.putBack(u); undo = null }) { Text("Undo") }
+                }
+            }
+        }
+        items(found, key = { it.from.id }) { d ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id } }
+                TextButton(onClick = { state.forgetIdentified(listOf(d.from.id)) }, enabled = undo == null) { Text("Not right", color = TextDim) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ListSection(title: String, note: String, onExport: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(24.dp, 18.dp, 24.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(note, color = TextDim, fontSize = 13.sp)
+        }
+        onExport?.let { TextButton(onClick = it) { Text("Export .txt", color = Accent) } }
+    }
+}
+
+/** One song in a list of changed details: what it was (struck through), what it becomes (with its new cover), ticked to take part. */
 @Composable
 private fun DetailsRow(d: io.github.realkhfan.onda.core.SpotifyImport.Details, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!on) }.padding(16.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(on, onChange, enabled = enabled, colors = CheckboxDefaults.colors(checkedColor = Accent))
+        if (d.cover != null) { Art(d.cover, 36); Spacer(Modifier.width(10.dp)) }
         Column(Modifier.weight(1f)) {
             if (d.from.id.startsWith(Navidrome.PREFIX) || d.from.id.startsWith(Proton.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
             Text("${d.from.artist} - ${d.from.title} · ${d.from.album}", color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,

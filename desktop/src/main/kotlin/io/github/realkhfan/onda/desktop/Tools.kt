@@ -69,7 +69,7 @@ object TagWriter {
      * Into a copy next to the file first, which then takes the file's place in one step: a failure (a file the tag library can't
      * write, a full disk) leaves the song as it was. The audio isn't touched.
      */
-    fun write(f: File, title: String, artist: String, album: String): Boolean {
+    fun write(f: File, title: String, artist: String, album: String, picture: ByteArray? = null): Boolean {
         if (!f.isFile) return false
         val tmp = File(f.parentFile, ".onda-tags-${f.name}")
         return runCatching {
@@ -83,10 +83,30 @@ object TagWriter {
                 tag.setField(org.jaudiotagger.tag.FieldKey.ALBUM_ARTIST, artist)
             if (artist !in PLACEHOLDERS) tag.setField(org.jaudiotagger.tag.FieldKey.ARTIST, artist)
             if (album !in PLACEHOLDERS) tag.setField(org.jaudiotagger.tag.FieldKey.ALBUM, album)
+            if (picture != null) { // the new cover replaces the old one (a file with two would show either)
+                val art = org.jaudiotagger.tag.images.ArtworkFactory.getNew()
+                art.binaryData = picture
+                art.mimeType = if (picture[0] == 0x89.toByte()) "image/png" else "image/jpeg"
+                art.pictureType = 3
+                tag.deleteArtworkField()
+                tag.setField(art)
+            }
             af.commit()
             Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
             true
         }.getOrElse { tmp.delete(); false }
+    }
+}
+
+/** Lyrics a file of yours brings: an .lrc next to it (same name) first, then lyrics kept in the file itself. */
+object FileLyrics {
+    fun read(f: File): io.github.realkhfan.onda.data.Lrclib.Lyrics? {
+        val lrc = File(f.parentFile, io.github.realkhfan.onda.data.OwnLyrics.lrcName(f.name))
+        if (lrc.isFile && lrc.length() <= io.github.realkhfan.onda.data.OwnLyrics.MAX_BYTES)
+            runCatching { io.github.realkhfan.onda.data.OwnLyrics.from(lrc.readText()) }.getOrNull()?.let { return it }
+        return runCatching {
+            io.github.realkhfan.onda.data.OwnLyrics.from(org.jaudiotagger.audio.AudioFileIO.read(f).tag?.getFirst(org.jaudiotagger.tag.FieldKey.LYRICS))
+        }.getOrNull()
     }
 }
 

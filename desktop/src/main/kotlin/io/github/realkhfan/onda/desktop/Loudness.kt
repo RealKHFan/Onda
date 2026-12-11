@@ -38,26 +38,31 @@ object Loudness {
      * The volume factor for a song: turned to about -14 LUFS, and boosted only as far as its peak allows (never clipping).
      * Songs not measured (previews, free songs) get the typical gain of your measured songs, so they fit in too.
      */
+    /** Your Proton Drive songs, measured once by Onda Server (set from its song list): nothing to download to measure them. */
+    @Volatile var server: Map<String, Gain> = emptyMap()
+
+    private fun of(id: String) = gains[id] ?: server[id]
+
     fun factor(id: String, album: List<String> = emptyList()): Double {
-        val g = gains[id]
+        val g = of(id)
         val db = albumGain(album) ?: g?.db ?: typical() ?: return 1.0
         return factorFor(db, g?.peak ?: 1.0)
     }
 
     /** One gain for a whole album (its average loudness), so quiet and loud songs keep their difference, as the artist meant. */
     fun albumGain(ids: List<String>): Double? {
-        val dbs = ids.mapNotNull { gains[it]?.db }.takeIf { it.size >= 2 } ?: return null
+        val dbs = ids.mapNotNull { of(it)?.db }.takeIf { it.size >= 2 } ?: return null
         return -10 * kotlin.math.log10(dbs.map { 10.0.pow(-it / 10) }.average()) // averaged as loudness (power), not as numbers
     }
 
     fun factorFor(db: Double, peak: Double): Double = minOf(10.0.pow((db + PREAMP) / 20), 1.0 / peak.coerceAtLeast(0.05)).coerceIn(0.05, 4.0)
 
-    private fun typical(): Double? = gains.values.map { it.db }.sorted().takeIf { it.isNotEmpty() }?.let { it[it.size / 2] }
+    private fun typical(): Double? = (gains.values + server.values).map { it.db }.sorted().takeIf { it.isNotEmpty() }?.let { it[it.size / 2] }
 
     /** Measures, one at a time in the background, the songs not measured yet. [songs]: id to a URI GStreamer can open. */
     fun measure(scope: CoroutineScope, songs: List<Pair<String, String>>) {
         if (job?.isActive == true) return
-        val todo = songs.filter { it.first !in gains && it.first !in failed }.distinctBy { it.first }
+        val todo = songs.filter { it.first !in gains && it.first !in server && it.first !in failed }.distinctBy { it.first }
         if (todo.isEmpty()) return
         state = State(true, 0, todo.size)
         job = scope.launch {

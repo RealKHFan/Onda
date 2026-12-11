@@ -59,7 +59,11 @@ object RenameJob {
             _state.update { it.copy(done = files.size) }
             val later = Server.canRenameLater()
             val sent = ArrayList<FileNames.Rename>()
-            for (c in drive) {
+            if (later && Server.canSendLists()) { // 0.1.7: a few lists instead of a request per file
+                val notTaken = Server.renameList(drive) { n -> _state.update { it.copy(done = it.done + n) } }
+                sent += drive.filter { it.id !in notTaken }
+                _state.update { it.copy(onServer = sent.size) }
+            } else for (c in drive) {
                 if (Server.rename(c.id, c.to, later)) sent += c
                 _state.update { it.copy(done = it.done + 1, onServer = if (later) sent.size else 0) }
             }

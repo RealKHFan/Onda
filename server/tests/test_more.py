@@ -450,7 +450,8 @@ class LibraryTest(Base):
             index = json.load(f)
         tagged = next(s for s in index["songs"] if s["title"] == "Tagged Title")
         self.assertEqual((tagged["artist"], tagged["album"], tagged["cover"]), ("The Band", "Tags", True))
-        self.assertTrue(all(isinstance(v, (str, int, bool, type(None))) for s in index["songs"] for v in s.values()))
+        self.assertTrue(all(isinstance(v, (str, int, bool, type(None))) or (k == "gain" and all(isinstance(x, (int, float)) for x in v))
+                            for s in index["songs"] for k, v in s.items()))
 
 
 class BackgroundTest(Base):

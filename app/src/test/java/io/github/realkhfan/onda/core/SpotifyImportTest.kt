@@ -17,7 +17,7 @@ class SpotifyImportTest {
             {"name":"","items":[]}]}"""
         val pls = SpotifyImport.playlists(json)
         assertEquals(listOf("Night drive", "Spotify playlist"), pls.map { it.first })
-        assertEquals(listOf(Song("Paper Moon", "Velvet Hours", "Tides"), Song("Open Fields", "Lumen Trio", "Fields!", local = true)), pls[0].second)
+        assertEquals(listOf(Song("Paper Moon", "Velvet Hours", "Tides"), Song("Open Fields", "Lumen Trio", "Fields!", local = true, durationMs = 187_000)), pls[0].second)
     }
 
     @Test fun likedSongs() {
@@ -50,7 +50,7 @@ class SpotifyImportTest {
             "\"spotify:track:2\",\"Say \"\"Hi\"\"\",\"Two\nLines\",\"Lumen Trio,Guest\"\r\n"
         val (name, songs) = SpotifyImport.csv("night_drive.csv", csv)
         assertEquals("night drive", name)
-        assertEquals(listOf(Song("Paper Moon", "Velvet Hours", "Tides, Vol. 1"), Song("Say \"Hi\"", "Lumen Trio,Guest", "Two\nLines")), songs)
+        assertEquals(listOf(Song("Paper Moon", "Velvet Hours", "Tides, Vol. 1"), Song("Say \"Hi\"", "Lumen Trio, Guest", "Two\nLines")), songs) // several artists, as Spotify writes them
         assertTrue(SpotifyImport.csv("x.csv", "a,b\n1,2").second.isEmpty()) // not an Exportify file
     }
 

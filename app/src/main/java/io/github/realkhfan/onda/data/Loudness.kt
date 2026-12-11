@@ -42,9 +42,22 @@ object Loudness {
         }.getOrDefault(emptyMap())
     }
 
+    // Your Proton Drive songs: measured once by Onda Server (ReplayGain, -18 LUFS reference), not on this phone.
+    private var serverFor: List<Subsonic.Song>? = null
+    private var serverGains: Map<String, Gain> = emptyMap()
+
+    private fun withServer(): Map<String, Gain> {
+        val songs = Server.songs.value
+        if (songs !== serverFor) {
+            serverGains = songs.mapNotNull { s -> s.gain?.let { Server.PREFIX + s.id to Gain(-18 - it, s.peak ?: 1.0) } }.toMap()
+            serverFor = songs
+        }
+        return if (serverGains.isEmpty()) _gains.value else serverGains + _gains.value
+    }
+
     /** dB for a song: its album's level when [album] holds 2+ measured songs, else its own; unknown songs get the typical one. */
     fun gainDb(id: String?, album: List<String>): Double {
-        val g = _gains.value
+        val g = withServer()
         val own = id?.let { g[it] }
         val albumLufs = R128.albumLufs(album.mapNotNull { g[it]?.lufs })
         val lufs = albumLufs ?: own?.lufs ?: g.values.map { it.lufs }.sorted().let { if (it.isEmpty()) return 0.0 else it[it.size / 2] }

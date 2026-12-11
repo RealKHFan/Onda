@@ -11,8 +11,12 @@ import java.time.format.DateTimeFormatter
 /** Reads Spotify's "Download your data" files and Exportify CSVs. Pure, for JVM tests. */
 object SpotifyImport {
 
-    /** [local]: a file Spotify played from the device, so only your own library can have it. */
-    data class Song(val title: String, val artist: String, val album: String, val local: Boolean = false)
+    /**
+     * [local]: a file Spotify played from the device, so only your own library can have it. [durationMs], [isrc] and [cover] come
+     * with Exportify CSVs or are looked up on Deezer (see SpotifyLookup); 0 / "" when unknown.
+     */
+    data class Song(val title: String, val artist: String, val album: String, val local: Boolean = false,
+                    val durationMs: Long = 0, val isrc: String = "", val cover: String = "")
 
     /** Playlist1.json, Playlist2.json, …: name -> songs (podcast episodes are skipped). */
     fun playlists(json: String): List<Pair<String, List<Song>>> {
@@ -55,9 +59,17 @@ object SpotifyImport {
         val t = col("track name")
         val a = col("artist name")
         val al = col("album name")
+        val ms = col("track duration (ms)").takeIf { it >= 0 } ?: col("duration (ms)")
+        val isrc = col("isrc") // Exportify's cover link points at Spotify: covers come from Deezer instead
         val name = fileName.substringBeforeLast('.').replace('_', ' ').trim().ifBlank { "Spotify playlist" }
         if (t < 0 || a < 0) return name to emptyList()
-        return name to rows.drop(1).mapNotNull { r -> song(r.getOrElse(t) { "" }, r.getOrElse(a) { "" }, if (al >= 0) r.getOrElse(al) { "" } else "") }
+        fun cell(r: List<String>, i: Int) = if (i >= 0) r.getOrElse(i) { "" }.trim() else ""
+        return name to rows.drop(1).mapNotNull { r ->
+            // Exportify writes several artists as "A,B" (Spotify's own export names the first only).
+            song(cell(r, t), cell(r, a).split(',').map(String::trim).filter(String::isNotEmpty).joinToString(", "), cell(r, al))?.copy(
+                durationMs = cell(r, ms).toLongOrNull() ?: 0, isrc = cell(r, isrc).uppercase(),
+            )
+        }
     }
 
     /** "spotify:local:Artist:Album:Title:215" (parts URL-encoded, "+" = space). */
@@ -65,7 +77,7 @@ object SpotifyImport {
         val p = uri.split(':')
         if (p.size < 5 || p[1] != "local") return null
         fun d(s: String) = runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
-        return song(d(p[4]), d(p[2]), d(p[3]))?.copy(local = true)
+        return song(d(p[4]), d(p[2]), d(p[3]))?.copy(local = true, durationMs = (p.getOrNull(5)?.toLongOrNull() ?: 0) * 1000)
     }
 
     /** RFC 4180: quoted fields may hold commas, quotes ("") and line breaks. */
@@ -96,32 +108,144 @@ object SpotifyImport {
         return rows
     }
 
-    /** A song of yours ([from], as Onda shows it) and the title, artist and album Spotify has for it. */
-    data class Details(val from: Track, val title: String, val artist: String, val album: String)
+    /** A song of yours ([from], as Onda shows it) and the title, artist and album Spotify has for it; [cover]: a picture link for it. */
+    data class Details(val from: Track, val title: String, val artist: String, val album: String, val cover: String? = null)
+
+    /** A file that fits more than one Spotify song about as well, or one only loosely: you pick ([options], best first). */
+    data class Unsure(val from: Track, val options: List<Details>)
 
     /**
-     * Spotify's details for your own files and Proton Drive songs, so songs you moved over from Spotify show (and can be named)
-     * the way they were there. A song matches by its tags, or else by its file name ("Artist - Title.mp3", a leading number
-     * dropped); versions stay apart (a live or remixed song isn't the studio one). Of several Spotify songs that fit, the one on
-     * the same album wins. Only songs whose details differ are listed; Spotify's own "local files" (yours, as Spotify read
-     * them) don't count, and the album stays when Spotify has none.
+     * [details]: your songs matched and differing from Spotify's details (a cover counts); [same]: matched and already the same;
+     * [unsure]: yours to pick; [unmatched]: your files no Spotify song fits; [missing]: Spotify songs none of your files is.
      */
-    fun details(spotify: List<Song>, tracks: List<Track>): List<Details> {
-        val byTitle = HashMap<String, MutableList<Song>>()
-        spotify.filterNot { it.local }.distinctBy { Triple(it.title, it.artist, it.album) }.forEach { s ->
-            listOf(s.title, s.title.substringBefore(" - ")).map(Match::norm).distinct().forEach { k -> byTitle.getOrPut(k) { ArrayList() } += s }
+    data class Matching(val details: List<Details>, val same: Int, val unsure: List<Unsure>, val unmatched: List<Track>, val missing: List<Song>,
+                        /** Spotify songs that fit any of your files at all: worth looking up (length, cover). */
+                        val fitting: List<Song> = emptyList())
+
+    /** The old name: only the sure matches that change something. */
+    fun details(spotify: List<Song>, tracks: List<Track>): List<Details> = match(spotify, tracks).details
+
+    /**
+     * Spotify's details for your own files and Proton Drive songs, so songs you moved over from Spotify show (and can be named) the
+     * way they were there. Each of your songs is scored against Spotify's songs that share a title word:
+     *  - the title: all of Spotify's title words (a "feat." part or a " - Remastered" ending aside) must be in the file's title, its
+     *    file name or "Artist - Title" name, in any order, with few other words; a live, remixed or sped-up take never stands in for
+     *    the original, or the other way round;
+     *  - the artist: one of Spotify's artists must be in the file's artist, file name or folder; a file whose artist is known and is
+     *    someone else is ruled out; one without an artist needs the length to agree instead;
+     *  - the length: within 3 s counts, more than 10 s apart rules it out (when both are known);
+     *  - the album: the same one counts a little, and decides between Spotify's copies of one song (a single and the album).
+     * A clear winner is a match; two different songs about as good, or a loose fit, go to [Matching.unsure]. Spotify's own "local
+     * files" don't count; the album stays when Spotify has none.
+     */
+    fun match(spotify: List<Song>, tracks: List<Track>): Matching {
+        val songs = spotify.filterNot { it.local }.distinctBy { Triple(it.title, it.artist, it.album) }.map(::Scored)
+        val byWord = HashMap<String, MutableList<Scored>>()
+        songs.forEach { s -> s.titles.flatten().toSet().forEach { w -> byWord.getOrPut(w) { ArrayList() } += s } }
+        val details = ArrayList<Details>()
+        val unsure = ArrayList<Unsure>()
+        val unmatched = ArrayList<Track>()
+        val used = HashSet<Scored>()
+        val fitting = LinkedHashSet<Song>()
+        var same = 0
+        for (t in tracks) {
+            val file = FileSide(t)
+            val fits = file.allWords.flatMap { byWord[it].orEmpty() }.distinct().mapNotNull { s -> score(s, file)?.let { s to it } }
+                .sortedByDescending { it.second.total }
+            if (fits.isEmpty()) { unmatched += t; continue }
+            fits.forEach { fitting += it.first.song }
+            // Spotify's copies of one song (a single and the album) aren't a choice: the album yours is on, then the length, wins.
+            val songsFit = fits.groupBy { it.first.key }.values.map { copies -> copies.maxBy { it.second.total } }.sortedByDescending { it.second.total }
+            val best = songsFit.first()
+            val runnerUp = songsFit.getOrNull(1)
+            fun detail(s: Scored) = Details(t, s.song.title, s.song.artist, s.song.album.ifBlank { t.album }, s.song.cover.ifBlank { null })
+            val clear = runnerUp == null || best.second.total - runnerUp.second.total >= 0.35
+            if (best.second.sure && clear) {
+                used += best.first
+                val d = detail(best.first)
+                if (d.title == t.title && d.artist == t.artist && d.album == t.album && d.cover == null) same++ else details += d
+            } else {
+                unsure += Unsure(t, songsFit.take(3).map { detail(it.first) })
+            }
         }
-        return tracks.mapNotNull { t ->
-            val fits = (listOf(t.title to t.artist) + fileNameParts(t.fileName)).flatMap { (title, artist) ->
-                byTitle[Match.norm(title)].orEmpty().filter { matches(it, title, artist) }
-            }.distinct()
-            val s = fits.firstOrNull { Match.norm(it.album) == Match.norm(t.album) } ?: fits.firstOrNull() ?: return@mapNotNull null
-            val d = Details(t, s.title, s.artist, s.album.ifBlank { t.album })
-            d.takeUnless { d.title == t.title && d.artist == t.artist && d.album == t.album }
-        }
+        val usedKeys = used.map { it.key }.toSet()
+        val missing = songs.filter { it.key !in usedKeys }.map { it.song }.distinctBy { it.title.lowercase() to it.artist.lowercase() }
+        return Matching(details, same, unsure, unmatched, missing, fitting.toList())
     }
 
-    /** "03 Artist - Title.m4a" -> (Title, Artist), also without the leading number ("21 Savage - …" keeps it too); none without " - ". */
+    /** How well one Spotify song fits one file; null when it's ruled out. [sure]: good enough to take without asking. */
+    private class Fit(val total: Double, val sure: Boolean)
+
+    private fun score(s: Scored, f: FileSide): Fit? {
+        // The title: the best of the file's readings, compared with Spotify's title with and without its extras.
+        var title = 0.0
+        for ((variant, fileTitle) in f.titles) {
+            if (!MetaMatch.sameVersion(s.song.title, variant)) continue
+            for (sw in s.titles) {
+                // An "Artist - Title" file name: its artist part isn't extra title words (unless the title has them too).
+                val fileWords = fileTitle - (s.artistWords - sw.toSet())
+                if (sw.isEmpty() || fileWords.isEmpty()) continue
+                val covered = sw.count { it in fileTitle }.toDouble() / sw.size
+                val extra = sw.count { it in fileWords }.toDouble() / fileWords.size
+                title = maxOf(title, if (covered < 1.0) minOf(covered, extra) * 0.8 else minOf(1.0, extra + 0.25))
+            }
+        }
+        if (title < 0.6) return null
+        // The artist: one of Spotify's artists in the file's artist tag, else in its name or folder.
+        val artist = when {
+            s.artists.any { a -> a.isNotEmpty() && a.all { it in f.artistWords } } -> 1.0
+            s.artists.any { a -> a.isNotEmpty() && a.all { it in f.nameWords } } -> 0.9
+            f.artistKnown && s.artists.flatten().none { it.length >= 3 && it in f.artistWords } -> return null // someone else's song
+            s.artists.flatten().any { it.length >= 3 && (it in f.artistWords || it in f.nameWords) } -> 0.5
+            else -> 0.0 // nothing to tell: the length has to
+        }
+        val length = if (s.song.durationMs > 0 && f.durationMs > 0) {
+            val d = kotlin.math.abs(s.song.durationMs - f.durationMs)
+            when { d <= 3_000 -> 1.0; d <= 10_000 -> 0.4; else -> return null }
+        } else -1.0
+        val album = if (f.album.isNotEmpty() && s.albumWords.isNotEmpty() &&
+            (s.albumWords.all { it in f.album } || f.album.all { it in s.albumWords })) 0.3 else 0.0
+        val sure = title >= 0.95 && (artist >= 0.9 || (artist >= 0.5 && length == 1.0) || (artist == 0.0 && length == 1.0 && title >= 1.0))
+        return Fit(title * 2 + artist + maxOf(length, 0.0) * 0.8 + album, sure)
+    }
+
+    private val feat = Regex("""\s*[(\[]\s*(?:feat|ft|featuring|with)\b\.?[^)\]]*[)\]]|\s+(?:feat|ft|featuring)\.?\s.*$""", RegexOption.IGNORE_CASE)
+    private val splitArtists = Regex("""\s*(?:,|&|\+|\s/\s|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bx\b|\band\b)\s*""", RegexOption.IGNORE_CASE)
+    private val placeholder = setOf("unknown artist", "unknown album", "various artists", "various", "")
+
+    /** Lowercase words without accents ("B-Lion" -> b, lion; "Beyoncé" -> beyonce). */
+    internal fun words(s: String): List<String> =
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("""\p{M}+"""), "").lowercase()
+            .split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() }
+
+    private class Scored(val song: Song) {
+        val key = SpotifyImport.words(song.title).joinToString(" ") + "|" + SpotifyImport.words(song.artist).joinToString(" ")
+        /** The title as Spotify writes it, without "feat." and without a " - Remastered 2011" kind of ending. */
+        val titles = listOf(song.title, song.title.replace(SpotifyImport.feat, ""), song.title.substringBefore(" - ").replace(SpotifyImport.feat, ""))
+            .map { SpotifyImport.words(it) }.distinct().filter { it.isNotEmpty() }
+        val artists = song.artist.split(SpotifyImport.splitArtists).map(::words).filter { it.isNotEmpty() }
+        val artistWords = artists.flatten().toSet()
+        val albumWords = SpotifyImport.words(song.album).toSet()
+    }
+
+    /** What a file tells: its readings of title (tags, "Artist - Title" name, the name alone), artist words, name words, album, length. */
+    private class FileSide(t: Track) {
+        val artistKnown = t.artist.trim().lowercase() !in SpotifyImport.placeholder
+        val artistWords = (if (artistKnown) SpotifyImport.words(t.artist) else emptyList()).toSet()
+        private val stem = t.fileName.substringBeforeLast('.').replace(Regex("""^\d{1,3}[\s._-]+(?=\S)"""), "")
+        val nameWords = (SpotifyImport.words(t.fileName.substringBeforeLast('.')) + SpotifyImport.words(t.folderName)).toSet() // "21 Savage - …" keeps its 21
+        val titles: List<Pair<String, Set<String>>> = buildList {
+            val cleaned = MetaMatch.cleaned(t).first
+            if (cleaned.isNotBlank()) add(cleaned to SpotifyImport.words(cleaned).toSet())
+            SpotifyImport.fileNameParts(t.fileName).forEach { (title, _) -> add(title to SpotifyImport.words(title).toSet()) }
+            if (stem.isNotBlank()) add(stem to SpotifyImport.words(stem).toSet())
+        }.distinct()
+        val allWords = titles.flatMap { it.second }.toSet()
+        val album = (if (t.album.trim().lowercase() !in SpotifyImport.placeholder) SpotifyImport.words(t.album) else emptyList()).toSet()
+        val durationMs = t.durationMs
+    }
+
+    /** "Artist - Title" read from a file name (a leading track number dropped too): (title, artist) pairs. */
     internal fun fileNameParts(fileName: String): List<Pair<String, String>> {
         val base = fileName.substringBeforeLast('.')
         return listOf(base, base.replace(Regex("""^\d{1,3}[\s._-]+(?=\S)"""), "")).distinct().mapNotNull { b ->

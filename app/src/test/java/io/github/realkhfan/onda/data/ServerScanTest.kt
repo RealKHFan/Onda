@@ -47,6 +47,10 @@ class ServerScanTest {
         Server.disconnect(ctx)
         theNewestServerWritesInTheBackground()
         Server.disconnect(ctx)
+        listsGoAsAFewRequestsWithTheirCovers()
+        Server.disconnect(ctx)
+        driveSongsBringLoudnessLyricsAndWhatTheyAre()
+        Server.disconnect(ctx)
         anUnreachableServerIsSaidToBe()
     }
 
@@ -183,6 +187,83 @@ class ServerScanTest {
             waitFor("seen") { WriteJob.state.value.running }
             waitFor("done there") { !WriteJob.state.value.running }
             assertEquals("Onda Server has written your edits into your Drive files.", WriteJob.state.value.message)
+        }
+    }
+
+    private fun listsGoAsAFewRequestsWithTheirCovers() {
+        val dir = java.nio.file.Files.createTempDirectory("lists").toFile()
+        Overrides.load(dir)
+        val picture = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + "made-up cover".toByteArray()
+        val cover = Overrides.saveOwnCover(picture)!!
+        MockOndaServer("0.1.7").use { s ->
+            var queued = 0
+            val items = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
+            s.answer = { method, q ->
+                when (method) {
+                    "ondaPutCover" -> s.ok(""","ondaCover":"${"cd".repeat(32)}"""")
+                    "ondaWriteTags", "ondaRename" -> org.json.JSONArray(q.getValue("items")).let { a ->
+                        (0 until a.length()).forEach { items += a.getJSONObject(it) }
+                        queued += a.length()
+                        s.ok(""","scanStatus":{"ondaWriting":$queued,"ondaRenaming":$queued},"ondaRefused":[{"id":"x2","message":"No."}]""")
+                    }
+                    "getScanStatus" -> { queued = 0; s.ok(""","scanStatus":{"scanning":false,"count":1,"ondaWriting":0,"ondaRenaming":0}""") }
+                    else -> null
+                }
+            }
+            connect(s)
+            assertTrue(Server.canSendLists())
+            WriteJob.pollMs = 100
+            fun t(id: String) = io.github.realkhfan.onda.core.Track(id, "", "Song $id", "Dunes", "Sand", "Dunes", 0, 0, "", null)
+            val plan = (1..300).map { io.github.realkhfan.onda.core.SpotifyImport.Details(t("srv:x$it"), "Song $it", "Dunes", "Sand", if (it == 7) cover else null) }
+            WriteJob.start(plan)
+            waitFor("handed over") { !WriteJob.state.value.running }
+            assertEquals(2, s.called("ondaWriteTags").size) // 300 files, two lists
+            assertEquals(listOf(picture.size.toString()), s.called("ondaPutCover").map { it["_bytes"] }) // the one picture, once
+            val seventh = items.first { it.getString("id") == "x7" }
+            assertEquals("cd".repeat(32) to cover, seventh.getString("cover") to seventh.getString("coverFrom"))
+            assertTrue(items.none { it.getString("id") == "x8" && it.has("cover") })
+            items.clear()
+            RenameJob.pollMs = 100
+            RenameJob.start(ctx, listOf(io.github.realkhfan.onda.core.FileNames.Rename("srv:a", "01.mp3", "Dunes - Glass.mp3"),
+                io.github.realkhfan.onda.core.FileNames.Rename("srv:b", "02.mp3", "Dunes - Late.mp3")), undoing = false)
+            waitFor("renames handed over") { !RenameJob.state.value.running }
+            assertEquals(1, s.called("ondaRename").size)
+            assertEquals(listOf("a" to "Dunes - Glass.mp3", "b" to "Dunes - Late.mp3"), items.map { it.getString("id") to it.getString("name") })
+        }
+        dir.deleteRecursively()
+    }
+
+    private fun driveSongsBringLoudnessLyricsAndWhatTheyAre() {
+        MockOndaServer("0.1.7").use { s ->
+            var listening = 0
+            s.answer = { method, q ->
+                when (method) {
+                    "search3" -> if (q["songOffset"] == "0") s.ok(""","searchResult3":{"song":[""" +
+                        """{"id":"a","title":"Track 01","artist":"Music","path":"Music/Track 01.mp3","parent":"tim","replayGain":{"trackGain":-6.5,"trackPeak":0.98},""" +
+                        """"ondaLyrics":true,"ondaTagless":true${if (listening == 0 && s.called("ondaIdentify").isNotEmpty()) ""","ondaIdentified":{"title":"Glass Harbour","artist":"Dune Choir","album":"Harbour","score":0.93}""" else ""}}]}""")
+                        else s.ok(""","searchResult3":{"song":[]}""")
+                    "getLyricsBySongId" -> s.ok(""","lyricsList":{"structuredLyrics":[{"synced":true,"line":[{"start":1000,"value":"Paper boats"},{"start":4500,"value":"Counting tiles"}]}]}""")
+                    "ondaIdentify" -> if (q["key"] == null) s.failed("Add your AcoustID key in Onda first.") else { listening = 1; s.ok(""","scanStatus":{"ondaIdentifying":1},"ondaRefused":[]""") }
+                    "getScanStatus" -> { if (listening > 0) listening--; s.ok(""","scanStatus":{"scanning":false,"count":1,"ondaIdentifying":$listening}""") }
+                    else -> null
+                }
+            }
+            connect(s)
+            // Even loudness: the server's measurement, nothing measured on the phone.
+            assertEquals(io.github.realkhfan.onda.core.R128.gainDb(-18 - -6.5, 0.98), Loudness.gainDb("srv:a", emptyList()), 0.001)
+            // Lyrics the song brings, before LRCLIB's.
+            assertEquals(listOf(1000L to "Paper boats", 4500L to "Counting tiles"), runBlocking { Server.ownLyrics("srv:a") }!!.synced.map { it.timeMs to it.text })
+            assertEquals(null, runBlocking { Server.ownLyrics("srv:nope") })
+            // Told by its sound: without a key the server says why; with one, the answer comes with the list.
+            assertEquals(listOf("a"), Subsonic.toIdentify(Server.songs.value, "tim", emptySet(), Server.PREFIX).map { it.id })
+            IdentifyJob.pollMs = 100
+            IdentifyJob.start(listOf("srv:a"), "")
+            waitFor("refused") { IdentifyJob.state.value.message != null }
+            assertEquals("Add your AcoustID key in Onda first.", IdentifyJob.state.value.message)
+            IdentifyJob.start(listOf("srv:a"), "k3y")
+            waitFor("told") { !IdentifyJob.state.value.running && Server.songs.value.firstOrNull()?.identified != null }
+            val shown = Server.toTracks(Server.songs.value, Server.config.value, 0)
+            assertEquals(listOf("Dune Choir" to "Glass Harbour"), Subsonic.identified(shown, Server.songs.value, Server.PREFIX).map { it.artist to it.title })
         }
     }
 

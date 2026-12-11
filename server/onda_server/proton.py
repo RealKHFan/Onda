@@ -17,11 +17,11 @@ IMAGES = ("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "
 
 
 class Failed(Exception):
-    """The tool failed; [signed_out] when it asks to sign in first."""
+    """The tool failed; [signed_out] when it asks to sign in first; [stop_all]: the rest of a queue would fail the same way."""
 
-    def __init__(self, message, signed_out=False):
+    def __init__(self, message, signed_out=False, stop_all=False):
         super().__init__(message)
-        self.signed_out = signed_out
+        self.signed_out, self.stop_all = signed_out, stop_all
 
 
 class Node:

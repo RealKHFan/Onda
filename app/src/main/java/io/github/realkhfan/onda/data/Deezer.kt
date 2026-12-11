@@ -41,6 +41,10 @@ object Deezer {
 
     suspend fun album(id: Long): Pair<RemoteAlbum, List<RemoteTrack>> = parseAlbum(get("/album/$id"))
 
+    /** The one recording with this ISRC code (Exportify gives it), or null. */
+    suspend fun byIsrc(isrc: String): RemoteTrack? =
+        if (!isrc.matches(Regex("[A-Z0-9]{12}"))) null else runCatching { parseTrack(get("/track/isrc:$isrc")) }.getOrNull()
+
     /** Fresh copy of one track. Preview URLs expire, so saved songs re-fetch theirs before playing. */
     suspend fun track(id: Long): RemoteTrack? = parseTrack(get("/track/$id"))
 

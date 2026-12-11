@@ -23,6 +23,7 @@ import io.github.realkhfan.onda.data.FullCopies
 import io.github.realkhfan.onda.data.Http
 import io.github.realkhfan.onda.data.ListenBrainz
 import io.github.realkhfan.onda.data.Lrclib
+import io.github.realkhfan.onda.data.DriveLists
 import io.github.realkhfan.onda.data.Overrides
 import io.github.realkhfan.onda.data.Subsonic
 import kotlinx.coroutines.CancellationException
@@ -68,6 +69,8 @@ class AppState(private val scope: CoroutineScope) {
     val canWriteTags get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.WRITE_TAGS)
     /** Onda Server takes a whole list of renames at once and works through it by itself (0.1.5 or newer). */
     val canRenameLater get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.RENAME_LATER)
+    /** Whole lists in one request, covers into files, telling songs by their sound (0.1.7). */
+    val canSendLists get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.LISTS)
     var recent by mutableStateOf(Store.recent()); private set
     var mixes by mutableStateOf(Store.mixes()); private set
     var building by mutableStateOf(setOf<Discovery.Kind>()); private set
@@ -85,6 +88,7 @@ class AppState(private val scope: CoroutineScope) {
     private val seen = java.util.concurrent.ConcurrentHashMap<String, RemoteTrack>() // filled from page loads off the UI thread
 
     init {
+        Loudness.server = serverGains(serverSongs) // from the list kept since last time
         accentState.value = androidx.compose.ui.graphics.Color(settings.accent.toInt()); Lrclib.init(Store.cache); Overrides.load(Store.data); ListenBrainz.load(Store.data)
         // Cover photos no playlist uses any more (deleted playlists, replaced photos), once per start so Undo still works.
         val used = collection.playlists.mapNotNull { it.cover }.toSet()
@@ -406,6 +410,26 @@ class AppState(private val scope: CoroutineScope) {
     fun setNormalize(on: Boolean) { update(settings.copy(normalize = on)); if (on) measureLoudness() else Loudness.stop() }
 
     /** Measures the loudness of library songs not measured yet (files directly, server songs through their download link). */
+    /**
+     * The lyrics a song brings itself, shown before LRCLIB's: your file's .lrc or its own lyrics; a Drive song's through Onda Server
+     * (when its list says it has some).
+     */
+    suspend fun ownLyrics(id: String): Lrclib.Lyrics? = withContext(Dispatchers.IO) {
+        when {
+            id.startsWith("file:") -> runCatching { FileLyrics.read(java.io.File(java.net.URI(id))) }.getOrNull()
+            id.startsWith(Navidrome.PREFIX) -> {
+                val cfg = settings.server
+                val sid = id.removePrefix(Navidrome.PREFIX)
+                if (cfg == null || serverSongs.none { it.id == sid && it.lyrics }) null
+                else runCatching { io.github.realkhfan.onda.data.OwnLyrics.fromServer(Subsonic.unwrap(Http.get(Subsonic.lyricsUrl(cfg, sid), readTimeoutMs = 30_000))) }.getOrNull()
+            }
+            else -> null
+        }
+    }
+
+    private fun serverGains(songs: List<Subsonic.Song>) =
+        songs.mapNotNull { s -> s.gain?.let { Navidrome.PREFIX + s.id to Loudness.Gain(it, s.peak ?: 1.0) } }.toMap()
+
     fun measureLoudness() {
         if (!settings.normalize) return
         val cfg = settings.server
@@ -691,7 +715,7 @@ class AppState(private val scope: CoroutineScope) {
         update(next)
         accentState.value = androidx.compose.ui.graphics.Color(next.accent.toInt())
         if (next.server != s.server) {
-            serverSongs = emptyList(); serverPlaylists = emptyList()
+            serverSongs = emptyList(); serverPlaylists = emptyList(); Loudness.server = emptyMap()
             Store.saveServerSongs(emptyList()); Store.saveServerPlaylists(emptyList())
             sync() // the new server's songs (nothing when it was removed)
         }
@@ -855,7 +879,13 @@ class AppState(private val scope: CoroutineScope) {
             val cfg = settings.server
             val later = canRenameLater
             val sent = ArrayList<FileNames.Rename>()
-            if (cfg != null) for (p in drive) {
+            if (cfg != null && later && canSendLists) { // 0.1.7: a few lists instead of a request per file
+                val notTaken = withContext(Dispatchers.IO) {
+                    DriveLists.send(cfg, "ondaRename", drive.map { org.json.JSONObject().put("id", it.id.removePrefix(Navidrome.PREFIX)).put("name", it.to) })
+                }.map { Navidrome.PREFIX + it }.toSet()
+                sent += drive.filter { it.id !in notTaken }
+                progress(drive.size, onServer = sent.size)
+            } else if (cfg != null) for (p in drive) {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching { Subsonic.unwrap(Http.get(Subsonic.renameUrl(cfg, p.id.removePrefix(Navidrome.PREFIX), p.to, later), readTimeoutMs = if (later) 30_000 else 120_000)) }.isSuccess
                 }
@@ -926,6 +956,53 @@ class AppState(private val scope: CoroutineScope) {
         return null
     }
 
+    /** "Identify songs by their sound" while Onda Server listens; [identifyNote]: how the last round went. */
+    var identifying by mutableStateOf<Progress?>(null); private set
+    var identifyNote by mutableStateOf<String?>(null); private set
+
+    /** Your Drive songs whose tags don't name them (not edited by you, not asked about yet), as Onda shows them. */
+    val toIdentify: List<Track> get() {
+        val user = settings.server?.user ?: return emptyList()
+        val shown = library.associateBy { it.id }
+        return Subsonic.toIdentify(serverSongs, user, Overrides.meta.value.keys, Navidrome.PREFIX).mapNotNull { shown[Navidrome.PREFIX + it.id] }
+    }
+
+    /** AcoustID's answers that differ from what Onda shows. */
+    val identified: List<io.github.realkhfan.onda.core.SpotifyImport.Details> get() = Subsonic.identified(library, serverSongs, Navidrome.PREFIX)
+
+    /** Onda Server fingerprints [ids] and asks AcoustID which recordings they are, with your [key] (kept there; blank: its own). */
+    fun identify(ids: List<String>, key: String) {
+        val cfg = settings.server ?: return
+        if (identifying != null || ids.isEmpty()) return
+        identifying = Progress(0, ids.size, ids.size)
+        identifyNote = null
+        launch {
+            try {
+                val refused = withContext(Dispatchers.IO) { DriveLists.identify(cfg, ids.map { it.removePrefix(Navidrome.PREFIX) }, key.trim().ifEmpty { null }) }
+                if (refused != null) { identifyNote = refused; return@launch }
+                followIdentify(cfg)
+            } finally { identifying = null }
+        }
+    }
+
+    /** "Not right": AcoustID's answers for [ids] are dropped, so they aren't offered again. */
+    fun forgetIdentified(ids: List<String>) {
+        val cfg = settings.server ?: return
+        launch { withContext(Dispatchers.IO) { DriveLists.identify(cfg, ids.map { it.removePrefix(Navidrome.PREFIX) }, null, forget = true) }; syncAndWait() }
+    }
+
+    private suspend fun followIdentify(cfg: Subsonic.Config) {
+        val stuck = waitForQueue(cfg, { it.identifying }) { n -> identifying = identifying?.copy(onServer = n) }
+        val st = serverStatus(cfg)
+        syncAndWait()
+        val left = identifying?.onServer ?: 0
+        identifyNote = listOfNotNull(
+            "Onda Server still listens to $left songs.".takeIf { left > 0 },
+            (st?.identifyProblem ?: stuck)?.let { "Stopped: $it" },
+            "${st?.identifyFailed} couldn't be fingerprinted or looked up.".takeIf { (st?.identifyFailed ?: 0) > 0 && st?.identifyProblem == null },
+        ).joinToString(" ").ifEmpty { "Done: the songs AcoustID knows are listed below." }
+    }
+
     /** Shows renames and writes Onda Server still works through (from the phone, or before Onda was closed) until they're done. */
     fun watchServerQueues() {
         val cfg = settings.server ?: return
@@ -938,6 +1015,10 @@ class AppState(private val scope: CoroutineScope) {
                     syncAndWait()
                     renameNote = renaming?.onServer?.takeIf { it > 0 }?.let { "Onda Server still renames $it in your Drive" + (stuck?.let { p -> " once this is solved: $p" } ?: ".") }
                 } finally { renaming = null }
+            }
+            if (canSendLists && st.identifying > 0 && identifying == null) launch {
+                identifying = Progress(st.identifying, st.identifying, st.identifying)
+                try { followIdentify(cfg) } finally { identifying = null }
             }
             if (canWriteTags && st.writing > 0 && writing == null) launch {
                 writing = Progress(st.writing, st.writing, st.writing)
@@ -980,7 +1061,11 @@ class AppState(private val scope: CoroutineScope) {
      */
     val toWrite: List<io.github.realkhfan.onda.core.SpotifyImport.Details> get() {
         val drive = settings.server?.takeIf { canWriteTags }?.let { Subsonic.driveFiles(serverTracks, serverSongs, it.user, Navidrome.PREFIX) }.orEmpty()
-        return Overrides.toWrite(local.filter { it.id.startsWith("file:") } + drive, Overrides.meta.value) // the newest edits, also right after one
+        // A cover counts until the file holds it: the server's list says so for Drive songs, this PC remembers what it wrote into yours.
+        val held = serverSongs.associate { Navidrome.PREFIX + it.id to it.coverFrom }
+        return Overrides.toWrite(local.filter { it.id.startsWith("file:") } + drive, Overrides.meta.value) { t ->  // the newest edits, also right after one
+            if (t.id.startsWith(Navidrome.PREFIX)) held[t.id] else Overrides.writtenCover(t.id)
+        }
     }
 
     /** [drive]: Proton Drive files whose new details Onda Server's list shows; [failed]: titles that kept their details. */
@@ -1010,7 +1095,9 @@ class AppState(private val scope: CoroutineScope) {
             for (c in files) {
                 val ok = withContext(Dispatchers.IO) {
                     val f = runCatching { java.io.File(java.net.URI(c.from.id)) }.getOrNull()
-                    if (f == null || !TagWriter.write(f, c.title, c.artist, c.album)) return@withContext false
+                    val picture = c.cover?.let(DriveLists::picture)
+                    if (f == null || !TagWriter.write(f, c.title, c.artist, c.album, picture)) return@withContext false
+                    if (picture != null) Overrides.coverWritten(c.from.id, c.cover!!)
                     dir?.let { copyOf(f.absoluteFile, roots, it) }?.takeIf { it.isFile }?.let { copy ->
                         // Whole first, then in its place, as the copy folder always does: a backup never sees half a song.
                         val part = java.io.File(copy.parentFile, ".${copy.name}.part")
@@ -1027,7 +1114,13 @@ class AppState(private val scope: CoroutineScope) {
             if (here > 0) rescanNow()
             val cfg = settings.server
             val sent = ArrayList<io.github.realkhfan.onda.core.SpotifyImport.Details>()
-            if (cfg != null) for (c in drive) {
+            if (cfg != null && canSendLists) { // 0.1.7: a few lists (covers first) instead of a request per file
+                val notTaken = withContext(Dispatchers.IO) {
+                    DriveLists.send(cfg, "ondaWriteTags", DriveLists.writeItems(cfg, drive, Navidrome.PREFIX))
+                }.map { Navidrome.PREFIX + it }.toSet()
+                sent += drive.filter { it.from.id !in notTaken }
+                writing = writing?.let { it.copy(done = it.done + drive.size, onServer = sent.size) }
+            } else if (cfg != null) for (c in drive) {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching { Subsonic.unwrap(Http.get(Subsonic.writeTagsUrl(cfg, c.from.id.removePrefix(Navidrome.PREFIX), c.title, c.artist, c.album), readTimeoutMs = 30_000)) }.isSuccess
                 }
@@ -1239,7 +1332,7 @@ class AppState(private val scope: CoroutineScope) {
 
     fun disconnect() {
         update(settings.copy(server = null))
-        serverSongs = emptyList(); serverPlaylists = emptyList(); markOnda(false)
+        serverSongs = emptyList(); serverPlaylists = emptyList(); Loudness.server = emptyMap(); markOnda(false)
         Store.saveServerSongs(emptyList()); Store.saveServerPlaylists(emptyList())
     }
 
@@ -1256,6 +1349,7 @@ class AppState(private val scope: CoroutineScope) {
                 markOnda(Subsonic.isOnda(ping), Subsonic.serverVersion(ping))
                 val songs = Navidrome.songs(cfg)
                 serverSongs = songs
+                Loudness.server = serverGains(songs)
                 withContext(Dispatchers.IO) { Store.saveServerSongs(songs) }
                 val lists = Navidrome.playlists(cfg)
                 serverPlaylists = lists

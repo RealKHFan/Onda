@@ -163,6 +163,7 @@ class Hub:
                     continue
             if self._status[name]["proton"] == "connected":
                 self.library(name).start_renames()  # renames left over (a restart, Proton signed out for a while)
+                self.library(name).start_identify()
             if self._status[name]["proton"] == "connected" and self.store.settings(name)["folders"]:
                 lib = self.library(name)
                 if time.time() - lib.scanned > SCAN_EVERY:

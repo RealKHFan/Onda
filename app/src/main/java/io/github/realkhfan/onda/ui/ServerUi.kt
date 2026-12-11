@@ -110,9 +110,10 @@ internal fun ServerSection() {
                 if (Subsonic.atLeast(version, Subsonic.SCAN_AND_RENAME)) OutlinedButton(onClick = { Server.scanNow() }, enabled = !scanning) {
                     Text(if (scanning) "Checking Proton Drive…" else "Check Proton Drive now")
                 }
-                if (version.isNotEmpty() && !Subsonic.atLeast(version, Subsonic.WRITE_TAGS)) Text(
-                    "Update Onda Server to ${Subsonic.WRITE_TAGS} or newer: it renames your Drive files and writes your edits into them in " +
-                        "the background (also when Onda is closed) and checks Proton Drive on request. In CasaOS, pull " +
+                if (version.isNotEmpty() && !Subsonic.atLeast(version, Subsonic.LISTS)) Text(
+                    "Update Onda Server to ${Subsonic.LISTS} or newer: it renames your Drive files and writes your edits and covers into them in " +
+                        "the background (also when Onda is closed), evens out their loudness, finds their lyrics and tells songs by their sound. " +
+                        "In CasaOS, pull " +
                         "ghcr.io/realkhfan/onda-server:latest and recreate the app.",
                     color = TextDim, fontSize = 12.sp,
                 )

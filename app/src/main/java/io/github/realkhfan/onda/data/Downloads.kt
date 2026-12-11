@@ -44,8 +44,11 @@ import java.net.URL
  */
 object Downloads {
 
-    /** [replaces]: the server song's id, so playlists and likes move to the file once it's saved. */
-    data class Item(val title: String, val artist: String, val url: String, val ext: String?, val replaces: String? = null)
+    /**
+     * [replaces]: the server song's id, so playlists and likes move to the file once it's saved. [offline]: a Drive song kept for a
+     * playlist you listen to offline (its server id): saved in Onda's own storage instead, and nothing moves.
+     */
+    data class Item(val title: String, val artist: String, val url: String, val ext: String?, val replaces: String? = null, val offline: String? = null)
 
     data class State(
         val running: Boolean = false, val done: Int = 0, val total: Int = 0, val failed: Int = 0, val current: String? = null,
@@ -63,6 +66,7 @@ object Downloads {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
     private val queue = ArrayDeque<Item>() // touched on the main thread only
+    private var intoFolder = false // the last run saved files into "Onda downloads" (not only songs kept offline)
     private var pendingFile: File? = null
 
     /** Unfinished downloads are kept on disk, so a closed app, a lost connection or Android's daily limit loses nothing. */
@@ -70,7 +74,7 @@ object Downloads {
         val f = pendingFile ?: return
         runCatching {
             val arr = JSONArray(queue.map {
-                JSONObject().put("t", it.title).put("a", it.artist).put("u", it.url).put("e", it.ext).put("r", it.replaces)
+                JSONObject().put("t", it.title).put("a", it.artist).put("u", it.url).put("e", it.ext).put("r", it.replaces).put("o", it.offline)
             })
             File(f.path + ".tmp").apply { writeText(arr.toString()) }.renameTo(f)
         }
@@ -83,7 +87,10 @@ object Downloads {
         val saved = runCatching {
             val arr = JSONArray(pendingFile!!.readText())
             (0 until arr.length()).map { i ->
-                arr.getJSONObject(i).let { Item(it.getString("t"), it.getString("a"), it.getString("u"), it.optString("e").ifBlank { null }, it.optString("r").ifBlank { null }) }
+                arr.getJSONObject(i).let {
+                    Item(it.getString("t"), it.getString("a"), it.getString("u"), it.optString("e").ifBlank { null }, it.optString("r").ifBlank { null },
+                        it.optString("o").ifBlank { null })
+                }
             }
         }.getOrDefault(emptyList())
         if (saved.isNotEmpty()) start(context, saved)
@@ -107,7 +114,7 @@ object Downloads {
     /** Starts (or extends) the downloads; returns why not when it can't. */
     fun start(context: Context, items: List<Item>): String? {
         if (items.isEmpty()) return "Nothing here can be downloaded."
-        if (targetFolder(context) == null) return "Add a music folder first (Settings → Music folders), so downloads have a place to go."
+        if (items.any { it.offline == null } && targetFolder(context) == null) return "Add a music folder first (Settings → Music folders), so downloads have a place to go."
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val fromPc = items.all { it.url.startsWith(io.github.realkhfan.onda.player.LinkDataSource.SCHEME + ":") }
         if (!fromPc && !Prefs.mobileDownloads(context) && cm.isActiveNetworkMetered) {
@@ -127,10 +134,14 @@ object Downloads {
     internal suspend fun run(service: Service) {
         val ctx = service.applicationContext
         val moved = HashMap<String, String>()
+        var savedFiles = false
         try {
-            val tree = targetFolder(ctx)?.let(Uri::parse) ?: throw IOException("No writable music folder")
-            val dir = withContext(Dispatchers.IO) { downloadDir(ctx, tree) }
-            val existing = withContext(Dispatchers.IO) { names(ctx, tree, dir) }
+            // The music folder only when a song goes there (offline songs go to Onda's own storage).
+            val folder by lazy {
+                val tree = targetFolder(ctx)?.let(Uri::parse) ?: throw IOException("No writable music folder")
+                val dir = downloadDir(ctx, tree)
+                Triple(tree, dir, names(ctx, tree, dir))
+            }
             outer@ while (queue.isNotEmpty()) {
                 val item = queue.first()
                 _state.value = _state.value.copy(current = item.title)
@@ -138,8 +149,13 @@ object Downloads {
                 var attempt = 0
                 while (true) {
                     try {
-                        val saved = withContext(Dispatchers.IO) { save(ctx, tree, dir, item, existing) }
-                        if (saved != null && item.replaces != null) moved[item.replaces] = saved
+                        if (item.offline != null) withContext(Dispatchers.IO) { saveOffline(item) }
+                        else {
+                            val (tree, dir, existing) = withContext(Dispatchers.IO) { folder }
+                            val saved = withContext(Dispatchers.IO) { save(ctx, tree, dir, item, existing) }
+                            savedFiles = true
+                            if (saved != null && item.replaces != null) moved[item.replaces] = saved
+                        }
                         break
                     } catch (e: CancellationException) {
                         throw e
@@ -167,10 +183,12 @@ object Downloads {
             persist()
         } finally {
             // Whatever is left (paused, cancelled, Android's time limit) stays on disk for next time.
+            intoFolder = savedFiles
             queue.clear()
             _state.value = _state.value.copy(running = false, current = null)
             notify(ctx, progress = false)
         }
+        if (!savedFiles) return
         MusicLibrary.rescan(ctx)
         // After the scan has found the files: playlists, likes and history that held the server copy move to them.
         PlaylistStore.migrateIds(moved)
@@ -238,6 +256,32 @@ object Downloads {
         }
     }
 
+    /** A Drive song kept for listening offline: into Onda's own storage, whole first (.part), then in its place. */
+    private fun saveOffline(item: Item) {
+        val id = item.offline ?: return
+        val f = Offline.target(id, item.ext.orEmpty()) ?: throw Permanent("No storage")
+        val part = File(f.path + ".part")
+        val conn = URL(item.url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 30_000
+        conn.setRequestProperty("User-Agent", "Onda")
+        try {
+            val code = conn.responseCode
+            if (code in 400..499) throw Permanent("HTTP $code")
+            if (code !in 200..299) throw IOException("HTTP $code")
+            val type = conn.contentType.orEmpty()
+            if ("json" in type || "xml" in type || type.startsWith("text/")) throw Permanent("Not audio: $type") // a refusal, never a song
+            part.outputStream().use { out -> conn.inputStream.use { it.copyTo(out, 64 * 1024) } }
+            if (!part.renameTo(f)) throw IOException("Can't keep the file")
+            Offline.added(id, f)
+        } catch (e: Exception) {
+            part.delete()
+            throw e
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** The song's file from your PC, in encrypted pieces over the link. */
     private fun saveFromPc(ctx: Context, tree: Uri, dir: Uri, item: Item, existing: MutableSet<String>): String? {
         val song = io.github.realkhfan.onda.player.LinkDataSource.songOf(Uri.parse(item.url)) ?: throw Permanent("Bad song")
@@ -281,7 +325,7 @@ object Downloads {
         } else {
             val ok = s.done - s.failed
             b.setContentTitle(if (s.failed == 0) "Downloaded $ok songs" else "Downloaded $ok songs, ${s.failed} failed")
-                .setContentText("They're in your library, in “$FOLDER”.").setAutoCancel(true).build()
+                .setContentText(if (intoFolder) "They're in your library, in “$FOLDER”." else "They play without a connection.").setAutoCancel(true).build()
         }
     }
 

@@ -69,8 +69,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -407,7 +409,8 @@ private fun LyricsPanel(player: PlayerState, posMs: Long, tint: Color, onClose: 
         if (player.isPreview) return@LaunchedEffect
         load = try {
             if (pick.first > 0) Lrclib.byId(pick.first)?.let { LyricsLoad.Ready(it) } ?: LyricsLoad.Failed
-            else LyricsLoad.Ready(Lrclib.get(player.title, player.artist, player.album, (player.durationMs / 1000).toInt()))
+            else (ownLyrics(ctx, player.currentId) ?: Lrclib.get(player.title, player.artist, player.album, (player.durationMs / 1000).toInt()))
+                .let { LyricsLoad.Ready(it) }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -469,6 +472,38 @@ private fun LyricsPanel(player: PlayerState, posMs: Long, tint: Color, onClose: 
         onPick = { setPick(it, pick.second); choosing = false }, onDismiss = { choosing = false })
 }
 
+/**
+ * The lyrics a song brings itself, before LRCLIB's: a Drive song's from Onda Server; your file's .lrc next to it (same name), in
+ * the folders Onda may read. (The phone can't read lyrics kept inside files; your PC can.)
+ */
+internal suspend fun ownLyrics(ctx: android.content.Context, id: String?): Lrclib.Lyrics? = when {
+    id == null -> null
+    id.startsWith(io.github.realkhfan.onda.data.Server.PREFIX) -> io.github.realkhfan.onda.data.Server.ownLyrics(id)
+    id.startsWith("content:") -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            val doc = android.net.Uri.parse(id)
+            val docId = android.provider.DocumentsContract.getDocumentId(doc)
+            val name = docId.substringAfterLast('/').substringAfterLast(':')
+            val lrc = io.github.realkhfan.onda.data.Renamer.sibling(docId, io.github.realkhfan.onda.data.OwnLyrics.lrcName(name)) ?: return@runCatching null
+            ctx.contentResolver.openInputStream(android.provider.DocumentsContract.buildDocumentUriUsingTree(doc, lrc))?.use { input ->
+                io.github.realkhfan.onda.data.OwnLyrics.from(String(readAtMost(input, io.github.realkhfan.onda.data.OwnLyrics.MAX_BYTES), Charsets.UTF_8))
+            }
+        }.getOrNull()
+    }
+    else -> null
+}
+
+private fun readAtMost(input: java.io.InputStream, max: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    while (out.size() < max) {
+        val n = input.read(buf, 0, minOf(buf.size, max - out.size()))
+        if (n < 0) break
+        out.write(buf, 0, n)
+    }
+    return out.toByteArray()
+}
+
 /** Every version LRCLIB has: pick the one that fits (the length helps). */
 @Composable
 private fun LyricsChoiceDialog(title0: String, artist0: String, durMs: Long, picked: Long, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
@@ -513,12 +548,32 @@ private fun Note(text: String) {
     Text(text, color = Dim, fontSize = 16.sp, modifier = Modifier.padding(top = 24.dp))
 }
 
+internal const val LYRICS_RESUME_MS = 4_000L
+
 @Composable
-private fun SyncedLyrics(lines: List<io.github.realkhfan.onda.core.LyricLine>, posMs: Long, scale: Float, onSeek: (Long) -> Unit) {
+internal fun SyncedLyrics(lines: List<io.github.realkhfan.onda.core.LyricLine>, posMs: Long, scale: Float, onSeek: (Long) -> Unit) {
     val current = Lrc.indexAt(lines, posMs + 250) // light the line a moment early, as it starts
     val listState = rememberLazyListState()
-    LaunchedEffect(current) { if (current >= 0) listState.animateScrollToItem((current - 2).coerceAtLeast(0)) }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+    // The sung line is followed, until you scroll yourself (up or down alike): then the lyrics stay where you put them, and
+    // follow again 4 s after you let go, or at once when you tap a line.
+    var yours by remember { mutableIntStateOf(0) } // counts your scrolls since the lyrics last followed; 0: following
+    val gliding = remember { booleanArrayOf(false) } // Onda's own scrolling to the sung line, which comes through here too
+    val yourScroll = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): Offset {
+                if (!gliding[0]) yours++
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(yours) { if (yours > 0) { kotlinx.coroutines.delay(LYRICS_RESUME_MS); yours = 0 } } // counted from your last scroll
+    val following = yours == 0
+    LaunchedEffect(current, following) {
+        if (!following || current < 0) return@LaunchedEffect
+        gliding[0] = true
+        try { listState.animateScrollToItem((current - 2).coerceAtLeast(0)) } finally { gliding[0] = false }
+    }
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(yourScroll).testTag("lyrics")) {
         itemsIndexed(lines) { i, line ->
             // The line being sung grows; the size eases between lines so the jump isn't jarring.
             val size by animateFloatAsState((if (i == current) 30f else 21f) * scale, tween(250), label = "lyricSize")
@@ -532,7 +587,7 @@ private fun SyncedLyrics(lines: List<io.github.realkhfan.onda.core.LyricLine>, p
                 fontSize = size.sp,
                 lineHeight = (size * 1.3f).sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.fillMaxWidth().clickable { onSeek(line.timeMs) }.padding(vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().clickable { yours = 0; onSeek(line.timeMs) }.padding(vertical = 8.dp),
             )
         }
     }

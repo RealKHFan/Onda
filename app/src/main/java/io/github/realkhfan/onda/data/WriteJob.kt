@@ -31,7 +31,11 @@ object WriteJob {
         _state.value = State(running = true, total = plan.size)
         scope.launch {
             val sent = ArrayList<SpotifyImport.Details>()
-            for (d in plan) {
+            if (Server.canSendLists()) { // 0.1.7: a few lists (covers first) instead of a request per file
+                val notTaken = Server.writeList(plan) { n -> _state.update { it.copy(sent = it.sent + n) } }
+                sent += plan.filter { it.from.id !in notTaken }
+                _state.update { it.copy(onServer = sent.size) }
+            } else for (d in plan) {
                 if (Server.writeTags(d.from.id, d.title, d.artist, d.album)) sent += d
                 _state.update { it.copy(sent = it.sent + 1, onServer = sent.size) }
             }

@@ -56,12 +56,28 @@ object Overrides {
             } ?: t
         }
 
-    /** Songs whose details you edited and whose file says something else ([raw]: as the files say), to write into the files. */
-    fun toWrite(raw: List<Track>, meta: Map<String, Meta> = _meta.value): List<io.github.realkhfan.onda.core.SpotifyImport.Details> =
-        raw.mapNotNull { t ->
-            meta[t.id]?.takeIf { m -> differs(m.title, t.title) || differs(m.artist, t.artist) || differs(m.album, t.album) }
-                ?.let { m -> io.github.realkhfan.onda.core.SpotifyImport.Details(t, m.title, m.artist, m.album) }
-        }
+    /**
+     * Songs whose details you edited and whose file says something else ([raw]: as the files say), to write into the files. A cover
+     * you gave a song (a link or your own picture) counts until the file holds it: [coverIn] says which cover a file holds (Onda
+     * Server's list for Drive songs; for your files, what this device wrote).
+     */
+    fun toWrite(raw: List<Track>, meta: Map<String, Meta> = _meta.value, coverIn: (Track) -> String? = { _writtenCovers[it.id] }):
+        List<io.github.realkhfan.onda.core.SpotifyImport.Details> = raw.mapNotNull { t ->
+        val m = meta[t.id] ?: return@mapNotNull null
+        val cover = m.cover?.takeIf { (it.startsWith(OWN_COVER) || it.startsWith("https://")) && it != coverIn(t) }
+        if (cover == null && !(differs(m.title, t.title) || differs(m.artist, t.artist) || differs(m.album, t.album))) null
+        else io.github.realkhfan.onda.core.SpotifyImport.Details(t, m.title, m.artist, m.album, cover)
+    }
+
+    /** Covers written into your own files on this device (song id -> the edit's cover), so they aren't offered again. */
+    private var _writtenCovers: Map<String, String> = emptyMap()
+
+    fun writtenCover(id: String): String? = _writtenCovers[id]
+
+    fun coverWritten(id: String, cover: String) {
+        _writtenCovers = _writtenCovers + (id to cover)
+        write()
+    }
 
     /** "Unknown album" in your edit is never written into a file, so it doesn't count as something to write. */
     private fun differs(edit: String, file: String) = edit != file && !Subsonic.placeholder(edit)
@@ -141,7 +157,8 @@ object Overrides {
     }
 
     /**
-     * Many songs' title, artist and album at once (one save), e.g. from your Spotify export; covers and Deezer links stay.
+     * Many songs' title, artist and album at once (one save), e.g. from your Spotify export, with its cover where the song has no
+     * cover of yours yet; Deezer links stay.
      * Returns each song's edit before, for [putBack] (null: it had none).
      */
     fun editMany(changes: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): Map<String, Meta?> {
@@ -150,7 +167,7 @@ object Overrides {
         val at = now()
         _meta.value = _meta.value + changes.associate { c ->
             val old = _meta.value[c.from.id]
-            c.from.id to Meta(c.title, c.artist, c.album, old?.cover, old?.deezerId ?: 0, at)
+            c.from.id to Meta(c.title, c.artist, c.album, old?.cover ?: c.cover, old?.deezerId ?: 0, at) // a cover you chose stays
         }
         _reviewed.value = _reviewed.value + changes.map { it.from.id }
         _restored.value = _restored.value - changes.map { it.from.id }.toSet()
@@ -179,6 +196,7 @@ object Overrides {
         _meta.value = _meta.value.mapKeys { (k, _) -> map[k] ?: k }
         _reviewed.value = _reviewed.value.map { map[it] ?: it }.toSet()
         _restored.value = _restored.value.mapKeys { (k, _) -> map[k] ?: k }
+        _writtenCovers = _writtenCovers.mapKeys { (k, _) -> map[k] ?: k }
         write()
     }
 
@@ -296,6 +314,7 @@ object Overrides {
             }.orEmpty()
             val ap = root.optJSONObject("artistPics") ?: JSONObject()
             _artistPics.value = ap.keys().asSequence().associateWith { ap.getString(it) }
+            _writtenCovers = root.optJSONObject("writtenCovers")?.let { o -> o.keys().asSequence().associateWith { o.getString(it) } }.orEmpty()
         } catch (_: Throwable) {
             // Keep the unreadable file aside so the next save can't silently wipe the user's matches.
             runCatching { f.copyTo(File(f.path + ".bad"), overwrite = true) }
@@ -318,6 +337,7 @@ object Overrides {
                 .put("restored", JSONObject(_restored.value as Map<*, *>))
                 .put("names", JSONObject().apply { _names.value.forEach { (k, n) -> put(k, JSONObject().put("n", n.stem).put("al", n.album).put("at", n.at)) } })
                 .put("artistPics", ap)
+                .put("writtenCovers", JSONObject(_writtenCovers as Map<*, *>))
             // Temp file + rename, so a crash mid-write never leaves a half-written file.
             val tmp = File(f.path + ".tmp")
             tmp.writeText(root.toString())

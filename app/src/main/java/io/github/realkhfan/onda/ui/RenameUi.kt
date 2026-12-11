@@ -2,6 +2,7 @@ package io.github.realkhfan.onda.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,9 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,10 +37,12 @@ import io.github.realkhfan.onda.core.FileNames
 import io.github.realkhfan.onda.core.SpotifyImport
 import io.github.realkhfan.onda.data.Overrides
 import io.github.realkhfan.onda.core.Track
+import io.github.realkhfan.onda.data.IdentifyJob
 import io.github.realkhfan.onda.data.RenameJob
 import io.github.realkhfan.onda.data.WriteJob
 import io.github.realkhfan.onda.data.Renamer
 import io.github.realkhfan.onda.data.Server
+import io.github.realkhfan.onda.data.SpotifyMatch
 
 /**
  * "Rename files": shows every change (old -> new) before anything happens. Uses the tags as shown in Onda,
@@ -125,51 +131,117 @@ internal fun RenameScreen(
  * album. They become edits like any other (the files stay as they are), all at once; Undo puts back what was there.
  */
 @Composable
-internal fun SpotifyDetailsScreen(plan: List<SpotifyImport.Details>, onBack: () -> Unit, onRename: () -> Unit, onWrite: () -> Unit = {}) {
-    var selected by remember(plan) { mutableStateOf(plan.map { it.from.id }.toSet()) }
+internal fun SpotifyDetailsScreen(onBack: () -> Unit, onRename: () -> Unit, onWrite: () -> Unit, onExport: (String, String) -> Unit) {
+    val st by SpotifyMatch.state.collectAsState()
+    val m = st.result
+    var selected by remember(m) { mutableStateOf(m?.details.orEmpty().map { it.from.id }.toSet()) }
+    var picks by remember(m) { mutableStateOf<Map<String, SpotifyImport.Details>>(emptyMap()) }
     var undo by remember { mutableStateOf<Map<String, Overrides.Meta?>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    val chosen = m?.details.orEmpty().filter { it.from.id in selected } + picks.values
     Column(Modifier.fillMaxSize()) {
         BackTopBar("Details from Spotify", onBack)
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "Your songs found in your Spotify export, with the title, artist and album they have there. Onda shows them like any " +
-                    "edit; the files stay as they are (⋮ → Restore original tags undoes one song).",
+                "Your songs found in your Spotify export (by title words, artist, length and album), with the title, artist, album and " +
+                    "cover they have there. Onda shows them like any edit; the files stay as they are until you write them.",
                 color = TextDim, fontSize = 13.sp,
             )
+            if (st.running) {
+                Text(if (st.total == 0) "Matching your songs…" else "Looking up lengths and covers on Deezer: ${st.done} of ${st.total}… " +
+                    "You can leave this screen.", color = TextMain, fontSize = 13.sp)
+                LinearProgressIndicator(progress = { if (st.total == 0) 0f else st.done.toFloat() / st.total }, Modifier.fillMaxWidth(), color = Accent)
+            }
+            m?.let {
+                Text(listOfNotNull("${it.details.size} to change", "${it.same} already the same".takeIf { _ -> it.same > 0 },
+                    "${it.unsure.size} to pick".takeIf { _ -> it.unsure.isNotEmpty() }, "${it.unmatched.size} not found".takeIf { _ -> it.unmatched.isNotEmpty() })
+                    .joinToString(" · "), color = TextMain, fontSize = 13.sp)
+            }
             message?.let { Text(it, color = TextMain, fontSize = 13.sp) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 val u = undo
-                if (u == null && plan.isNotEmpty()) Button(onClick = {
-                    val chosen = plan.filter { it.from.id in selected }
+                if (u == null && m != null && (m.details.isNotEmpty() || m.unsure.isNotEmpty())) Button(onClick = {
                     undo = Overrides.editMany(chosen)
                     message = "Spotify's details are on ${songCount(chosen.size)}."
-                }, enabled = selected.isNotEmpty()) { Text("Use for ${songCount(selected.size)}") }
+                }, enabled = chosen.isNotEmpty()) { Text("Use for ${songCount(chosen.size)}") }
                 if (u != null) {
                     OutlinedButton(onClick = { Overrides.putBack(u); undo = null; message = "Put back the details from before." }) { Text("Undo") }
                     Button(onClick = onRename) { Text("Rename files") }
                     OutlinedButton(onClick = onWrite) { Text("Into files") }
                 }
             }
-            if (plan.isEmpty()) {
-                Text("Nothing to change: your songs already have Spotify's details, or none of them is in this export.",
-                    color = TextDim, modifier = Modifier.padding(vertical = 16.dp))
-            }
         }
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
-            items(plan, key = { it.from.id }) { d ->
+            if (m == null) return@LazyColumn
+            items(m.details, key = { it.from.id }) { d ->
                 DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id }
+            }
+            if (m.unsure.isNotEmpty()) {
+                item { SectionTitle("Pick the right one (${m.unsure.size})", "Each of these fits more than one Spotify song, or only loosely.") }
+                items(m.unsure, key = { "u:" + it.from.id }) { u ->
+                    UnsureRow(u, picks[u.from.id], undo == null) { d -> picks = if (d == null) picks - u.from.id else picks + (u.from.id to d) }
+                }
+            }
+            if (m.unmatched.isNotEmpty()) {
+                item {
+                    SectionTitle("Not found in this export (${m.unmatched.size})", "No Spotify song fits these files.") {
+                        onExport("Not found in Spotify.txt", m.unmatched.joinToString("\n") { it.fileName.ifEmpty { "${it.artist} - ${it.title}" } })
+                    }
+                }
+                items(m.unmatched, key = { "n:" + it.id }) { t ->
+                    Text(t.fileName.ifEmpty { "${t.artist} - ${t.title}" }, color = TextDim, fontSize = 13.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(16.dp, 4.dp))
+                }
+            }
+            if (m.missing.isNotEmpty()) {
+                item {
+                    SectionTitle("In Spotify, not in your files (${m.missing.size})", "Songs of the export none of your files is.") {
+                        onExport("Spotify songs you don't have.txt", m.missing.joinToString("\n") { "${it.artist} - ${it.title}" })
+                    }
+                }
+                items(m.missing, key = { "m:" + it.artist + "|" + it.title + "|" + it.album }) { s ->
+                    Text("${s.artist} - ${s.title}", color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(16.dp, 4.dp))
+                }
             }
         }
     }
 }
 
-/** One song in a list of changed details: what it was (struck through), what it becomes, ticked to take part. */
+@Composable
+private fun SectionTitle(title: String, note: String, onExport: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(16.dp, 16.dp, 8.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = TextMain, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 15.sp)
+            Text(note, color = TextDim, fontSize = 12.sp)
+        }
+        onExport?.let { TextButton(onClick = it) { Text("Export .txt", color = Accent) } }
+    }
+}
+
+/** A file Onda isn't sure about: its details now, and Spotify's candidates to pick from (or none). */
+@Composable
+private fun UnsureRow(u: SpotifyImport.Unsure, picked: SpotifyImport.Details?, enabled: Boolean, onPick: (SpotifyImport.Details?) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(16.dp, 6.dp)) {
+        Text(u.from.fileName.ifEmpty { "${u.from.artist} - ${u.from.title}" }, color = TextMain, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        (u.options.map { it as SpotifyImport.Details? } + null).forEach { d ->
+            Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onPick(d) }.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = picked == d, onClick = { onPick(d) }, enabled = enabled, colors = RadioButtonDefaults.colors(selectedColor = Accent))
+                if (d != null) Art(d.cover, 36.dp)
+                Text(d?.let { "${it.artist} - ${it.title} · ${it.album}" } ?: "None of these", color = if (d == null) TextDim else TextMain,
+                    fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+}
+
+/** One song in a list of changed details: what it was (struck through), what it becomes (with its new cover), ticked to take part. */
 @Composable
 private fun DetailsRow(d: SpotifyImport.Details, on: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!on) }.padding(8.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(on, onChange, enabled = enabled, colors = CheckboxDefaults.colors(checkedColor = Accent))
-        Column(Modifier.weight(1f)) {
+        if (d.cover != null) Art(d.cover, 40.dp)
+        Column(Modifier.weight(1f).padding(start = if (d.cover != null) 10.dp else 0.dp)) {
             if (d.from.id.startsWith(Server.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
             Text("${d.from.artist} - ${d.from.title} · ${d.from.album}", color = TextDim, fontSize = 12.sp, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, textDecoration = TextDecoration.LineThrough)
@@ -214,6 +286,60 @@ internal fun WriteTagsScreen(plan: List<SpotifyImport.Details>, canWrite: Boolea
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
             items(plan, key = { it.from.id }) { d ->
                 DetailsRow(d, d.from.id in selected, canWrite && !busy) { selected = if (it) selected + d.from.id else selected - d.from.id }
+            }
+        }
+    }
+}
+
+/**
+ * "Identify songs by their sound": Onda Server listens to your Drive songs whose tags don't name them and asks AcoustID which
+ * recording each one is. The answers are offered like Spotify's details: ticked, then used as your edits.
+ */
+@Composable
+internal fun IdentifyScreen(candidates: List<Track>, found: List<SpotifyImport.Details>, notKnown: Int, can: Boolean, onBack: () -> Unit) {
+    val job by IdentifyJob.state.collectAsState()
+    LaunchedEffect(Unit) { IdentifyJob.watch() }
+    var key by remember { mutableStateOf("") }
+    var selected by remember(found) { mutableStateOf(found.map { it.from.id }.toSet()) }
+    var undo by remember { mutableStateOf<Map<String, Overrides.Meta?>?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        BackTopBar("Identify by sound", onBack)
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Onda Server listens to your Proton Drive songs whose tags don't name them and asks AcoustID, a free music " +
+                        "database, which recording each one is. Only a fingerprint of the sound and its length are sent: no names, no files.",
+                        color = TextDim, fontSize = 13.sp)
+                    if (!can) Text("Update Onda Server to ${io.github.realkhfan.onda.data.Subsonic.LISTS} or newer for this: in CasaOS, pull " +
+                        "ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = ErrorRed, fontSize = 13.sp)
+                    if (can && candidates.isNotEmpty() && !job.running) {
+                        androidx.compose.material3.OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text("AcoustID key") },
+                            supportingText = { Text("Only needed once: Onda Server keeps it. Get one free at acoustid.org (sign in, then “Register a new application”).") })
+                        Button(onClick = { IdentifyJob.start(candidates.map { it.id }, key) }) { Text("Identify ${songCount(candidates.size)}") }
+                    }
+                    if (can && candidates.isEmpty() && found.isEmpty() && !job.running) Text("Every Drive song of yours has tags that name it, or was asked about already.",
+                        color = TextDim, fontSize = 13.sp)
+                    if (job.running) {
+                        Text("Onda Server listens: ${job.left} of ${job.total} left (a few seconds each). It carries on when you leave or close Onda.",
+                            color = TextMain, fontSize = 13.sp)
+                        LinearProgressIndicator(progress = { if (job.total == 0) 0f else (job.total - job.left).toFloat() / job.total }, Modifier.fillMaxWidth(), color = Accent)
+                    }
+                    job.message?.let { Text(it, color = TextMain, fontSize = 13.sp) }
+                    if (notKnown > 0) Text("$notKnown ${if (notKnown == 1) "song isn't" else "songs aren't"} known to AcoustID.", color = TextDim, fontSize = 13.sp)
+                    if (found.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val u = undo
+                        if (u == null) Button(onClick = { undo = Overrides.editMany(found.filter { it.from.id in selected }) }, enabled = selected.isNotEmpty()) {
+                            Text("Use for ${songCount(selected.size)}")
+                        } else OutlinedButton(onClick = { Overrides.putBack(u); undo = null }) { Text("Undo") }
+                    }
+                }
+            }
+            items(found, key = { it.from.id }) { d ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id } }
+                    TextButton(onClick = { IdentifyJob.forget(listOf(d.from.id)) }, enabled = undo == null) { Text("Not right", color = TextDim) }
+                }
             }
         }
     }

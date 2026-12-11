@@ -10,6 +10,9 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from . import tags
 from .proton import IMAGES, ROOT, Failed, is_audio
@@ -17,6 +20,10 @@ from .proton import IMAGES, ROOT, Failed, is_audio
 DRIVE_FOLDER = "Onda"
 DRIVE_INDEX = "onda-library.json"
 FIELDS = ("title", "artist", "album", "albumArtist", "genre", "track", "disc", "year", "duration", "bitRate")
+ADOPTED = FIELDS + ("gain", "lyrics", "tagless")  # also taken from Drive's index file by a new server
+LRC_MAX = 512_000
+COVER_MAX = 10 * 1024 * 1024
+ACOUSTID = "https://api.acoustid.org/v2/lookup"
 
 
 def song_id(owner, uid):
@@ -49,12 +56,14 @@ class Library:
         for d in (self.dir, self.cache_dir, self.covers):
             os.makedirs(d, exist_ok=True)
         self.index_file = os.path.join(self.dir, "library.json")
-        self.songs, self.images, self.scanned = {}, {}, 0
+        self.uploads = os.path.join(self.dir, "uploads")
+        os.makedirs(self.uploads, exist_ok=True)
+        self.songs, self.images, self.lrcs, self.scanned = {}, {}, {}, 0
         try:
             with open(self.index_file, encoding="utf-8") as f:
                 saved = json.load(f)
             self.songs = {s["id"]: s for s in saved.get("songs", [])}
-            self.images, self.scanned = saved.get("images", {}), saved.get("scanned", 0)
+            self.images, self.lrcs, self.scanned = saved.get("images", {}), saved.get("lrcs", {}), saved.get("scanned", 0)
         except (OSError, ValueError):
             pass
         self.scanning = self.indexing = False
@@ -68,12 +77,15 @@ class Library:
         self._renamer = None
         self.rename_failed = 0
         self.write_failed = 0
+        self.identify_failed = 0
+        self.identify_problem = None
+        self._identifier = None
 
     # ---------- the list ----------
 
     def save(self):
         with self._lock:
-            _write_json(self.index_file, {"songs": list(self.songs.values()), "images": self.images, "scanned": self.scanned})
+            _write_json(self.index_file, {"songs": list(self.songs.values()), "images": self.images, "lrcs": self.lrcs, "scanned": self.scanned})
 
     def list(self):
         with self._lock:
@@ -87,7 +99,10 @@ class Library:
             songs = list(self.songs.values())
         return {"songs": len(songs), "withDetails": sum(1 for s in songs if s.get("tagged") == s["rev"]), "scanned": self.scanned,
                 "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem, "writing": sum(1 for s in songs if s.get("want")),
-                "renaming": sum(1 for s in songs if s.get("renameTo")), "renameFailed": self.rename_failed, "writeFailed": self.write_failed}
+                "renaming": sum(1 for s in songs if s.get("renameTo")), "renameFailed": self.rename_failed, "writeFailed": self.write_failed,
+                "identifying": sum(1 for s in songs if s.get("identify")), "identifyFailed": self.identify_failed,
+                "identifyProblem": self.identify_problem,
+                "measured": sum(1 for s in songs if "gain" in s)}
 
     def want_tags(self, sid, wanted):
         """Details to write into the song's file (title, artist, album); the background pass writes them and uploads a new revision."""
@@ -101,6 +116,13 @@ class Library:
                 if len(v) > 500 or "\0" in v:
                     raise Failed("That's not a detail a file can hold.")
                 clean[k] = v.strip()
+        cover = wanted.get("cover")
+        if isinstance(cover, str) and cover:
+            if not self._upload_file(cover):
+                raise Failed("Send the picture first (ondaPutCover).")
+            from_ = wanted.get("coverFrom")
+            clean["cover"] = cover
+            clean["coverFrom"] = from_[:2000] if isinstance(from_, str) else cover
         if not clean:
             raise Failed("Nothing to write.")
         with self._lock:
@@ -108,6 +130,39 @@ class Library:
                 self.write_failed = 0  # a new round of writes
             s["want"] = clean
         return s  # saved by the pass that writes it: hundreds of saves of the whole index would slow the app down
+
+    # ---------- pictures you send to be written into files ----------
+
+    def put_cover(self, data):
+        """Keeps a picture sent to be written into files (JPEG or PNG, at most 10 MB); its name is its SHA-256."""
+        if not data or len(data) > COVER_MAX:
+            raise Failed("A cover can be at most 10 MB.")
+        if data[:3] == b"\xff\xd8\xff":
+            ext = "jpg"
+        elif data[:8] == b"\x89PNG\r\n\x1a\n":
+            ext = "png"
+        else:
+            raise Failed("Only JPEG and PNG pictures can go into files.")
+        h = hashlib.sha256(data).hexdigest()
+        f = os.path.join(self.uploads, f"{h}.{ext}")
+        if not os.path.exists(f):
+            with open(f + ".tmp", "wb") as fh:
+                fh.write(data)
+            os.replace(f + ".tmp", f)
+        return h
+
+    def _upload_file(self, h):
+        if not (len(h) == 64 and all(c in "0123456789abcdef" for c in h)):
+            return None
+        return next((os.path.join(self.uploads, f"{h}.{e}") for e in ("jpg", "png") if os.path.exists(os.path.join(self.uploads, f"{h}.{e}"))), None)
+
+    def _tidy_uploads(self):
+        """Pictures no write waits for any more go (a new write sends its picture again)."""
+        with self._lock:
+            used = {(s.get("want") or {}).get("cover") for s in self.songs.values()}
+        for n in os.listdir(self.uploads):
+            if n.split(".")[0] not in used and time.time() - os.path.getmtime(os.path.join(self.uploads, n)) > 3600:
+                os.unlink(os.path.join(self.uploads, n))
 
     def _new(self, uid, path, rel, parent, node):
         s = {"id": song_id(self.owner, uid), "uid": uid, "path": path, "rel": rel, "parent": parent, "size": node.size, "rev": node.rev,
@@ -120,7 +175,7 @@ class Library:
         """Walks the chosen folders (by name only, nothing is downloaded) and updates the list."""
         session = self.hub.session(self.owner)
         folders = self.hub.store.settings(self.owner)["folders"]
-        found, images = {}, {}
+        found, images, lrcs = {}, {}, {}
 
         def walk(root, path, depth):
             if depth > 12 or len(found) >= 50_000:
@@ -139,6 +194,8 @@ class Library:
                     found.setdefault(n.uid, (n, p, p[len(root) + 1:], path))
                 elif n.name.lower() in IMAGES:
                     images.setdefault(path, p)
+                elif n.name.lower().endswith(".lrc"):
+                    lrcs[p[:-4].lower()] = [p, n.rev]  # lyrics for the song with the same name
 
         with self._work, self._renames:
             self.scanning, self.problem = True, None
@@ -153,15 +210,17 @@ class Library:
                         sid = song_id(self.owner, uid)
                         s = dict(old[sid]) if sid in old else self._new(uid, p, rel, parent, n)
                         if sid not in old and uid in adopted and adopted[uid].get("rev") == n.rev:
-                            s.update({k: adopted[uid][k] for k in FIELDS if k in adopted[uid]})
+                            s.update({k: adopted[uid][k] for k in ADOPTED if k in adopted[uid]})
                             s["cover"] = bool(adopted[uid].get("cover"))
                             s["tagged"] = n.rev
+                        if sid in old and old[sid]["rev"] != n.rev:
+                            s.pop("gain", None)  # changed in Drive by something else: measured again
                         s.update(path=p, rel=rel, parent=parent, size=n.size, rev=n.rev)
                         new[sid] = s
                     for sid in old.keys() - new.keys():
                         self._forget(old[sid])
                     changed = new != old
-                    self.songs, self.images, self.scanned = new, images, int(time.time())
+                    self.songs, self.images, self.lrcs, self.scanned = new, images, lrcs, int(time.time())
                     self._dirty_drive |= changed
                 self.save()
             except Failed as e:
@@ -391,6 +450,14 @@ class Library:
                 with open(os.path.join(self.covers, f"{s['id']}.{'png' if mime == 'image/png' else 'jpg'}"), "wb") as f:
                     f.write(data)
             s["cover"] = bool(info["cover"])
+            # What the file itself holds: lyrics, and whether its tags name the song at all (else only its file name does).
+            if info["lyrics"]:
+                s["lyrics"] = info["lyrics"]
+            else:
+                s.pop("lyrics", None)
+            s["tagless"] = not (info["title"] and info["artist"])
+            if info["gain"]:
+                s["gain"] = info["gain"]  # measured by a tagger already
         return info
 
     def _folder_cover(self, parent):
@@ -424,7 +491,14 @@ class Library:
 
     def _write_into(self, s, path, info, want, missing):
         add = tags.missing(info, tags.from_names(s["rel"]), self._folder_cover(s["parent"])) if missing else {}
-        add.update({k: v for k, v in (want or {}).items() if v != info.get(k)})
+        want = want or {}
+        add.update({k: want[k] for k in ("title", "artist", "album") if want.get(k) and want[k] != info.get(k)})
+        picture = self._upload_file(want["cover"]) if want.get("cover") else None
+        if picture:
+            with open(picture, "rb") as fh:
+                data = fh.read()
+            if not info.get("cover") or info["cover"][0] != data:
+                add["cover"] = (data, "image/png" if picture.endswith(".png") else "image/jpeg")
         if not add:
             return
         session = self.hub.session(self.owner)
@@ -470,11 +544,17 @@ class Library:
                         continue
                     want = s.get("want")
                     try:
-                        path = self.wait_file(s)
-                        info = self._read_tags(s, path)
-                        missing = self.hub.store.settings(self.owner).get("writeTags", True)
-                        if missing or want:
-                            self._write_missing(s, path, info, want, missing)
+                        if self._needs_file(s):
+                            path = self.wait_file(s)
+                            info = self._read_tags(s, path)
+                            if "gain" not in s:  # even loudness: measured once while the file is here anyway
+                                gain = tags.loudness(path)
+                                with self._lock:
+                                    s["gain"] = gain  # None: couldn't be measured (not tried again)
+                            missing = self.hub.store.settings(self.owner).get("writeTags", True)
+                            if missing or want:
+                                self._write_missing(s, path, info, want, missing)
+                        self._lyrics_file(s)
                     except Failed as e:
                         if e.signed_out:
                             self.problem = str(e)
@@ -485,6 +565,8 @@ class Library:
                                 s.pop("want", None)
                         continue  # read again next time
                     with self._lock:
+                        if want and want.get("coverFrom"):
+                            s["coverFrom"] = want["coverFrom"]  # the apps see which cover the file holds now
                         s.pop("want", None)  # written (or already so)
                         s["tagged"] = s["rev"]
                         self._dirty_drive = True
@@ -492,18 +574,188 @@ class Library:
                     if done % 10 == 1:
                         self.save()
                 self.save()
+                self._tidy_uploads()
                 self.send_index()
             finally:
                 self.indexing = False
 
     def _to_index(self, tried):
-        """Songs to read or write, asked for again after each round: what you ask to write during a pass is done in that pass."""
+        """
+        Songs to read or write, asked for again after each round. What you ask to write goes before the rest of the round (a long
+        pass, such as measuring every song once, doesn't keep it waiting) and is done in this pass.
+        """
         while True:
-            todo = [s["id"] for s in self.list() if s["id"] not in tried and
-                    (s.get("tagged") != s["rev"] or s.get("want") or (s.get("cover") and not self._cover_file(s)))]
+            todo = [s["id"] for s in self.list() if s["id"] not in tried and (self._needs_file(s) or self._lrc_changed(s))]
             if not todo:
                 return
-            yield from todo
+            for sid in todo:
+                while True:
+                    with self._lock:
+                        wanted = next((x["id"] for x in self.songs.values() if x.get("want") and x["id"] not in tried), None)
+                    if wanted is None:
+                        break
+                    yield wanted
+                if sid not in tried:
+                    yield sid
+
+    def _needs_file(self, s):
+        return (s.get("tagged") != s["rev"] or s.get("want") or (s.get("cover") and not self._cover_file(s))) or "gain" not in s
+
+    def _lrc_of(self, s):
+        return self.lrcs.get(s["path"].rsplit(".", 1)[0].lower())
+
+    def _lrc_changed(self, s):
+        lrc = self._lrc_of(s)
+        return (lrc and s.get("lrcRev") != lrc[1]) or (not lrc and "lrc" in s)
+
+    def _lyrics_file(self, s):
+        """An .lrc file next to the song (same name) holds its lyrics: kept here, taken again when it changes."""
+        lrc = self._lrc_of(s)
+        if not lrc:
+            with self._lock:
+                s.pop("lrc", None)
+                s.pop("lrcRev", None)
+            return
+        if s.get("lrcRev") == lrc[1]:
+            return
+        session = self.hub.session(self.owner)
+        tmp = tempfile.mkdtemp(prefix=".lrc-", dir=self.cache_dir)
+        try:
+            session.finish(session.download(lrc[0], tmp), timeout=120)
+            got = next((os.path.join(tmp, n) for n in os.listdir(tmp)), None)
+            if not got:
+                return
+            with open(got, "rb") as fh:
+                text = fh.read(LRC_MAX).decode("utf-8", errors="replace").lstrip("\ufeff")
+            with self._lock:
+                s["lrc"], s["lrcRev"] = text[:tags.LYRICS_MAX], lrc[1]
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def lyrics(self, s):
+        """The song's own lyrics: its .lrc file first, then what's kept in the file; None when it has none."""
+        return s.get("lrc") or s.get("lyrics")
+
+    # ---------- telling songs by their sound (AcoustID) ----------
+
+    def queue_identify(self, sids, key=None):
+        if key:
+            self.hub.store.set_settings(self.owner, acoustidKey=key)
+        if not self.hub.store.settings(self.owner).get("acoustidKey"):
+            raise Failed("Add your AcoustID key in Onda first.")
+        with self._lock:
+            if not any(x.get("identify") for x in self.songs.values()):
+                self.identify_failed, self.identify_problem = 0, None  # a new round
+            n = 0
+            for sid in sids:
+                s = self.songs.get(sid)
+                if s is not None:
+                    s["identify"] = 1
+                    n += 1
+        self.start_identify()
+        return n
+
+    def forget_identified(self, sids):
+        with self._lock:
+            for sid in sids:
+                s = self.songs.get(sid)
+                if s is not None:
+                    s.pop("identified", None)
+        self.save()
+
+    def start_identify(self):
+        with self._lock:
+            if (self._identifier and self._identifier.is_alive()) or not any(s.get("identify") for s in self.songs.values()):
+                return
+            self._identifier = threading.Thread(target=self._identify_queue, daemon=True)
+            self._identifier.start()
+
+    def _identify_queue(self):
+        key = self.hub.store.settings(self.owner).get("acoustidKey")
+        done = 0
+        while True:
+            with self._lock:
+                sid = next((x["id"] for x in self.songs.values() if x.get("identify")), None)
+            if sid is None:
+                break
+            s = self.songs.get(sid)
+            try:
+                found = self._identify(self.wait_file(s), key)
+                with self._lock:
+                    s["identified"] = found or {"none": True}
+            except Failed as e:
+                if e.signed_out:
+                    self.problem = str(e)
+                    break  # kept for when Proton is connected again
+                if e.stop_all:  # no key that works, or no fpcalc: the rest would fail the same way
+                    with self._lock:
+                        left = [x for x in self.songs.values() if x.get("identify")]
+                        for x in left:
+                            x.pop("identify", None)
+                    self.identify_failed += len(left)
+                    self.identify_problem = str(e)
+                    break
+                self.identify_failed += 1
+            except Exception:  # noqa: BLE001 — one song that can't be told stays as it is; the queue goes on
+                self.identify_failed += 1
+            with self._lock:
+                x = self.songs.get(sid)
+                if x is not None:
+                    x.pop("identify", None)
+            done += 1
+            if done % 20 == 1:
+                self.save()
+            time.sleep(float(os.environ.get("ONDA_ACOUSTID_PAUSE", "0.4")))  # AcoustID takes at most 3 lookups a second
+        self.save()
+
+    def _identify(self, path, key):
+        """The song AcoustID knows this recording as (title, artist, album, score), or None. Only a fingerprint and the length are sent."""
+        import subprocess
+        try:
+            r = subprocess.run([os.environ.get("ONDA_FPCALC", "fpcalc"), "-json", path], capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
+        except OSError:
+            raise Failed("fpcalc (Chromaprint) isn't installed on the server.", stop_all=True)
+        except subprocess.TimeoutExpired:
+            raise Failed("Fingerprinting took too long.")
+        try:
+            fp = json.loads(r.stdout.decode(errors="replace"))
+            duration, fingerprint = int(fp["duration"]), fp["fingerprint"]
+        except (ValueError, KeyError, TypeError):
+            raise Failed("This file couldn't be fingerprinted.")
+        body = urllib.parse.urlencode({"client": key, "meta": "recordings releasegroups compress", "duration": duration,
+                                       "fingerprint": fingerprint, "format": "json"}).encode()
+        req = urllib.request.Request(os.environ.get("ONDA_ACOUSTID_URL", ACOUSTID), data=body, method="POST",
+                                     headers={"Content-Type": "application/x-www-form-urlencoded",
+                                              "User-Agent": "OndaServer (https://github.com/RealKHFan/Onda)"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                res = json.loads(resp.read(2_000_000).decode(errors="replace"))
+        except urllib.error.HTTPError as e:
+            try:
+                res = json.loads(e.read(100_000).decode(errors="replace"))
+            except ValueError:
+                raise Failed(f"AcoustID answered {e.code}.")
+        except (OSError, ValueError):
+            raise Failed("AcoustID can't be reached.")
+        if res.get("status") != "ok":
+            err = res.get("error") or {}
+            raise Failed("AcoustID: " + str(err.get("message") or "refused"), stop_all=err.get("code") in (4, 5, 6))  # bad key
+        best = None
+        for result in res.get("results") or []:
+            score = float(result.get("score") or 0)
+            if score < 0.8 or (best and score <= best["score"]):
+                continue
+            for rec in result.get("recordings") or []:
+                artists = rec.get("artists") or []
+                if not rec.get("title") or not artists:
+                    continue
+                groups = rec.get("releasegroups") or []
+                group = next((g for g in groups if g.get("type") == "Album" and not g.get("secondarytypes")), None) or \
+                    next((g for g in groups if not g.get("secondarytypes")), None) or (groups[0] if groups else {})
+                best = {"title": rec["title"], "artist": "".join(a.get("name", "") + (a.get("joinphrase") or "") for a in artists).strip(),
+                        "album": group.get("title") or "", "score": round(score, 3)}
+                break
+        return best
 
     # ---------- the index file in the user's Drive ----------
 
@@ -512,7 +764,8 @@ class Library:
         if not self._dirty_drive or (not force and time.time() - self._drive_sent < 1800):
             return
         with self._lock:
-            songs = [{"uid": s["uid"], "rev": s["rev"], "path": s["path"], "cover": s.get("cover", False), **{k: s.get(k) for k in FIELDS}}
+            songs = [{"uid": s["uid"], "rev": s["rev"], "path": s["path"], "cover": s.get("cover", False), **{k: s.get(k) for k in FIELDS},
+                      **{k: s[k] for k in ADOPTED[len(FIELDS):] if k in s}}
                      for s in self.songs.values() if s.get("tagged") == s["rev"]]
             self._dirty_drive = False
         session = self.hub.session(self.owner)

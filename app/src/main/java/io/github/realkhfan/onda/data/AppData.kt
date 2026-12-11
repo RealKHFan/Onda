@@ -27,6 +27,7 @@ object AppData {
         UserCollection.load(c)
         ListenBrainz.load(c.filesDir)
         Loudness.load(c)
+        Offline.load(c)
         Resume.load(c)
         Link.load(c)
         Profile.load(c)

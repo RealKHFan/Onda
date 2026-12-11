@@ -127,10 +127,13 @@ class ScreenshotTest {
     }
 
     @Test fun detailsFromSpotify() = shot("details_from_spotify") {
-        SpotifyDetailsScreen(listOf(
+        val d = io.github.realkhfan.onda.core.SpotifyImport.Details(t(3, "Intro", "Unknown artist"), "Intro", "Alpha", "First")
+        io.github.realkhfan.onda.data.SpotifyMatch.show(io.github.realkhfan.onda.core.SpotifyImport.Matching(listOf(
             io.github.realkhfan.onda.core.SpotifyImport.Details(t(1, "All Humans Are Menhera", "Takayan", "Unknown album"), "All humans are Menhera", "takayan", "Menhera EP"),
             io.github.realkhfan.onda.core.SpotifyImport.Details(t(2, "THE FLOOR IS LAVA", "DAEGHO"), "THE FLOOR IS LAVA!", "Daegho", "LAVA"),
-        ), onBack = {}, onRename = {})
+        ), 4, listOf(io.github.realkhfan.onda.core.SpotifyImport.Unsure(d.from, listOf(d, d.copy(artist = "Beta", album = "Second")))),
+            listOf(t(4, "Track 07", "Unknown artist")), listOf(io.github.realkhfan.onda.core.SpotifyImport.Song("Far Away", "Coastline Kids", "Shore"))))
+        SpotifyDetailsScreen(onBack = {}, onRename = {}, onWrite = {}, onExport = { _, _ -> })
     }
 
     @Test fun protonDriveWithSearch() = shot("proton_drive_search") {
