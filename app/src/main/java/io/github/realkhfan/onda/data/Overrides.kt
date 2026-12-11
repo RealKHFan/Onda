@@ -38,6 +38,16 @@ object Overrides {
     private val _names = MutableStateFlow<Map<String, LinkSync.Name>>(emptyMap())
     val names: StateFlow<Map<String, LinkSync.Name>> = _names.asStateFlow()
 
+    /**
+     * Other keys a song's edit travels by ([LinkSync.fileKey] from earlier tags): writing your edits into a file changes its
+     * artist and title, so its key, while the other device's copy keeps the old tags until the new file reaches it.
+     */
+    private var _keys: Map<String, List<String>> = emptyMap()
+
+    /** Counts pictures of yours that arrived here: what's shown takes one that came after its edit (it showed the file's meanwhile). */
+    private val _coversHere = MutableStateFlow(0)
+    val coversHere: StateFlow<Int> = _coversHere.asStateFlow()
+
     private var file: File? = null
 
     /** [dir]: the app's own storage (the phone's files folder, the desktop's data folder). */
@@ -112,7 +122,7 @@ object Overrides {
         if (!hash.matches(HASH) || LinkSync.hashOf(bytes) != hash || !isPicture(bytes)) return false
         dir.mkdirs()
         val f = File(dir, hash)
-        if (!f.isFile) File(dir, "$hash.part").apply { writeBytes(bytes) }.renameTo(f)
+        if (!f.isFile && File(dir, "$hash.part").apply { writeBytes(bytes) }.renameTo(f)) _coversHere.value++
         return f.isFile
     }
 
@@ -197,6 +207,7 @@ object Overrides {
         _reviewed.value = _reviewed.value.map { map[it] ?: it }.toSet()
         _restored.value = _restored.value.mapKeys { (k, _) -> map[k] ?: k }
         _writtenCovers = _writtenCovers.mapKeys { (k, _) -> map[k] ?: k }
+        _keys = _keys.mapKeys { (k, _) -> map[k] ?: k }
         write()
     }
 
@@ -233,6 +244,7 @@ object Overrides {
      * missing an edit here (not loaded yet, renamed, scanned again) keeps it; only "Restore original tags" removes it.
      */
     fun forSync(raw: List<Track>, agreed: Map<String, LinkSync.Edit>): Map<String, LinkSync.Edit> {
+        learnKeys(raw, agreed)
         val restored = restoresForSync(raw).keys
         // An edit here older than the agreed one is one this device missed (its songs weren't loaded yet), not news.
         // Agreed edits under the old loose keys ("~") are left behind: each device sends its own under the exact key.
@@ -241,7 +253,8 @@ object Overrides {
 
     /** Your restores of original tags, by song key, with when: a restore newer than an edit removes it on both devices. */
     fun restoresForSync(raw: List<Track>): Map<String, Long> =
-        raw.mapNotNull { t -> _restored.value[t.id]?.let { LinkSync.nameKey(t) to it } }.groupBy({ it.first }, { it.second }).mapValues { (_, at) -> at.max() }
+        raw.flatMap { t -> _restored.value[t.id]?.let { at -> keysOf(t).map { it to at } }.orEmpty() }
+            .groupBy({ it.first }, { it.second }).mapValues { (_, at) -> at.max() }
 
     /** After a sync took in your restores (those made up to [upTo]), they're news no more. */
     fun synced(upTo: Long = Long.MAX_VALUE) {
@@ -254,8 +267,10 @@ object Overrides {
     /** For library sync: your edits by each song's own tags (artist and title), so the other device finds the same song. */
     fun forSync(raw: List<Track>): Map<String, io.github.realkhfan.onda.core.LinkSync.Edit> {
         val byId = raw.associateBy { it.id }
-        return _meta.value.mapNotNull { (id, m) ->
-            byId[id]?.let { t -> LinkSync.fileKey(t) to LinkSync.Edit(m.title, m.artist, m.album, m.cover, m.deezerId, m.at) }
+        return _meta.value.flatMap { (id, m) ->
+            val t = byId[id] ?: return@flatMap emptyList()
+            val e = LinkSync.Edit(m.title, m.artist, m.album, m.cover, m.deezerId, m.at)
+            keysOf(t).map { it to e }
         }
             // The same file twice (two folders): the newest edit of them, not whichever happens to come last.
             .groupBy({ it.first }, { it.second }).mapValues { (_, edits) -> edits.maxBy { it.at } }
@@ -263,6 +278,7 @@ object Overrides {
 
     /** The synced edits on the songs found here (an edit undone on the other side is undone here); returns those for songs not here. */
     fun fromSync(raw: List<Track>, edits: Map<String, io.github.realkhfan.onda.core.LinkSync.Edit>): Map<String, io.github.realkhfan.onda.core.LinkSync.Edit> {
+        learnKeys(raw, edits)
         val exact = edits.filterKeys { !it.startsWith("~") } // old loose keys fit every version of a song: not used
         // Named differently here (renamed, not synced yet): the one edit for exactly this artist and title, if only one.
         val bySong = exact.entries.groupBy { LinkSync.songPart(it.key) }
@@ -271,12 +287,47 @@ object Overrides {
         val next = _meta.value.filterKeys { it !in known }.toMutableMap() // songs this device can't see right now keep theirs
         for (t in raw) {
             val k = LinkSync.fileKey(t)
-            val (key, e) = exact[k]?.let { k to it } ?: bySong[LinkSync.songPart(k)]?.singleOrNull()?.toPair() ?: continue
+            // Under its key now or one it had before an edit was written into it: the newest of them.
+            val mine = keysOf(t).mapNotNull { key -> exact[key]?.let { key to it } }
+            val (key, e) = mine.maxByOrNull { it.second.at } ?: bySong[LinkSync.songPart(k)]?.singleOrNull()?.toPair() ?: continue
             used += key
+            used += mine.map { it.first }
             next[t.id] = Meta(e.title, e.artist, e.album, e.cover, e.deezerId, e.at)
         }
         if (next != _meta.value) { _meta.value = next; _reviewed.value = _reviewed.value + next.keys; write() }
         return exact.filterKeys { it !in used }
+    }
+
+    private fun keysOf(t: Track): List<String> = (listOf(LinkSync.fileKey(t)) + _keys[t.id].orEmpty()).distinct()
+
+    /** Call before writing your edits into these files ([raw]: as they are now): their present keys stay theirs. */
+    fun rememberKeys(raw: List<Track>) {
+        var keys = _keys
+        for (t in raw) keys = withKey(keys, t.id, LinkSync.fileKey(t))
+        if (keys != _keys) { _keys = keys; write() }
+    }
+
+    private fun withKey(keys: Map<String, List<String>>, id: String, key: String): Map<String, List<String>> {
+        val had = keys[id].orEmpty()
+        return if (key in had) keys else keys + (id to (had + key).takeLast(8))
+    }
+
+    /**
+     * Keys a song here had before an edit was written into its file, found from [edits]: an edit under another key with the
+     * same file name, whose artist and title this file now holds. For files written before Onda remembered their keys, and on
+     * the device that didn't write them (its copy got the new tags from the other one).
+     */
+    private fun learnKeys(raw: List<Track>, edits: Map<String, LinkSync.Edit>) {
+        if (edits.isEmpty()) return
+        val byStem = edits.entries.filter { !it.key.startsWith("~") }.groupBy { LinkSync.stemPart(it.key) }
+        var keys = _keys
+        for (t in raw) {
+            val k = LinkSync.fileKey(t)
+            for ((key, e) in byStem[LinkSync.stemPart(k)] ?: continue) {
+                if (key != k && LinkSync.songPart(key) != LinkSync.songPart(k) && LinkSync.carries(t, e)) keys = withKey(keys, t.id, key)
+            }
+        }
+        if (keys != _keys) { _keys = keys; write() }
     }
 
     /** Files renamed here ([LinkSync.nameOf]): by you, or to match the other device (with its date), so each is done once. */
@@ -315,6 +366,9 @@ object Overrides {
             val ap = root.optJSONObject("artistPics") ?: JSONObject()
             _artistPics.value = ap.keys().asSequence().associateWith { ap.getString(it) }
             _writtenCovers = root.optJSONObject("writtenCovers")?.let { o -> o.keys().asSequence().associateWith { o.getString(it) } }.orEmpty()
+            _keys = root.optJSONObject("keys")?.let { o ->
+                o.keys().asSequence().associateWith { id -> o.getJSONArray(id).let { a -> (0 until a.length()).map { a.getString(it) } } }
+            }.orEmpty()
         } catch (_: Throwable) {
             // Keep the unreadable file aside so the next save can't silently wipe the user's matches.
             runCatching { f.copyTo(File(f.path + ".bad"), overwrite = true) }
@@ -338,6 +392,7 @@ object Overrides {
                 .put("names", JSONObject().apply { _names.value.forEach { (k, n) -> put(k, JSONObject().put("n", n.stem).put("al", n.album).put("at", n.at)) } })
                 .put("artistPics", ap)
                 .put("writtenCovers", JSONObject(_writtenCovers as Map<*, *>))
+                .put("keys", JSONObject().apply { _keys.forEach { (id, k) -> put(id, JSONArray(k)) } })
             // Temp file + rename, so a crash mid-write never leaves a half-written file.
             val tmp = File(f.path + ".tmp")
             tmp.writeText(root.toString())

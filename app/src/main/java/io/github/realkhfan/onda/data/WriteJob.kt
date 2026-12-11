@@ -29,6 +29,7 @@ object WriteJob {
     fun start(plan: List<SpotifyImport.Details>) {
         if (_state.value.running || plan.isEmpty()) return
         _state.value = State(running = true, total = plan.size)
+        Overrides.rememberKeys(plan.map { it.from }) // the PC may still have these songs with their present tags
         scope.launch {
             val sent = ArrayList<SpotifyImport.Details>()
             if (Server.canSendLists()) { // 0.1.7: a few lists (covers first) instead of a request per file

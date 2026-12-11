@@ -222,6 +222,12 @@ object LinkSync {
     /** The part of a [fileKey] without the file name: the song's own artist and title. */
     fun songPart(key: String) = key.substringBefore('#')
 
+    /** The file name part of a [fileKey]. */
+    fun stemPart(key: String) = key.substringAfterLast('#')
+
+    /** [raw]'s file says what [e] says (artist and title): your edit was written into it, here or on the other device. */
+    fun carries(raw: Track, e: Edit) = exact(raw.artist) == exact(e.artist) && exact(raw.title) == exact(e.title)
+
     private val spaces = Regex("\\s+")
     private fun exact(s: String) = s.lowercase().trim().replace(spaces, " ")
 

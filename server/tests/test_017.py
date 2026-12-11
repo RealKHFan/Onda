@@ -61,6 +61,7 @@ class NewIn017Test(Base):
         r = self.post("ondaPutCover", body=JPEG, ctype="image/jpeg")
         self.assertEqual(r["ondaCover"], hashlib.sha256(JPEG).hexdigest())
         self.assertEqual(self.post("ondaPutCover", body=b"GIF89a not a jpeg", ctype="image/gif")["status"], "failed")
+        before = songs["Tagged Title"]["coverArt"]
         items = [{"id": songs["Tagged Title"]["id"], "title": "Tagged (Edit)", "cover": r["ondaCover"], "coverFrom": "https://pictures.example/a.jpg"},
                  {"id": songs["Song One"]["id"], "title": "One (Live)", "artist": "Artist A", "album": "Album X"},
                  {"id": "not-a-song", "title": "Nope"}]
@@ -73,6 +74,12 @@ class NewIn017Test(Base):
         self.assertIn("One (Live)", now)
         self.assertEqual(tags.read(os.path.join(self.drive, "Music/Band - Tagged.mp3"))["cover"], (JPEG, "image/jpeg"))  # replaced, not added
         self.assertEqual(len(ID3(os.path.join(self.drive, "Music/Band - Tagged.mp3")).getall("APIC")), 1)
+        # A new picture in the file is a new cover link, so the apps don't keep showing the old one from their caches.
+        after = now["Tagged (Edit)"]["coverArt"]
+        self.assertNotEqual(after, before)
+        self.assertEqual(after.split("-")[0], songs["Tagged Title"]["id"])
+        for name in (after, before, after.split("-")[0]):  # with the new name, an old one, or the song's id alone
+            self.assertEqual(self.sub("getCoverArt", "tim", "secret pass", id=name)[0], JPEG)
         rn = self.post("ondaRename", {"items": json.dumps([{"id": now["One (Live)"]["id"], "name": "Artist A - One (Live).mp3"},
                                                            {"id": now["No Cover"]["id"], "name": "bad/name.mp3"}])})
         self.assertEqual(len(rn["ondaRefused"]), 1)

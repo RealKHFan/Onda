@@ -290,6 +290,7 @@ fun OndaApp(player: PlayerState?) {
     val serverSongs by Server.songs.collectAsState()
     val serverKbps by Server.kbps.collectAsState()
     val meta by Overrides.meta.collectAsState()
+    val coversHere by Overrides.coversHere.collectAsState()
     val artistPics by Overrides.artistPics.collectAsState()
     val matching by Matcher.state.collectAsState()
     val offlineFiles by Offline.files.collectAsState()
@@ -298,11 +299,11 @@ fun OndaApp(player: PlayerState?) {
     // What the app shows: local files plus server songs you don't have locally, with accepted Deezer matches on top.
     val hidden by UserCollection.hidden.collectAsState()
     // Songs you hid stay out of the library (playlists that hold them still play them).
-    val tracks = remember(localTracks, serverTracks, meta, hidden) { AppData.library(localTracks, serverTracks, meta).filterNot { it.id in hidden } }
+    val tracks = remember(localTracks, serverTracks, meta, coversHere, hidden) { AppData.library(localTracks, serverTracks, meta).filterNot { it.id in hidden } }
     val plays by PlayLog.plays.collectAsState()
     remember { accentState.value = androidx.compose.ui.graphics.Color(Prefs.accent(ctx).toInt()); 0 }
     // Lookups also know server songs hidden by a local twin, so playlists that saved one still find it.
-    val everyTrack = remember(localTracks, serverTracks, meta) { AppData.everyTrack(localTracks, serverTracks, meta) }
+    val everyTrack = remember(localTracks, serverTracks, meta, coversHere) { AppData.everyTrack(localTracks, serverTracks, meta) }
     val folders by MusicLibrary.folders.collectAsState()
     val scanning by MusicLibrary.scanning.collectAsState()
     val playlists by PlaylistStore.playlists.collectAsState()
@@ -746,7 +747,7 @@ fun OndaApp(player: PlayerState?) {
                             onWrite = { pop(); push(WriteTagsRoute) }, onExport = { name, text -> exportingText = text; exportText.launch(name) })
                         IdentifyRoute -> {
                             val user = serverCfg?.user
-                            val shown = remember(serverTracks, meta) { Overrides.apply(serverTracks, meta) }
+                            val shown = remember(serverTracks, meta, coversHere) { Overrides.apply(serverTracks, meta) }
                             val byId = remember(shown) { shown.associateBy { it.id } }
                             val candidates = remember(serverSongs, meta, user) {
                                 if (user == null || !onda) emptyList()

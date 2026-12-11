@@ -60,7 +60,9 @@ def subsonic_song(s, owner):
            "bitRate": s.get("bitRate") or 0, "path": s["rel"], "type": "music", "ondaDriveId": s["uid"],
            "contentType": mimetypes.types_map.get("." + (s.get("suffix") or ""), "audio/mpeg")}
     if s.get("cover"):
-        out["coverArt"] = s["id"]
+        # Named with the revision its tags were read from: a picture written into the file is a new link, so the apps' image
+        # caches fetch it instead of showing the one they had. getCoverArt takes the song's id with or without it.
+        out["coverArt"] = s["id"] + "-" + hashlib.sha1(str(s.get("tagged") or s["rev"]).encode()).hexdigest()[:8]
     if s.get("gain"):  # OpenSubsonic: what even loudness needs, measured once on the server
         out["replayGain"] = {"trackGain": s["gain"][0], "trackPeak": s["gain"][1]}
     if s.get("lrc") or s.get("lyrics"):
@@ -329,6 +331,8 @@ def make_handler(store, hub):
                 except Failed as e:
                     return self._sub_err(0, str(e))
             if method in ("getSong", "stream", "download", "getCoverArt", "getPlaylist", "getLyricsBySongId"):
+                if method == "getCoverArt":
+                    q["id"] = (q.get("id") or "").split("-", 1)[0]
                 found = next(((o, hub.library(o)) for o in owners if hub.library(o).get(q.get("id"))), None)
                 if found is None:
                     return self._sub_err(70, "Not found.")

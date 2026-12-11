@@ -36,6 +36,13 @@ class OverridesCoverTest {
         assertEquals(setOf(hash), Overrides.ownCovers())
         val elsewhere = Overrides.OWN_COVER + "abcdefabcdefabcdefabcdef"
         assertEquals("https://dz/cover.jpg", Overrides.apply(listOf(t), mapOf(t.id to Overrides.Meta("a", "b", "c", elsewhere, 0))).single().artUri)
+        // A picture that arrives after its edit counts, so what's shown is worked out again and shows it.
+        val arrived = Overrides.coversHere.value
+        val png2 = png + byteArrayOf(1, 2, 3)
+        assertTrue(Overrides.putCover(LinkSync.hashOf(png2), png2))
+        assertEquals(arrived + 1, Overrides.coversHere.value)
+        assertTrue(Overrides.putCover(LinkSync.hashOf(png2), png2)) // already here: nothing new
+        assertEquals(arrived + 1, Overrides.coversHere.value)
         // Another cover picked: the picture nobody uses goes at the next start.
         Overrides.edit(t, t.title, t.artist, t.album, cover = "https://other/cover.jpg")
         Overrides.load(dir)

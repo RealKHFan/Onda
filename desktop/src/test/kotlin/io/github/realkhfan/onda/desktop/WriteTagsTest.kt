@@ -116,6 +116,11 @@ class WriteTagsTest {
             onUi { s.rescanNow() }
             waitFor("re-read") { s.local.first { it.id == t.id }.title == "Bad example" }
             assertTrue(onUi { s.toWrite }.none { it.from.id == t.id })
+            // Its edit still goes to the phone under the key its copy there has (old tags until the new file reaches it).
+            val now = onUi { s.local.first { it.id == t.id } }
+            val sent = onUi { s.linkSnapshot(emptyMap(), HashMap()) }.edits
+            assertEquals("Bad example", sent[io.github.realkhfan.onda.core.LinkSync.fileKey(t)]?.title)
+            assertEquals("Bad example", sent[io.github.realkhfan.onda.core.LinkSync.fileKey(now)]?.title)
         } finally {
             Overrides.restore(song.toURI().toString()); Overrides.restore(broken.toURI().toString())
             onUi { s.setCopyDir(copyDir); s.removeFolder(music.path); folders.filter { it !in s.settings.folders }.forEach(s::addFolder) }

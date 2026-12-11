@@ -96,7 +96,8 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     /** Details accepted from the online match (shown instead of the file's tags) and artist photos found with it. */
-    var meta by mutableStateOf(Overrides.meta.value); private set
+    // Never "equal": a picture of yours that arrives after its edit is shown by setting the same edits again.
+    var meta by mutableStateOf(Overrides.meta.value, androidx.compose.runtime.neverEqualPolicy()); private set
     /** Files renamed in Onda here or on the phone ([Overrides.names]): a rename here reaches the phone. */
     var names by mutableStateOf(Overrides.names.value); private set
     var artistPics by mutableStateOf(Overrides.artistPics.value); private set
@@ -618,6 +619,7 @@ class AppState(private val scope: CoroutineScope) {
 
     fun start() {
         scope.launch { Overrides.meta.collect { meta = it } }
+        scope.launch { Overrides.coversHere.collect { if (it > 0) meta = Overrides.meta.value } }
         scope.launch { Overrides.names.collect { names = it } }
         scope.launch { Overrides.artistPics.collect { artistPics = it } }
         if (settings.folders.isNotEmpty()) rescan()
@@ -1089,6 +1091,7 @@ class AppState(private val scope: CoroutineScope) {
     suspend fun writeTags(changes: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): Written {
         writing = Progress(0, changes.size)
         writeNote = null
+        Overrides.rememberKeys(changes.map { it.from }) // the phone's copies keep these tags until the new files reach them
         try {
             val (drive, files) = changes.partition { it.from.id.startsWith(Navidrome.PREFIX) }
             val dir = settings.copyDir?.let { java.io.File(it).absoluteFile }

@@ -336,7 +336,7 @@ class SubsonicTest(Base):
         self.assertEqual(self.songs("anna", "anna pass 1", musicFolderId=1), {})
         song = self.songs()["Tagged Title"]
         got = self.sub("getSong", "tim", "secret pass", id=song["id"])[0]["song"]
-        self.assertEqual((got["artist"], got["album"], got["suffix"], got["contentType"], got["coverArt"]),
+        self.assertEqual((got["artist"], got["album"], got["suffix"], got["contentType"], got["coverArt"].split("-")[0]),
                          ("The Band", "Tags", "mp3", "audio/mpeg", song["id"]))
         self.assertEqual(got["ondaDriveId"], self.hub.library("tim").get(song["id"])["uid"], "apps can tell it's the same Drive file")
         self.assertGreater(got["duration"], 0)
