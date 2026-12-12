@@ -73,6 +73,11 @@ object Subsonic {
             mine.count { it.identified?.none == false }, mine.filter { it.identified?.none == true })
     }
 
+    /** A server song's file, to tell copies apart (Duplicates): "Proton Drive: Music/Song.flac · FLAC 905 kbps". */
+    fun where(s: Song, onda: Boolean): String =
+        listOfNotNull((if (onda) "Proton Drive: " else "Music server: ") + (s.path ?: "?"),
+            s.suffix.uppercase().ifBlank { null }?.let { k -> if (s.bitRate > 0) "$k ${s.bitRate} kbps" else k }).joinToString(" · ")
+
     /** How a round ended ([left]: songs still waiting), for the page: the answers themselves are listed there. */
     fun identifyDone(left: Int, problem: String?, failed: Int): String = listOfNotNull(
         "Onda Server still listens to $left ${if (left == 1) "song" else "songs"}.".takeIf { left > 0 },

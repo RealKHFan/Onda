@@ -152,6 +152,7 @@ internal fun DuplicatesScreen(
     onPlay: (Track) -> Unit,
     onHide: (Track) -> Unit,
     onShowHidden: () -> Unit,
+    serverFile: (Track) -> String? = { null },
 ) {
     Column(Modifier.fillMaxSize()) {
         BackTopBar("Duplicates", onBack)
@@ -167,13 +168,16 @@ internal fun DuplicatesScreen(
             groups.forEach { g ->
                 item { SectionLabel("${g[0].title} — ${g[0].artist}") }
                 items(g, key = { it.id }) { t ->
-                    val where = if (t.id.startsWith(Server.PREFIX)) "On your music server" else "${t.folderName}/${t.fileName}".trim('/')
+                    // Where each copy is, so you can tell them apart: the file, or the server's file with its kind and quality.
+                    val where = if (t.id.startsWith(Server.PREFIX)) serverFile(t) ?: "On your music server" else "${t.folderName}/${t.fileName}".trim('/')
                     Row(Modifier.fillMaxWidth().clickable { onPlay(t) }.padding(start = 16.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Art(t.artUri, 44.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(t.album.ifBlank { t.title }, color = if (t.id == currentId) Accent else TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("$where · ${counts[t.id] ?: 0} plays", color = TextDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(t.title, color = if (t.id == currentId) Accent else TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(listOfNotNull(t.album.ifBlank { null }, if (t.durationMs > 0) mmss(t.durationMs) else null, "${counts[t.id] ?: 0} plays")
+                                .joinToString(" · "), color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(where, color = TextDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         TextButton(onClick = { onHide(t) }) { Text("Hide", color = TextDim) }
                     }

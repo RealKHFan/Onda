@@ -67,7 +67,38 @@ object Smart {
         return out
     }
 
-    /** Songs in your library more than once (same artist and title), sorted by title. */
+    /**
+     * Songs in your library more than once: same artist and title, the same version (a slowed, sped-up, live or remixed take is
+     * another song, like [MetaMatch.sameVersion]), the same note in brackets ([note]) and about the same length ([sameLength]).
+     * Sorted by title.
+     */
     fun duplicates(library: List<Track>): List<List<Track>> =
-        library.groupBy { Match.norm(it.artist) + "|" + Match.norm(it.title) }.values.filter { it.size > 1 }.sortedBy { it[0].title.lowercase() }
+        library.groupBy { Match.norm(it.artist) + "|" + Match.norm(it.title) + "|" + note(it.title) + "|" + MetaMatch.versionOf(it.title).sorted() }
+            .values.flatMap(::sameLength).filter { it.size > 1 }.sortedBy { it[0].title.lowercase() }
+
+    private val brackets = Regex("""[(\[]([^)\]]*)[)\]]""")
+    private val credit = Regex("""^\s*(feat|ft|featuring|with|prod)\b""", RegexOption.IGNORE_CASE)
+    private val harmless = Regex("""\b(remaster(ed)?|\d{4}|official|audio|video|music|lyrics?|explicit|clean|hd|hq|mv|version)\b""", RegexOption.IGNORE_CASE)
+
+    /**
+     * What a title's brackets say beyond credits, remasters and video notes: "(ALT Version)" → "alt", "(feat. X)" and
+     * "[Remastered 2011]" → "". Another note means another take, even at the same length.
+     */
+    private fun note(title: String): String = brackets.findAll(title).map { it.groupValues[1] }.filterNot(credit::containsMatchIn)
+        .map { Match.norm(it.replace(harmless, " ")) }.filter { it.isNotEmpty() }.sorted().joinToString("+")
+
+    /**
+     * Splits songs into runs whose lengths are within 3 s of the run's shortest. A song of unknown length joins only when all the
+     * others are one length (it can't be told apart otherwise); several of unknown length stay together.
+     */
+    private fun sameLength(songs: List<Track>): List<List<Track>> {
+        val (known, unknown) = songs.partition { it.durationMs > 0 }
+        val runs = mutableListOf<MutableList<Track>>()
+        for (t in known.sortedBy { it.durationMs }) {
+            val run = runs.lastOrNull()
+            if (run != null && t.durationMs - run.first().durationMs <= 3_000) run += t else runs += mutableListOf(t)
+        }
+        if (unknown.isNotEmpty()) { if (runs.size == 1) runs[0] += unknown else runs += unknown.toMutableList() }
+        return runs
+    }
 }

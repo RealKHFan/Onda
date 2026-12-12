@@ -131,4 +131,21 @@ class HeartTest {
             state.deletePlaylist(gym)
         }
     }
+
+    /** Full-screen lyrics shrink back to the side panel when you go to another page (the page stayed hidden behind them). */
+    @Test fun goingToAnotherPageLeavesFullScreenLyrics() = runComposeUiTest {
+        val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
+        state.local = listOf(song)
+        val player = playing(state)
+        setContent { OndaDesktop(state, player) }
+        waitForIdle()
+        mainClock.autoAdvance = false // the lyrics views draw every frame, so the UI is never idle: step the clock by hand
+        fun step() = mainClock.advanceTimeBy(500)
+        onNodeWithContentDescription("Lyrics").performClick(); step()
+        onNodeWithContentDescription("Show lyrics full screen").performClick(); step()
+        onNodeWithContentDescription("Back to the side panel").assertExists()
+        state.navRequest = "settings"; step() // the avatar's Settings, Ctrl+, or any sidebar entry go the same way
+        onNodeWithContentDescription("Back to the side panel").assertDoesNotExist()
+        onNodeWithContentDescription("Show lyrics full screen").assertExists() // the side panel is still there
+    }
 }

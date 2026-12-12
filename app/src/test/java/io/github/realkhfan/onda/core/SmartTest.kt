@@ -73,4 +73,23 @@ class SuggestTest {
         val g = Smart.duplicates(listOf(t("1", "Tides", "Lumen"), t("2", "tides", "LUMEN"), t("3", "Other", "Lumen")))
         assertEquals(listOf(listOf("1", "2")), g.map { l -> l.map { it.id } })
     }
+
+    /** The user's case: BAIXO, BAIXO (slowed), BAIXO (super slowed) and a second BAIXO file were all one "duplicate". */
+    @Test fun versionsAndLengthsAreNotDuplicates() {
+        fun t(id: String, title: String, sec: Int) = Track(id, id, title, "Xxanteria", "B", "Xxanteria", 0, sec * 1000L, "M", null)
+        val g = Smart.duplicates(listOf(t("super", "BAIXO (super slowed)", 262), t("copy", "BAIXO", 151), t("slowed", "BAIXO (slowed)", 190),
+            t("orig", "BAIXO", 152), t("alt", "BAIXO (ALT Version)", 149), t("remaster", "BAIXO [Remastered]", 153)))
+        // Same title, version and note, within 3 s: the plain file, its copy and a remaster. "ALT Version" is another take.
+        assertEquals(listOf(listOf("copy", "orig", "remaster")), g.map { l -> l.map { it.id } })
+        // "super slowed" is another take than "slowed" even at the same length; a credit doesn't make another song.
+        assertEquals(0, Smart.duplicates(listOf(t("a", "BAIXO (slowed)", 190), t("b", "BAIXO (super slowed)", 191))).size)
+        assertEquals(1, Smart.duplicates(listOf(t("a", "BAIXO (feat. Someone)", 152), t("b", "BAIXO", 151))).size)
+    }
+
+    @Test fun aSongOfUnknownLengthJoinsOnlyWhenItCantBeWrong() {
+        fun t(id: String, sec: Int) = Track(id, id, "BAMBAM", "Ängie", "B", "Ängie", 0, sec * 1000L, "M", null)
+        assertEquals(listOf(listOf("a", "b", "x")), Smart.duplicates(listOf(t("a", 180), t("x", 0), t("b", 181))).map { l -> l.map { it.id } })
+        // Two lengths (a remix twice and its slowed take, say): the unknown one can't be placed, so it's left alone.
+        assertEquals(listOf(listOf("a", "b")), Smart.duplicates(listOf(t("a", 180), t("x", 0), t("b", 181), t("slow", 240))).map { l -> l.map { it.id } })
+    }
 }

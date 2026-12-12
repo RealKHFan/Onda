@@ -290,9 +290,14 @@ fun OndaDesktop(state: AppState, player: Player?) {
         val stack = remember { mutableStateListOf<View>(View.Home) }
         // Each page keeps its scroll while others are open on top of it; a page that's closed starts fresh next time.
         val pages = rememberSaveableStateHolder()
-        fun go(v: View) { stack.indices.forEach { pages.removeState("page$it") }; stack.clear(); stack.add(v) }
-        fun push(v: View) { stack.add(v) }
-        fun pop() { if (stack.size > 1) { pages.removeState("page${stack.lastIndex}"); stack.removeAt(stack.lastIndex) } }
+        var lyricsBig by remember { mutableStateOf(false) }
+        // Going to another page shrinks full-screen lyrics back to the side panel, so the page shows.
+        fun go(v: View) { lyricsBig = false; stack.indices.forEach { pages.removeState("page$it") }; stack.clear(); stack.add(v) }
+        fun push(v: View) { lyricsBig = false; stack.add(v) }
+        fun pop() {
+            if (lyricsBig) { lyricsBig = false; return } // Back leaves full-screen lyrics first
+            if (stack.size > 1) { pages.removeState("page${stack.lastIndex}"); stack.removeAt(stack.lastIndex) }
+        }
         val back: (() -> Unit)? = if (stack.size > 1) ({ pop() }) else null
         var quick by remember { mutableStateOf(false) } // Ctrl+K
         var shortcuts by remember { mutableStateOf(false) } // F1
@@ -307,7 +312,6 @@ fun OndaDesktop(state: AppState, player: Player?) {
             state.navRequest = null
         }
         var panel by remember { mutableStateOf(Panel.NONE) }
-        var lyricsBig by remember { mutableStateOf(false) }
         var naming by remember { mutableStateOf<Naming?>(null) }
         LaunchedEffect(state.pickFor) { state.pickFor?.let { naming = Naming.AddTo(it, true); state.pickFor = null } }
         val scope = rememberCoroutineScope()
@@ -3421,9 +3425,8 @@ private fun HistoryPage(ctx: Ctx) {
 @Composable
 private fun DuplicatesPage(ctx: Ctx, back: (() -> Unit)?) {
     val state = ctx.state
-    val groups = remember(state.library) {
-        state.library.groupBy { Match.norm(it.artist) + "|" + Match.norm(it.title) }.values.filter { it.size > 1 }.sortedBy { it[0].title.lowercase() }
-    }
+    val groups = remember(state.library) { io.github.realkhfan.onda.core.Smart.duplicates(state.library) }
+    val onServer = remember(state.serverSongs) { state.serverSongs.associateBy { Navidrome.PREFIX + it.id } }
     val hidden = state.collection.hidden.count { it.startsWith("file:") || it.startsWith(Navidrome.PREFIX) }
     LazyColumn(Modifier.fillMaxSize()) {
         item { Header("Duplicates", "${groups.size} songs are in your library more than once · hiding keeps the file", back = back) }
@@ -3432,13 +3435,14 @@ private fun DuplicatesPage(ctx: Ctx, back: (() -> Unit)?) {
         groups.forEach { g ->
             item { Section("${g[0].title} — ${g[0].artist}") }
             items(g) { t ->
+                // Where each copy is, so you can tell them apart: the file, or the server's file with its kind and quality.
                 val where = if (t.id.startsWith("file:")) runCatching { java.io.File(java.net.URI(t.id)).path }.getOrDefault(t.fileName)
                     else if (t.id.startsWith(Proton.PREFIX)) "Proton Drive: " + (state.proton.songs.firstOrNull { Proton.PREFIX + it.uid == t.id }?.path ?: t.fileName)
-                    else "On your music server"
+                    else onServer[t.id]?.let { Subsonic.where(it, state.serverIsOnda) } ?: "On your music server"
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
                         ContextMenuArea(items = { listOf(ContextMenuItem("Hide this copy") { state.toggleHidden(t.id); ctx.undoable("Hidden: ${t.title}") { state.toggleHidden(t.id) } }) + trackMenu(ctx, g, t, null, emptySet()) }) {
-                            SongRow(null, t.album, where, "${ctx.state.playCounts[t.id] ?: 0} plays", t.durationMs, t.artUri, ctx.player?.current?.id == t.id) { ctx.play(listOf(t), 0) }
+                            SongRow(null, t.title, where, "${t.album} · ${ctx.state.playCounts[t.id] ?: 0} plays", t.durationMs, t.artUri, ctx.player?.current?.id == t.id) { ctx.play(listOf(t), 0) }
                         }
                     }
                     TextButton(onClick = { state.toggleHidden(t.id); ctx.undoable("Hidden: ${t.title}") { state.toggleHidden(t.id) } }, modifier = Modifier.padding(end = 16.dp)) { Text("Hide", color = TextDim) }
