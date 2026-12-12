@@ -51,6 +51,8 @@ class ServerScanTest {
         Server.disconnect(ctx)
         driveSongsBringLoudnessLyricsAndWhatTheyAre()
         Server.disconnect(ctx)
+        identifyKnowsTheKeyShowsAnswersAsTheyComeAndStops()
+        Server.disconnect(ctx)
         anUnreachableServerIsSaidToBe()
     }
 
@@ -264,6 +266,41 @@ class ServerScanTest {
             waitFor("told") { !IdentifyJob.state.value.running && Server.songs.value.firstOrNull()?.identified != null }
             val shown = Server.toTracks(Server.songs.value, Server.config.value, 0)
             assertEquals(listOf("Dune Choir" to "Glass Harbour"), Subsonic.identified(shown, Server.songs.value, Server.PREFIX).map { it.artist to it.title })
+        }
+    }
+
+    /** 0.1.11: the page knows whether the server keeps a key, answers show during the round, and Stop ends it. */
+    private fun identifyKnowsTheKeyShowsAnswersAsTheyComeAndStops() {
+        MockOndaServer("0.1.11").use { s ->
+            var listening = 0
+            var keyKept = false
+            s.answer = { method, q ->
+                when (method) {
+                    "search3" -> if (q["songOffset"] == "0") s.ok(""","searchResult3":{"song":[""" + (1..3).joinToString(",") { i ->
+                        """{"id":"s$i","title":"Track 0$i","artist":"Music","parent":"tim"${if (i == 1 && listening < 5 && s.called("ondaIdentify").isNotEmpty()) ""","ondaIdentified":{"none":true}""" else ""}}"""
+                    } + "]}") else s.ok(""","searchResult3":{"song":[]}""")
+                    "ondaIdentify" -> when {
+                        q["stop"] == "1" -> { listening = 0; s.ok(""","scanStatus":{"ondaIdentifying":0},"ondaRefused":[]""") }
+                        q["key"] == null && !keyKept -> s.failed("Add your AcoustID key in Onda first.")
+                        else -> { keyKept = true; listening = 100; s.ok(""","scanStatus":{"ondaIdentifying":100},"ondaRefused":[]""") }
+                    }
+                    "getScanStatus" -> { if (listening > 0) listening--; s.ok(""","scanStatus":{"scanning":false,"count":3,"ondaIdentifying":$listening,"ondaAcoustidKey":$keyKept}""") }
+                    else -> null
+                }
+            }
+            connect(s)
+            IdentifyJob.watch()
+            waitFor("asked about the key") { IdentifyJob.keyKept.value == false }
+            IdentifyJob.pollMs = 100
+            IdentifyJob.refreshMs = 0 // the list is read again on every look, so answers show as they come
+            IdentifyJob.start(listOf("srv:s1", "srv:s2", "srv:s3"), "k3y")
+            waitFor("the key is kept") { IdentifyJob.keyKept.value == true }
+            waitFor("an answer during the round") { IdentifyJob.state.value.running && Server.songs.value.any { it.identified?.none == true } }
+            IdentifyJob.stop()
+            waitFor("stopped") { !IdentifyJob.state.value.running }
+            assertEquals("1", s.called("ondaIdentify").last()["stop"])
+            assertEquals("Done. What AcoustID found is below.", IdentifyJob.state.value.message)
+            IdentifyJob.refreshMs = 120_000L
         }
     }
 

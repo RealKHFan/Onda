@@ -1,5 +1,6 @@
 package io.github.realkhfan.onda.data
 
+import io.github.realkhfan.onda.core.HeartTo
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +29,7 @@ object Prefs {
         "eq" to eq(ctx).joinToString(","), "eqPreset" to eqPreset(ctx), "lyricsScale" to lyricsScale(ctx).toString(),
         "playlistOrder" to playlistOrder(ctx), "autoplay" to autoplay(ctx).toString(), "releaseAlerts" to releaseAlerts(ctx).toString(),
         "apple" to appleSearch(ctx).toString(), "listenBrainz" to listenBrainz(ctx).toString(), "kbps" to streamKbps(ctx).toString(),
+        "heartTo" to HeartTo.text(heartTo(ctx)),
         server(ctx)?.let { "server" to JSONObject().put("url", it.url).put("user", it.user).put("salt", it.salt).put("token", it.token).toString() },
     )
 
@@ -47,6 +49,7 @@ object Prefs {
         m["lyricsScale"]?.toFloatOrNull()?.let { e.putFloat("lyrics_scale", it.coerceIn(0.6f, 1.8f)) }
         m["playlistOrder"]?.takeIf { it.isNotBlank() }?.let { e.putString("playlist_order", it) }
         m["kbps"]?.toIntOrNull()?.let { e.putInt("stream_kbps", it.coerceAtLeast(0)) }
+        m["heartTo"]?.let { e.putString("heart_to", HeartTo.text(HeartTo.parse(it))) }
         m["server"].orEmpty().let { v ->
             if (v.isBlank()) e.remove("srv_url").remove("srv_user").remove("srv_salt").remove("srv_token")
             else runCatching { JSONObject(v) }.getOrNull()?.takeIf { it.optString("url").isNotBlank() && it.optString("token").isNotBlank() }?.let {
@@ -58,6 +61,10 @@ object Prefs {
         val after = shared(ctx)
         return after.keys.filterTo(HashSet()) { after[it] != before[it] }
     }
+
+    /** Where the heart adds songs ([HeartTo]); empty: it opens Add to playlist. */
+    fun heartTo(ctx: Context): List<String> = HeartTo.parse(p(ctx).getString("heart_to", ""))
+    fun setHeartTo(ctx: Context, ids: List<String>) = p(ctx).edit().putString("heart_to", HeartTo.text(ids)).apply()
 
     fun appleSearch(ctx: Context): Boolean = p(ctx).getBoolean("apple_search", true)
     fun setAppleSearch(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("apple_search", on).apply()
@@ -190,6 +197,7 @@ object Prefs {
         bools.forEach { k -> if (p.contains(k)) o.put(k, p.getBoolean(k, false)) }
         p.getString("jamendo_id", null)?.let { o.put("jamendo_id", it) }
         if (p.contains("stream_kbps")) o.put("stream_kbps", p.getInt("stream_kbps", 0))
+        p.getString("heart_to", null)?.let { o.put("heart_to", it) }
     }
 
     fun import(ctx: Context, o: JSONObject) {
@@ -197,6 +205,7 @@ object Prefs {
         bools.forEach { k -> if (o.has(k)) e.putBoolean(k, o.optBoolean(k)) }
         if (o.has("jamendo_id")) e.putString("jamendo_id", o.optString("jamendo_id").trim())
         if (o.has("stream_kbps")) e.putInt("stream_kbps", o.optInt("stream_kbps"))
+        if (o.has("heart_to")) e.putString("heart_to", HeartTo.text(HeartTo.parse(o.optString("heart_to"))))
         e.apply()
     }
 

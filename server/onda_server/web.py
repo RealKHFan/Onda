@@ -294,7 +294,8 @@ def make_handler(store, hub):
                                                 "ondaWriting": stats["writing"], "ondaRenaming": stats["renaming"],
                                                 "ondaRenameFailed": stats["renameFailed"], "ondaWriteFailed": stats["writeFailed"],
                                                 "ondaIdentifying": stats["identifying"], "ondaIdentifyFailed": stats["identifyFailed"],
-                                                "ondaIdentifyProblem": stats["identifyProblem"], "ondaMeasured": stats["measured"]})
+                                                "ondaIdentifyProblem": stats["identifyProblem"], "ondaMeasured": stats["measured"],
+                                                "ondaAcoustidKey": stats["acoustidKey"]})
             if method == "ondaPutCover":
                 # A picture to write into files (0.1.7): the body is the picture; it's named by its SHA-256.
                 if body is None:
@@ -364,7 +365,9 @@ def make_handler(store, hub):
             if method == "ondaIdentify":
                 ids = [i.get("id") for i in items if lib.get(i.get("id"))]
                 refused = [{"id": i.get("id"), "message": "Only songs in your own Proton Drive."} for i in items if not lib.get(i.get("id"))]
-                if q.get("forget"):
+                if q.get("stop"):
+                    lib.stop_identify()
+                elif q.get("forget"):
                     lib.forget_identified(ids)
                 else:
                     try:

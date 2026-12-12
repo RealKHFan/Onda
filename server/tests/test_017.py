@@ -45,10 +45,14 @@ class NewIn017Test(Base):
     def post(self, method, form=None, body=None, ctype="application/x-www-form-urlencoded", user="tim", password="secret pass", conn=None):
         q = urllib.parse.urlencode(dict(u=user, t=hashlib.md5((password + "s4lt").encode()).hexdigest(), s="s4lt", v="1.16.1", c="Onda", f="json"))
         c = conn or http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
-        data = body if body is not None else urllib.parse.urlencode(form or {}).encode()
-        c.request("POST", f"/rest/{method}?{q}", data, {"Content-Type": ctype})
-        r = c.getresponse()
-        return json.loads(r.read())["subsonic-response"]
+        try:
+            data = body if body is not None else urllib.parse.urlencode(form or {}).encode()
+            c.request("POST", f"/rest/{method}?{q}", data, {"Content-Type": ctype})
+            r = c.getresponse()
+            return json.loads(r.read())["subsonic-response"]
+        finally:
+            if conn is None:
+                c.close()  # a connection of its own; one passed in is the caller's
 
     def done(self, key):
         until(lambda: self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"][key] == 0 and not self.hub.library("tim").indexing, 60)
@@ -94,6 +98,7 @@ class NewIn017Test(Base):
 
     def test_a_picture_too_big_is_not_read_and_the_connection_ends(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        self.addCleanup(c.close)
         q = urllib.parse.urlencode(dict(u="tim", t=hashlib.md5(b"secret passs4lt").hexdigest(), s="s4lt", v="1.16.1", c="Onda", f="json"))
         c.putrequest("POST", f"/rest/ondaPutCover?{q}")
         c.putheader("Content-Type", "image/jpeg")
@@ -105,6 +110,7 @@ class NewIn017Test(Base):
 
     def test_a_wrong_password_still_reads_the_picture_so_the_connection_goes_on(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        self.addCleanup(c.close)
         self.assertEqual(self.post("ondaPutCover", body=JPEG, ctype="image/jpeg", password="wrong", conn=c)["status"], "failed")
         self.assertEqual(self.post("ping", conn=c)["status"], "ok")  # same connection, nothing left over from the picture
 
@@ -242,6 +248,7 @@ class NewIn017Test(Base):
 
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)  # runs after shutdown (cleanups go last first)
         self.addCleanup(srv.shutdown)
         os.environ["ONDA_ACOUSTID_URL"] = f"http://127.0.0.1:{srv.server_address[1]}/v2/lookup"
         fp = os.path.join(self.tmp, "fpcalc")
@@ -289,6 +296,30 @@ class NewIn017Test(Base):
         self.post("ondaIdentify", {"items": json.dumps([{"id": sid}]), "key": "k3y"})
         self.done("ondaIdentifying")
         self.assertEqual(self.songs()["No Cover"]["ondaIdentified"], {"none": True})
+
+    # ---------- 0.1.11: the key's state, and a round can be stopped ----------
+
+    def test_status_says_whether_a_key_is_kept(self):
+        self.acoustid(lambda q: {"status": "ok", "results": []})
+        self.read_library()
+        self.assertIs(self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaAcoustidKey"], False)
+        self.post("ondaIdentify", {"items": json.dumps([{"id": self.songs()["No Cover"]["id"]}]), "key": "k3y"})
+        self.done("ondaIdentifying")
+        self.assertIs(self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaAcoustidKey"], True)
+
+    def test_stop_ends_the_round(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.acoustid(lambda q: (gate.wait(10), {"status": "ok", "results": []})[1])  # each lookup waits until let go
+        self.read_library()
+        ids = [{"id": s["id"]} for s in self.songs().values()]
+        self.post("ondaIdentify", {"items": json.dumps(ids), "key": "k3y"})
+        r = self.post("ondaIdentify", {"items": "[]", "stop": "1"})
+        self.assertEqual((r["status"], r["scanStatus"]["ondaIdentifying"]), ("ok", 0))
+        gate.set()
+        self.done("ondaIdentifying")
+        told = [s for s in self.songs().values() if "ondaIdentified" in s]
+        self.assertLessEqual(len(told), 1)  # at most the one being told when it was stopped
 
 
 if __name__ == "__main__":

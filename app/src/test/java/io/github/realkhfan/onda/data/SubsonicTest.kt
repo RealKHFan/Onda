@@ -116,4 +116,39 @@ class SubsonicTest {
         assertEquals(Subsonic.Scan(false, 3, false, 0, null, renaming = 870, renameFailed = 2), Subsonic.parseScan(Subsonic.unwrap(
             """{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":3,"ondaRenaming":870,"ondaRenameFailed":2}}}""")))
     }
+
+    // ---------- Identify by sound ----------
+
+    private fun song(id: String, owner: String = "tim", tagless: Boolean = false, identified: Subsonic.Identified? = null) =
+        Subsonic.Song(id, "T$id", "A", "", "A", 0, 200, null, owner = owner, tagless = tagless, identified = identified)
+
+    @Test fun identifyShowsWhatItCanDoAndDid() {
+        val found = Subsonic.Identified("Glass", "Dune", "", 0.9)
+        val none = Subsonic.Identified("", "", "", 0.0, none = true)
+        val songs = listOf(song("1", tagless = true), song("2", tagless = true), song("3"), song("4", identified = found),
+            song("5", identified = none), song("6", tagless = true, identified = none), song("x", owner = "ana", tagless = true))
+        val v = Subsonic.identifyView(songs, "tim", edited = setOf("srv:2"), prefix = "srv:")
+        assertEquals(listOf("1", "2", "3", "4", "5", "6"), v.mine.map { it.id }) // another user's songs aren't yours to send
+        assertEquals(listOf("1"), v.nameless.map { it.id }) // 2 you edited yourself, 6 was asked already
+        assertEquals(listOf("1", "2", "3"), v.unchecked.map { it.id })
+        assertEquals(1, v.known)
+        assertEquals(listOf("5", "6"), v.unknown.map { it.id })
+    }
+
+    @Test fun identifySaysHowLongAndHowItEnded() {
+        assertEquals("about a minute", Subsonic.identifyTime(10))
+        assertEquals("about 7 minutes", Subsonic.identifyTime(100))
+        assertEquals("about 2 hours", Subsonic.identifyTime(1775))
+        assertEquals("about 1.5 hours", Subsonic.identifyTime(1300))
+        assertEquals("Done. What AcoustID found is below.", Subsonic.identifyDone(0, null, 0))
+        assertEquals("Onda Server still listens to 3 songs. Stopped: AcoustID: invalid API key", Subsonic.identifyDone(3, "AcoustID: invalid API key", 5))
+        assertTrue(Subsonic.identifyDone(0, null, 2).startsWith("2 couldn't be fingerprinted"))
+    }
+
+    @Test fun theServerSaysWhetherItKeepsAKey() {
+        fun scan(extra: String) = Subsonic.parseScan(org.json.JSONObject("""{"scanStatus":{"scanning":false,"count":3$extra}}"""))
+        assertNull(scan("").acoustidKey) // a server before 0.1.11 can't say
+        assertEquals(true, scan(""","ondaAcoustidKey":true""").acoustidKey)
+        assertEquals(false, scan(""","ondaAcoustidKey":false""").acoustidKey)
+    }
 }

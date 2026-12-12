@@ -10,8 +10,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * "Identify songs by their sound": Onda Server fingerprints your Drive songs whose tags don't name them and asks AcoustID which
- * recording each is (a few seconds each, also when Onda is closed). The answers come with the server's song list.
+ * "Identify songs by their sound": Onda Server fingerprints your Drive songs (those whose tags don't name them, the ones not checked
+ * yet, or all of them) and asks AcoustID which recording each is (a few seconds each, also when Onda is closed). The answers come
+ * with the server's song list.
  */
 object IdentifyJob {
     /** [left]: songs the server still has to tell; [message] when done or refused. */
@@ -19,8 +20,14 @@ object IdentifyJob {
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
+
+    /** Onda Server keeps an AcoustID key; null: not known yet, or a server before 0.1.11 (which can't stop a round either). */
+    private val _keyKept = MutableStateFlow<Boolean?>(null)
+    val keyKept: StateFlow<Boolean?> = _keyKept.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     internal var pollMs = 5_000L
+    /** How often the song list is read again while the server listens, so answers show as they come. */
+    internal var refreshMs = 120_000L
 
     /** [key]: your AcoustID application key, kept by the server (blank: the one it has). */
     fun start(ids: List<String>, key: String) {
@@ -29,15 +36,23 @@ object IdentifyJob {
         scope.launch {
             val refused = Server.identify(ids, key.trim().ifEmpty { null })
             if (refused != null) { _state.value = State(message = refused); return@launch }
+            if (_keyKept.value != null) _keyKept.value = true // taken, so the server has one now
             follow()
         }
     }
 
-    /** Shows a round the server is still working through (after Onda was closed, or started on your PC). */
+    /** Ends the round on the server (0.1.11): songs not told yet stay as they are. */
+    fun stop() {
+        scope.launch { Server.identify(emptyList(), null, stop = true) }
+    }
+
+    /** Asks the server whether it keeps a key, and shows a round it's still working through (after Onda was closed, or started on your PC). */
     fun watch() {
-        if (_state.value.running || !Server.canSendLists()) return
+        if (!Server.canSendLists()) return
         scope.launch {
-            val n = Server.status()?.identifying ?: 0
+            val st = Server.status() ?: return@launch
+            _keyKept.value = st.acoustidKey
+            val n = st.identifying
             if (n == 0 || _state.value.running) return@launch
             _state.value = State(running = true, total = n, left = n)
             follow()
@@ -50,14 +65,14 @@ object IdentifyJob {
     }
 
     private suspend fun follow() {
-        val problem = Server.waitForQueue(pollMs, 12 * 3_600_000L, { it.identifying }) { n -> _state.update { it.copy(left = n) } }
+        var listed = System.currentTimeMillis()
+        val problem = Server.waitForQueue(pollMs, 12 * 3_600_000L, { it.identifying }) { n ->
+            _state.update { it.copy(left = n) }
+            if (System.currentTimeMillis() - listed >= refreshMs) { listed = System.currentTimeMillis(); Server.sync() }
+        }
         val st = Server.status()
         Server.syncAndWait()
-        val left = _state.value.left
-        _state.value = State(message = listOfNotNull(
-            "Onda Server still listens to $left ${if (left == 1) "song" else "songs"}.".takeIf { left > 0 },
-            (st?.identifyProblem ?: problem)?.let { "Stopped: $it" },
-            "${st?.identifyFailed} couldn't be fingerprinted or looked up.".takeIf { (st?.identifyFailed ?: 0) > 0 && st?.identifyProblem == null },
-        ).joinToString(" ").ifEmpty { "Done: the songs AcoustID knows are listed below." })
+        _state.value = State(message = Subsonic.identifyDone(_state.value.left, st?.identifyProblem ?: problem, st?.identifyFailed ?: 0))
     }
+
 }

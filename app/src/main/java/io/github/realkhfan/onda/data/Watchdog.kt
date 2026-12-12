@@ -14,12 +14,13 @@ import java.util.Locale
 /**
  * Onda's own record of a hang, for the freeze report: Android's report of a freeze can come without Onda's threads (the phone
  * was too busy to take them). A thread here notes what the screen's thread was doing when it hasn't answered for [STALL_MS],
- * and what every thread was doing when Onda's memory passes [MEMORY_MB]. Kept in Onda's own storage (the last few), shown
+ * and what every thread was doing when Onda's memory passes [MEMORY_MB] (once per start). Kept in Onda's own storage (the last few), shown
  * and saved only through Settings → Freeze or crash report.
  */
 object Watchdog {
     private const val STALL_MS = 2_500L
-    private const val MEMORY_MB = 700L
+    private const val MEMORY_MB = 1_024L
+    private const val PAUSED_MS = 1_500L
     private const val KEEP = 4
     private const val MAX_CHARS = 60_000
 
@@ -38,12 +39,16 @@ object Watchdog {
             var memoryNoted = false
             while (true) {
                 main.post { answered = SystemClock.uptimeMillis() }
+                val before = SystemClock.uptimeMillis()
                 Thread.sleep(500)
-                val waited = SystemClock.uptimeMillis() - answered
-                if (waited > STALL_MS && !stalled) {
+                val now = SystemClock.uptimeMillis()
+                val waited = now - answered
+                val stall = stalledFor(now - before, waited)
+                if (stall == null && now - before > PAUSED_MS) answered = now
+                if (stall != null && !stalled) {
                     stalled = true // once per hang
-                    note("The screen's thread hasn't answered for ${waited / 1000.0} s", everyThread = false)
-                } else if (waited < STALL_MS) stalled = false
+                    note("The screen's thread hasn't answered for ${stall / 1000.0} s", everyThread = false)
+                } else if (stall == null) stalled = false
                 if (!memoryNoted && residentMb() > MEMORY_MB) {
                     memoryNoted = true // once per start
                     note("Onda's memory passed $MEMORY_MB MB", everyThread = true)
@@ -51,6 +56,12 @@ object Watchdog {
             }
         }, "Onda watchdog").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }.start()
     }
+
+    /**
+     * How long the screen's thread was stuck, or null. [slept] is how long the watcher's own half-second sleep really took:
+     * much longer means Android paused all of Onda (it was in the background), so the screen's thread wasn't stuck.
+     */
+    internal fun stalledFor(slept: Long, waited: Long): Long? = if (slept <= PAUSED_MS && waited > STALL_MS) waited else null
 
     /** Where notes go, without the watching thread (tests). */
     internal fun at(f: File) { file = f }

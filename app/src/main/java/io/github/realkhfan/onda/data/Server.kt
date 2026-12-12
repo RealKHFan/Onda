@@ -268,9 +268,9 @@ object Server {
     }
 
     /** Asks Onda Server to tell [ids] by their sound with your AcoustID [key] (kept there); [forget] drops answers instead. */
-    suspend fun identify(ids: List<String>, key: String?, forget: Boolean = false): String? {
+    suspend fun identify(ids: List<String>, key: String?, forget: Boolean = false, stop: Boolean = false): String? {
         val cfg = _config.value ?: return "Not connected to Onda Server."
-        return withContext(Dispatchers.IO) { DriveLists.identify(cfg, ids.map { it.removePrefix(PREFIX) }, key, forget) }
+        return withContext(Dispatchers.IO) { DriveLists.identify(cfg, ids.map { it.removePrefix(PREFIX) }, key, forget, stop) }
     }
 
     /** Onda Server takes a list of renames at once and works through it by itself (0.1.5 or newer). */

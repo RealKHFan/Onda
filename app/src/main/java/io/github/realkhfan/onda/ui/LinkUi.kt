@@ -208,7 +208,17 @@ internal fun PcSettings(onMessage: (String) -> Unit, getAll: MenuAction? = null)
         }
         // "Sync now" merges both ways, so it never matters which side starts it.
         Text("Sync now merges both sides: nothing on the PC or here is replaced.", color = TextDim, fontSize = 12.sp)
-        getAll?.let { a -> OutlinedButton(onClick = a.run) { Icon(a.icon, null); Spacer(Modifier.width(6.dp)); Text(a.label) } }
+        getAll?.let { a ->
+            // Copying needs the PC there now, so the button only shows while it answers (asked while Settings is open).
+            var reachable by remember(c) { mutableStateOf<Boolean?>(null) }
+            LaunchedEffect(c) { while (true) { reachable = Link.state() != null; kotlinx.coroutines.delay(20_000) } }
+            when (reachable) {
+                true -> OutlinedButton(onClick = a.run) { Icon(a.icon, null); Spacer(Modifier.width(6.dp)); Text(a.label) }
+                false -> Text("Your greyed-out songs can be copied here from ${c.name} when it's on this Wi-Fi with Onda open.",
+                    color = TextDim, fontSize = 12.sp)
+                null -> {}
+            }
+        }
     }
     if (linking) LinkDialog(onMessage, onDone = { msg -> linking = false; msg?.let(onMessage) })
 }

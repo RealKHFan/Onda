@@ -1,6 +1,9 @@
 package io.github.realkhfan.onda.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -295,50 +298,104 @@ internal fun WriteTagsScreen(plan: List<SpotifyImport.Details>, canWrite: Boolea
  * "Identify songs by their sound": Onda Server listens to your Drive songs whose tags don't name them and asks AcoustID which
  * recording each one is. The answers are offered like Spotify's details: ticked, then used as your edits.
  */
+/**
+ * "Identify by sound": what it does, how far it got (your Drive songs, checked, found, not known), which songs to send (those whose
+ * tags don't name them, those not checked yet, or all again), the round as it runs, and AcoustID's answers to pick from.
+ */
 @Composable
-internal fun IdentifyScreen(candidates: List<Track>, found: List<SpotifyImport.Details>, notKnown: Int, can: Boolean, onBack: () -> Unit) {
+internal fun IdentifyScreen(
+    view: io.github.realkhfan.onda.data.Subsonic.IdentifyView, found: List<SpotifyImport.Details>, byId: Map<String, Track>,
+    can: Boolean, onBack: () -> Unit,
+) {
     val job by IdentifyJob.state.collectAsState()
+    val keyKept by IdentifyJob.keyKept.collectAsState()
     LaunchedEffect(Unit) { IdentifyJob.watch() }
     var key by remember { mutableStateOf("") }
+    var newKey by remember { mutableStateOf(false) }
+    var showUnknown by remember { mutableStateOf(false) }
     var selected by remember(found) { mutableStateOf(found.map { it.from.id }.toSet()) }
     var undo by remember { mutableStateOf<Map<String, Overrides.Meta?>?>(null) }
+    val checked = view.mine.size - view.unchecked.size
+    // A key is needed only when the server says it has none (an older server can't say: it answers when one is missing).
+    val needsKey = keyKept == false && key.isBlank()
+    fun send(songs: List<io.github.realkhfan.onda.data.Subsonic.Song>) = IdentifyJob.start(songs.map { Server.PREFIX + it.id }, key)
     Column(Modifier.fillMaxSize()) {
         BackTopBar("Identify by sound", onBack)
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Onda Server listens to your Proton Drive songs whose tags don't name them and asks AcoustID, a free music " +
-                        "database, which recording each one is. Only a fingerprint of the sound and its length are sent: no names, no files.",
-                        color = TextDim, fontSize = 13.sp)
-                    if (!can) Text("Update Onda Server to ${io.github.realkhfan.onda.data.Subsonic.LISTS} or newer for this: in CasaOS, pull " +
-                        "ghcr.io/realkhfan/onda-server:latest and recreate the app.", color = ErrorRed, fontSize = 13.sp)
-                    if (can && candidates.isNotEmpty() && !job.running) {
-                        androidx.compose.material3.OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
-                            label = { Text("AcoustID key") },
-                            supportingText = { Text("Only needed once: Onda Server keeps it. Get one free at acoustid.org (sign in, then “Register a new application”).") })
-                        Button(onClick = { IdentifyJob.start(candidates.map { it.id }, key) }) { Text("Identify ${songCount(candidates.size)}") }
+                    Text("Onda Server plays each song to itself, makes a fingerprint of its sound and asks AcoustID, a free music database, " +
+                        "which recording it is. Only the fingerprint and the length are sent: no names, no files. Nothing changes until you " +
+                        "pick AcoustID's answers below.", color = TextDim, fontSize = 13.sp)
+                    if (!can) Text("Update Onda Server to ${io.github.realkhfan.onda.data.Subsonic.LISTS} or newer for this: Settings → Music " +
+                        "server → Open the server page → Server update.", color = ErrorRed, fontSize = 13.sp)
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg).padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Your Proton Drive: ${songCount(view.mine.size)}", color = TextMain, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                        Text("${view.nameless.size} with no title or artist in their tags", color = TextDim, fontSize = 13.sp)
+                        Text("$checked checked so far: ${view.known} found by AcoustID · ${view.unknown.size} not known to it", color = TextDim, fontSize = 13.sp)
+                        when (keyKept) {
+                            true -> Text("AcoustID key: kept on Onda Server ✓", color = TextDim, fontSize = 13.sp)
+                            false -> Text("AcoustID key: not added yet (needed once)", color = ErrorRed, fontSize = 13.sp)
+                            null -> {}
+                        }
                     }
-                    if (can && candidates.isEmpty() && found.isEmpty() && !job.running) Text("Every Drive song of yours has tags that name it, or was asked about already.",
-                        color = TextDim, fontSize = 13.sp)
                     if (job.running) {
-                        Text("Onda Server listens: ${job.left} of ${job.total} left (a few seconds each). It carries on when you leave or close Onda.",
-                            color = TextMain, fontSize = 13.sp)
-                        LinearProgressIndicator(progress = { if (job.total == 0) 0f else (job.total - job.left).toFloat() / job.total }, Modifier.fillMaxWidth(), color = Accent)
+                        val done = job.total - job.left
+                        Text("Listening: $done of ${job.total} done, ${job.left} left (${io.github.realkhfan.onda.data.Subsonic.identifyTime(job.left)}). " +
+                            "Answers show below as they come. It carries on when you leave or close Onda.", color = TextMain, fontSize = 13.sp)
+                        LinearProgressIndicator(progress = { if (job.total == 0) 0f else done.toFloat() / job.total }, Modifier.fillMaxWidth(), color = Accent)
+                        if (keyKept != null) OutlinedButton(onClick = { IdentifyJob.stop() }) { Text("Stop") }
+                    } else if (can) {
+                        if (keyKept != true || newKey) {
+                            androidx.compose.material3.OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), singleLine = true,
+                                label = { Text("AcoustID key") },
+                                supportingText = { Text("Only needed once: Onda Server keeps it. Get one free at acoustid.org (sign in, then “Register a new application”).") })
+                        } else TextButton(onClick = { newKey = true }) { Text("Use another AcoustID key", color = Accent) }
+                        if (view.nameless.isNotEmpty()) Button(onClick = { send(view.nameless) }, enabled = !needsKey) {
+                            Text("Identify ${songCount(view.nameless.size)} without names")
+                        }
+                        if (view.unchecked.isNotEmpty()) {
+                            OutlinedButton(onClick = { send(view.unchecked) }, enabled = !needsKey) { Text("Check ${songCount(view.unchecked.size)} not checked yet") }
+                            Text("Also finds songs whose tags are wrong. ${io.github.realkhfan.onda.data.Subsonic.identifyTime(view.unchecked.size).replaceFirstChar { it.uppercase() }}; " +
+                                "you can stop it any time.", color = TextDim, fontSize = 12.sp)
+                        }
+                        if (checked > 0) TextButton(onClick = { send(view.mine) }, enabled = !needsKey) { Text("Check all ${songCount(view.mine.size)} again", color = Accent) }
+                        if (view.mine.isEmpty()) Text("No Proton Drive songs of yours yet.", color = TextDim, fontSize = 13.sp)
                     }
                     job.message?.let { Text(it, color = TextMain, fontSize = 13.sp) }
-                    if (notKnown > 0) Text("$notKnown ${if (notKnown == 1) "song isn't" else "songs aren't"} known to AcoustID.", color = TextDim, fontSize = 13.sp)
-                    if (found.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                }
+            }
+            if (found.isNotEmpty()) {
+                item { SectionTitle("Different from your details (${found.size})", "Crossed out: what Onda shows now. Below: AcoustID's answer. Tick the ones to use.") }
+                item {
+                    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val u = undo
                         if (u == null) Button(onClick = { undo = Overrides.editMany(found.filter { it.from.id in selected }) }, enabled = selected.isNotEmpty()) {
                             Text("Use for ${songCount(selected.size)}")
                         } else OutlinedButton(onClick = { Overrides.putBack(u); undo = null }) { Text("Undo") }
                     }
                 }
+                items(found, key = { it.from.id }) { d ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id } }
+                        TextButton(onClick = { IdentifyJob.forget(listOf(d.from.id)) }, enabled = undo == null) { Text("Not right", color = TextDim) }
+                    }
+                }
+            } else if (view.known > 0) item {
+                Text("Every song AcoustID found already has its details in Onda.", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
             }
-            items(found, key = { it.from.id }) { d ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id } }
-                    TextButton(onClick = { IdentifyJob.forget(listOf(d.from.id)) }, enabled = undo == null) { Text("Not right", color = TextDim) }
+            if (view.unknown.isNotEmpty()) {
+                item {
+                    SectionTitle("Not known to AcoustID (${view.unknown.size})", "Rare songs, remixes and some uploads aren't in its database; they keep their details.")
+                    TextButton(onClick = { showUnknown = !showUnknown }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                        Text(if (showUnknown) "Hide them" else "Show them", color = Accent)
+                    }
+                }
+                if (showUnknown) items(view.unknown, key = { "u" + it.id }) { s ->
+                    val t = byId[Server.PREFIX + s.id]
+                    Text("${t?.artist ?: s.artist} - ${t?.title ?: s.title}", color = TextMain, fontSize = 13.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(16.dp, 4.dp))
                 }
             }
         }

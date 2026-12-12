@@ -169,6 +169,7 @@ import io.github.realkhfan.onda.BuildConfig
 import io.github.realkhfan.onda.core.Album
 import io.github.realkhfan.onda.core.ArtistGroup
 import io.github.realkhfan.onda.core.FolderGroup
+import io.github.realkhfan.onda.core.HeartTo
 import io.github.realkhfan.onda.core.Grouping
 import io.github.realkhfan.onda.core.Match
 import io.github.realkhfan.onda.core.Smart
@@ -481,7 +482,13 @@ fun OndaApp(player: PlayerState?) {
     fun getMissing(list: List<Track>): List<MenuAction> {
         val pc = linkedPc ?: return emptyList()
         val items = list.mapNotNull(Downloads::forMissing).takeIf { it.isNotEmpty() } ?: return emptyList()
-        return listOf(MenuAction("Get ${songCount(items.size)} from ${pc.name}", Icons.Rounded.Download) { download(items) })
+        return listOf(MenuAction("Get ${songCount(items.size)} from ${pc.name}", Icons.Rounded.Download) {
+            // Asked first: a download from a PC that isn't there only failed quietly a minute later.
+            scope.launch {
+                if (Link.state() != null) download(items)
+                else toast("Couldn't reach ${pc.name}. Open Onda on it, on the same Wi-Fi, and try again.")
+            }
+        })
     }
     fun downloadAll(list: List<Track>, free: List<RemoteTrack> = emptyList()): (() -> Unit)? =
         (list.mapNotNull { Downloads.forTrack(it, serverCfg) } + free.mapNotNull { Downloads.forRemote(it) })
@@ -542,6 +549,24 @@ fun OndaApp(player: PlayerState?) {
     fun addToPlaylist(pl: PlaylistStore.Playlist, list: List<Track>) {
         PlaylistStore.addToPlaylist(pl.id, list.map { it.id })
         toast(if (list.size == 1) "Added to ${pl.name}" else "Added ${songCount(list.size)} to ${pl.name}")
+    }
+    /** The heart: straight into the places chosen in Settings, else Add to playlist (nothing chosen, or it's in all of them). */
+    fun heart(id: String) {
+        val pls = PlaylistStore.playlists.value.associateBy { it.id }
+        val add = HeartTo.missing(Prefs.heartTo(ctx), pls::containsKey) { pid ->
+            if (pid == HeartTo.LIKED) id in PlaylistStore.liked.value else id in pls.getValue(pid).trackIds
+        }
+        if (add.isEmpty()) {
+            adding = AddRequest(listOf(id), canLike = true) { pl -> PlaylistStore.addToPlaylist(pl.id, listOf(id)) }
+            return
+        }
+        add.forEach { pid -> if (pid == HeartTo.LIKED) PlaylistStore.toggleLike(id) else PlaylistStore.addToPlaylist(pid, listOf(id)) }
+        undoable("Added to ${add.joinToString(", ") { if (it == HeartTo.LIKED) "Liked Songs" else pls.getValue(it).name }}") {
+            add.forEach { pid ->
+                if (pid != HeartTo.LIKED) PlaylistStore.removeFromPlaylist(pid, id)
+                else if (id in PlaylistStore.liked.value) PlaylistStore.toggleLike(id)
+            }
+        }
     }
     fun addSongs(list: List<Track>) {
         adding = AddRequest(list.map { it.id }, canLike = list.none { LinkSync.isMissing(it.id) }) { pl -> PlaylistStore.addToPlaylist(pl.id, list.map { it.id }) }
@@ -744,6 +769,7 @@ fun OndaApp(player: PlayerState?) {
                             onMessage = ::toast,
                             // Every greyed-out song in your playlists and Liked Songs, copied from your PC at once.
                             getAllFromPc = getMissing((playlists.flatMap { it.trackIds } + liked).distinct().mapNotNull(LinkSync::missingTrack)).firstOrNull(),
+                            playlists = orderedPlaylists, playlistArt = playlistArt,
                         ) { pop() }
                         MatchRoute -> MatchScreen(onBack = { pop() }, onRename = { push(RenameRoute) })
                         SpotifyDetailsRoute -> SpotifyDetailsScreen(onBack = { pop() }, onRename = { pop(); push(RenameRoute) },
@@ -752,12 +778,11 @@ fun OndaApp(player: PlayerState?) {
                             val user = serverCfg?.user
                             val shown = remember(serverTracks, meta, coversHere) { Overrides.apply(serverTracks, meta) }
                             val byId = remember(shown) { shown.associateBy { it.id } }
-                            val candidates = remember(serverSongs, meta, user) {
-                                if (user == null || !onda) emptyList()
-                                else Subsonic.toIdentify(serverSongs, user, meta.keys, Server.PREFIX).mapNotNull { byId[Server.PREFIX + it.id] }
+                            val view = remember(serverSongs, meta, user, onda) {
+                                Subsonic.identifyView(if (user == null || !onda) emptyList() else serverSongs, user.orEmpty(), meta.keys, Server.PREFIX)
                             }
-                            IdentifyScreen(candidates, remember(shown, serverSongs) { Subsonic.identified(shown, serverSongs, Server.PREFIX) },
-                                serverSongs.count { it.identified?.none == true }, Server.canSendLists()) { pop() }
+                            IdentifyScreen(view, remember(shown, serverSongs) { Subsonic.identified(shown, serverSongs, Server.PREFIX) }, byId,
+                                Server.canSendLists()) { pop() }
                         }
                         WriteTagsRoute -> WriteTagsScreen(
                             remember(serverTracks, serverSongs, meta, serverCfg, onda) {
@@ -862,6 +887,7 @@ fun OndaApp(player: PlayerState?) {
                             drive, onda, linkedPc, player, onBack = { pop() },
                             onMenu = { menuFor = MenuFor(it, null, false) }, onQueue = ::queue,
                             onGetAll = { list -> download(list.mapNotNull(Downloads::forMissing)) },
+                            onAddTo = { addSongs(listOf(it)) },
                         )
                         is RemoteArtistRoute -> {
                             val mine = remember(artists, d.artist.name) { artists.firstOrNull { Match.norm(it.name) == Match.norm(d.artist.name) } }
@@ -1071,12 +1097,13 @@ fun OndaApp(player: PlayerState?) {
                 FullPlayer(
                     player = p,
                     tint = tint,
-                    saved = if (remote != null) remote.key in wantKeys else liked.contains(likeId),
+                    saved = if (remote != null) remote.key in wantKeys else likeId != null && (liked.contains(likeId) ||
+                        Prefs.heartTo(ctx).any { pid -> playlists.any { it.id == pid && likeId in it.trackIds } }),
                     onClose = { fullPlayer = false },
-                    // The heart opens Add to playlist (Liked Songs is its first row), like Spotify's.
+                    // The heart adds to the playlists chosen in Settings, or opens Add to playlist (Liked Songs first), like Spotify's.
                     onSave = {
                         if (remote != null) PlaylistStore.toggleWant(remote)
-                        else likeId?.let { id -> adding = AddRequest(listOf(id), canLike = true) { pl -> PlaylistStore.addToPlaylist(pl.id, listOf(id)) } }
+                        else likeId?.let(::heart)
                     },
                     onMenu = {
                         if (remote != null) remoteMenu = remote
@@ -1976,6 +2003,8 @@ internal fun SettingsScreen(
     library: List<Track> = emptyList(),
     onMessage: (String) -> Unit = {},
     getAllFromPc: MenuAction? = null,
+    playlists: List<PlaylistStore.Playlist> = emptyList(),
+    playlistArt: (PlaylistStore.Playlist) -> String? = { null },
     onBack: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -2156,6 +2185,7 @@ internal fun SettingsScreen(
                 }
                 Switch(checked = keepPlaying, onCheckedChange = { keepPlaying = it; Prefs.setKeepPlaying(ctx, it) })
             }
+            HeartSetting(playlists, playlistArt)
             Row(Modifier.fillMaxWidth().clickable { autoplay = !autoplay; Prefs.setAutoplay(ctx, autoplay) }, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("Similar songs when the queue ends", color = TextMain)
@@ -2596,18 +2626,6 @@ internal fun AddToPlaylistSheet(
             placeholder = { Text("Find a playlist") }, leadingIcon = { Icon(Icons.Rounded.Search, null) })
         MenuRow("New playlist", Icons.Rounded.Add) { onCreate(picks()) }
         HorizontalDivider(color = Raised)
-        @Composable fun PickRow(name: String, sub: String, on: Boolean, cover: @Composable () -> Unit, toggle: () -> Unit) {
-            Row(Modifier.fillMaxWidth().toggleable(on, onValueChange = { toggle() }, role = Role.Checkbox).padding(16.dp, 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                cover()
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(name, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(sub, color = TextDim, fontSize = 12.sp)
-                }
-                Checkbox(on, null, colors = CheckboxDefaults.colors(checkedColor = Accent))
-            }
-        }
         val words = query.trim().lowercase()
         if (liked != null && (words.isEmpty() || "liked songs".contains(words))) {
             PickRow("Liked Songs", songCount(liked.size), like, { IconTile(Icons.Rounded.Favorite, 44.dp) }) { like = !like }
@@ -2616,6 +2634,57 @@ internal fun AddToPlaylistSheet(
             PickRow(pl.name, songCount(pl.trackIds.size), pl.id in ticked, { Art(art(pl), 44.dp) }) {
                 ticked = if (pl.id in ticked) ticked - pl.id else ticked + pl.id
             }
+        }
+    }
+}
+
+/** A row with a cover and a tick box, for picking playlists. */
+@Composable
+private fun PickRow(name: String, sub: String, on: Boolean, cover: @Composable () -> Unit, toggle: () -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(on, onValueChange = { toggle() }, role = Role.Checkbox).padding(16.dp, 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        cover()
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, color = TextDim, fontSize = 12.sp)
+        }
+        Checkbox(on, null, colors = CheckboxDefaults.colors(checkedColor = Accent))
+    }
+}
+
+/** Settings → Playback: what the heart does ([HeartTo]); synced with your PC. */
+@Composable
+private fun HeartSetting(playlists: List<PlaylistStore.Playlist>, art: (PlaylistStore.Playlist) -> String?) {
+    val ctx = LocalContext.current
+    var chosen by remember { mutableStateOf(Prefs.heartTo(ctx)) }
+    var picking by remember { mutableStateOf(false) }
+    val liked by PlaylistStore.liked.collectAsState()
+    Row(Modifier.fillMaxWidth().clickable { picking = true }, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text("Heart button", color = TextMain)
+            Text(HeartTo.describe(chosen) { id -> playlists.firstOrNull { it.id == id }?.name }, color = TextDim, fontSize = 12.sp)
+        }
+        TextButton(onClick = { picking = true }) { Text("Choose", color = Accent) }
+    }
+    if (picking) {
+        var ticked by remember { mutableStateOf(chosen.toSet()) }
+        fun flip(id: String) { ticked = if (id in ticked) ticked - id else ticked + id }
+        MenuSheet({ picking = false }) {
+            Row(Modifier.fillMaxWidth().padding(16.dp, 0.dp, 8.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("The heart adds songs to", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                Button(onClick = {
+                    // In the order shown: Liked Songs, then your playlists.
+                    chosen = (listOf(HeartTo.LIKED) + playlists.map { it.id }).filter { it in ticked }
+                    Prefs.setHeartTo(ctx, chosen)
+                    picking = false
+                }, colors = ButtonDefaults.buttonColors(containerColor = Accent)) { Text("Done") }
+            }
+            Text("Tick one or more. Tick none and the heart opens Add to playlist, so you pick each time.",
+                color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp))
+            HorizontalDivider(color = Raised)
+            PickRow("Liked Songs", songCount(liked.size), HeartTo.LIKED in ticked, { IconTile(Icons.Rounded.Favorite, 44.dp) }) { flip(HeartTo.LIKED) }
+            playlists.forEach { pl -> PickRow(pl.name, songCount(pl.trackIds.size), pl.id in ticked, { Art(art(pl), 44.dp) }) { flip(pl.id) } }
         }
     }
 }

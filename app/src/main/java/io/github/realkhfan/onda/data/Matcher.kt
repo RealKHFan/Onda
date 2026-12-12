@@ -105,7 +105,10 @@ object Matcher {
     }
 
     fun replaceAllConfident() {
-        _state.value.proposals.filter { it.confidence == Confidence.HIGH }.forEach { decide(it, true) }
+        val sure = _state.value.proposals.filter { it.confidence == Confidence.HIGH }
+        Overrides.replaceMany(sure.map { it.track to it.match })
+        val ids = sure.map { it.track.id }.toSet()
+        _state.update { s -> s.copy(proposals = s.proposals.filterNot { it.track.id in ids }) }
     }
 
     fun keepAll() {

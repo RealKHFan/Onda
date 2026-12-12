@@ -1,6 +1,7 @@
 package io.github.realkhfan.onda.desktop
 
 import io.github.realkhfan.onda.core.Grouping
+import io.github.realkhfan.onda.core.HeartTo
 import io.github.realkhfan.onda.core.FileNames
 import io.github.realkhfan.onda.core.LinkSync
 
@@ -694,6 +695,7 @@ class AppState(private val scope: CoroutineScope) {
             "albumGain" to s.albumGain.toString(), "eq" to s.eq.joinToString(","), "eqPreset" to s.eqPreset, "lyricsScale" to s.lyricsScale.toString(),
             "playlistOrder" to s.playlistOrder, "autoplay" to s.autoplay.toString(), "releaseAlerts" to s.releaseAlerts.toString(),
             "apple" to s.apple.toString(), "listenBrainz" to s.listenBrainz.toString(), "kbps" to s.kbps.toString(),
+            "heartTo" to HeartTo.text(s.heartTo),
             s.server?.let { "server" to org.json.JSONObject().put("url", it.url).put("user", it.user).put("salt", it.salt).put("token", it.token).toString() },
         ).toMap()
     }
@@ -717,6 +719,7 @@ class AppState(private val scope: CoroutineScope) {
             autoplay = bool("autoplay", s.autoplay), releaseAlerts = bool("releaseAlerts", s.releaseAlerts),
             apple = bool("apple", s.apple), listenBrainz = bool("listenBrainz", s.listenBrainz),
             kbps = m["kbps"]?.toIntOrNull()?.coerceAtLeast(0) ?: s.kbps, server = server,
+            heartTo = m["heartTo"]?.let(HeartTo::parse) ?: s.heartTo,
         )
         if (next == s) return
         update(next)
@@ -966,13 +969,12 @@ class AppState(private val scope: CoroutineScope) {
     /** "Identify songs by their sound" while Onda Server listens; [identifyNote]: how the last round went. */
     var identifying by mutableStateOf<Progress?>(null); private set
     var identifyNote by mutableStateOf<String?>(null); private set
+    /** Onda Server keeps an AcoustID key; null: not known yet, or a server before 0.1.11 (which can't stop a round either). */
+    var acoustidKey by mutableStateOf<Boolean?>(null); private set
 
-    /** Your Drive songs whose tags don't name them (not edited by you, not asked about yet), as Onda shows them. */
-    val toIdentify: List<Track> get() {
-        val user = settings.server?.user ?: return emptyList()
-        val shown = library.associateBy { it.id }
-        return Subsonic.toIdentify(serverSongs, user, Overrides.meta.value.keys, Navidrome.PREFIX).mapNotNull { shown[Navidrome.PREFIX + it.id] }
-    }
+    /** Your Drive songs for "Identify by sound": those to send, and how far AcoustID got ([Subsonic.IdentifyView]). */
+    val identifyView: Subsonic.IdentifyView get() =
+        Subsonic.identifyView(if (serverIsOnda) serverSongs else emptyList(), settings.server?.user.orEmpty(), Overrides.meta.value.keys, Navidrome.PREFIX)
 
     /** AcoustID's answers that differ from what Onda shows. */
     val identified: List<io.github.realkhfan.onda.core.SpotifyImport.Details> get() = Subsonic.identified(library, serverSongs, Navidrome.PREFIX)
@@ -987,6 +989,7 @@ class AppState(private val scope: CoroutineScope) {
             try {
                 val refused = withContext(Dispatchers.IO) { DriveLists.identify(cfg, ids.map { it.removePrefix(Navidrome.PREFIX) }, key.trim().ifEmpty { null }) }
                 if (refused != null) { identifyNote = refused; return@launch }
+                if (acoustidKey != null) acoustidKey = true // taken, so the server has one now
                 followIdentify(cfg)
             } finally { identifying = null }
         }
@@ -998,16 +1001,24 @@ class AppState(private val scope: CoroutineScope) {
         launch { withContext(Dispatchers.IO) { DriveLists.identify(cfg, ids.map { it.removePrefix(Navidrome.PREFIX) }, null, forget = true) }; syncAndWait() }
     }
 
+    /** Ends the round on the server (0.1.11): songs not told yet stay as they are. */
+    fun stopIdentify() {
+        val cfg = settings.server ?: return
+        launch { withContext(Dispatchers.IO) { DriveLists.identify(cfg, emptyList(), null, stop = true) } }
+    }
+
+    /** How often the song list is read again while the server listens, so answers show as they come. */
+    internal var identifyRefreshMs = 120_000L
+
     private suspend fun followIdentify(cfg: Subsonic.Config) {
-        val stuck = waitForQueue(cfg, { it.identifying }) { n -> identifying = identifying?.copy(onServer = n) }
+        var listed = System.currentTimeMillis()
+        val stuck = waitForQueue(cfg, { it.identifying }) { n ->
+            identifying = identifying?.copy(onServer = n)
+            if (System.currentTimeMillis() - listed >= identifyRefreshMs) { listed = System.currentTimeMillis(); sync() }
+        }
         val st = serverStatus(cfg)
         syncAndWait()
-        val left = identifying?.onServer ?: 0
-        identifyNote = listOfNotNull(
-            "Onda Server still listens to $left songs.".takeIf { left > 0 },
-            (st?.identifyProblem ?: stuck)?.let { "Stopped: $it" },
-            "${st?.identifyFailed} couldn't be fingerprinted or looked up.".takeIf { (st?.identifyFailed ?: 0) > 0 && st?.identifyProblem == null },
-        ).joinToString(" ").ifEmpty { "Done: the songs AcoustID knows are listed below." }
+        identifyNote = Subsonic.identifyDone(identifying?.onServer ?: 0, st?.identifyProblem ?: stuck, st?.identifyFailed ?: 0)
     }
 
     /** Shows renames and writes Onda Server still works through (from the phone, or before Onda was closed) until they're done. */
@@ -1015,6 +1026,7 @@ class AppState(private val scope: CoroutineScope) {
         val cfg = settings.server ?: return
         launch {
             val st = serverStatus(cfg) ?: return@launch
+            acoustidKey = st.acoustidKey
             if (canRenameLater && st.renaming > 0 && renaming == null) launch {
                 renaming = Progress(st.renaming, st.renaming, st.renaming)
                 try {
@@ -1410,6 +1422,25 @@ class AppState(private val scope: CoroutineScope) {
     fun isLiked(id: String) = id in collection.liked
     fun toggleLike(id: String) = change(withRemote(id, collection.copy(liked = if (isLiked(id)) collection.liked - id else listOf(id) + collection.liked)))
     val likedTracks: List<Track> get() = collection.liked.mapNotNull(::listed)
+
+    /**
+     * The heart ([HeartTo]): adds the song where Settings says; returns the note and its Undo, or null when Add to playlist should
+     * open (nothing chosen, or the song is in all of them already).
+     */
+    fun heart(id: String): Pair<String, () -> Unit>? {
+        val pls = collection.playlists.associateBy { it.id }
+        val add = HeartTo.missing(settings.heartTo, pls::containsKey) { pid -> if (pid == HeartTo.LIKED) isLiked(id) else id in pls.getValue(pid).trackIds }
+        if (add.isEmpty()) return null
+        add.forEach { pid -> if (pid == HeartTo.LIKED) toggleLike(id) else addToPlaylist(pid, id) }
+        return "Added to ${add.joinToString(", ") { if (it == HeartTo.LIKED) "Liked Songs" else pls.getValue(it).name }}" to {
+            add.forEach { pid -> if (pid != HeartTo.LIKED) removeFromPlaylist(pid, id) else if (isLiked(id)) toggleLike(id) }
+        }
+    }
+
+    /** The heart is filled: liked, or in a playlist the heart adds to. */
+    fun hearted(id: String) = isLiked(id) || settings.heartTo.any { pid -> collection.playlists.any { it.id == pid && id in it.trackIds } }
+
+    fun setHeartTo(ids: List<String>) = update(settings.copy(heartTo = ids))
 
     /** A row for a saved id: songs only on your phone (after a sync) are listed greyed out, never played. */
     fun listed(id: String): Track? = trackFor(id) ?: LinkSync.missingTrack(id)

@@ -56,6 +56,8 @@ object Store {
         /** [cache]: keep server songs you play (up to 1 GB), so replays and seeking need no network. */
         val cache: Boolean = true,
         val accent: Long = 0xFF9D7BFF, val compact: Boolean = false, val playlistOrder: String = "Custom", val lyricsScale: Float = 1f,
+        /** Where the heart adds songs ([io.github.realkhfan.onda.core.HeartTo]); empty: it opens Add to playlist. */
+        val heartTo: List<String> = emptyList(),
     )
 
     fun settings(): Settings = runCatching {
@@ -82,6 +84,7 @@ object Store {
             searches = o.optJSONArray("searches")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty(),
             pinned = o.optJSONArray("pinned")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty(),
             picks = o.optJSONObject("picks")?.let { p -> p.keySet().associateWith { k -> p.getJSONArray(k).let { it.getLong(0) to it.getLong(1) } } }.orEmpty(),
+            heartTo = io.github.realkhfan.onda.core.HeartTo.parse(o.optString("heartTo")),
         )
     }.getOrDefault(Settings())
 
@@ -93,6 +96,7 @@ object Store {
         .put("gapless", s.gapless).put("crossfade", s.crossfade).put("pinned", org.json.JSONArray(s.pinned)).put("searches", org.json.JSONArray(s.searches))
         .put("albumGain", s.albumGain).put("output", s.output).put("window", org.json.JSONArray(s.window)).put("maximized", s.maximized)
         .put("cache", s.cache).put("accent", s.accent).put("compact", s.compact).put("playlistOrder", s.playlistOrder).put("lyricsScale", s.lyricsScale.toDouble())
+        .put("heartTo", io.github.realkhfan.onda.core.HeartTo.text(s.heartTo))
         .put("picks", JSONObject().apply { s.picks.forEach { (k, v) -> put(k, org.json.JSONArray().put(v.first).put(v.second)) } })
         .put("server", s.server?.let { JSONObject().put("url", it.url).put("user", it.user).put("salt", it.salt).put("token", it.token) })
         .toString())

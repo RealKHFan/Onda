@@ -33,4 +33,29 @@ class OverridesManyTest {
         assertTrue(Overrides.meta.value.getValue(b.id).at >= t0)
         assertTrue(Overrides.restoresForSync(listOf(a)).isNotEmpty()) // a's removal reaches the PC as a restore
     }
+
+    /** "Replace all confident" on hundreds of songs froze the screen 3 s: the whole file was saved once per song. */
+    @Test fun replacingHundredsOfMatchesSavesOnce() {
+        val dir = Files.createTempDirectory("ov-replace").toFile()
+        Overrides.load(dir)
+        // A big library already edited, so each save is big.
+        val old = (1..3000).map { song("content://old-$it", "Old $it") }
+        Overrides.editMany(old.map { SpotifyImport.Details(it, it.title, "Someone", "Album") })
+        val picks = (1..600).map { i ->
+            song("content://match-$i", "Track $i") to io.github.realkhfan.onda.core.RemoteTrack(
+                id = i.toLong(), title = "Song $i", artist = "Artist ${i % 7}", album = "", cover = "https://img/$i.jpg", preview = null,
+                durationSec = 200, artistPicture = "https://img/artist${i % 7}.jpg")
+        }
+        val t0 = System.nanoTime()
+        Overrides.replaceMany(picks)
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("took $ms ms", ms < 1_500) // one save per song took well over 10 s here
+        val m = Overrides.meta.value
+        assertEquals("Song 600", m.getValue("content://match-600").title)
+        assertEquals("Album", m.getValue("content://old-1").album) // the other edits stay
+        assertEquals(7, (0 until 7).count { Overrides.artistPics.value["artist $it"] == "https://img/artist$it.jpg" })
+        Overrides.load(dir)
+        assertEquals(3600, Overrides.meta.value.keys.count { it.startsWith("content://match-") || it.startsWith("content://old-") }) // all saved
+        assertEquals("https://img/600.jpg", Overrides.meta.value.getValue("content://match-600").cover)
+    }
 }

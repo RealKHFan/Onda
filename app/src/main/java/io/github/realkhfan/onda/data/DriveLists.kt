@@ -26,10 +26,14 @@ object DriveLists {
         return notTaken
     }
 
-    /** Asks the server to tell [ids] (its own ids) by their sound with your AcoustID [key]; [forget] drops answers. Null, or why not. */
-    fun identify(cfg: Subsonic.Config, ids: List<String>, key: String?, forget: Boolean = false): String? = runCatching {
+    /**
+     * Asks the server to tell [ids] (its own ids) by their sound with your AcoustID [key]; [forget] drops answers; [stop] ends the
+     * round (0.1.11). Null, or why not.
+     */
+    fun identify(cfg: Subsonic.Config, ids: List<String>, key: String?, forget: Boolean = false, stop: Boolean = false): String? = runCatching {
         val items = JSONArray(ids.map { JSONObject().put("id", it) })
-        val body = "items=" + Http.enc(items.toString()) + (key?.let { "&key=" + Http.enc(it) } ?: "") + if (forget) "&forget=1" else ""
+        val body = "items=" + Http.enc(items.toString()) + (key?.let { "&key=" + Http.enc(it) } ?: "") + (if (forget) "&forget=1" else "") +
+            if (stop) "&stop=1" else ""
         Subsonic.unwrap(Http.post(Subsonic.url(cfg, "ondaIdentify"), body.toByteArray(), "application/x-www-form-urlencoded", 60_000))
         null
     }.getOrElse { (it as? Subsonic.ApiError)?.message ?: "Onda Server isn't reachable." }

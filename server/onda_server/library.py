@@ -101,7 +101,7 @@ class Library:
                 "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem, "writing": sum(1 for s in songs if s.get("want")),
                 "renaming": sum(1 for s in songs if s.get("renameTo")), "renameFailed": self.rename_failed, "writeFailed": self.write_failed,
                 "identifying": sum(1 for s in songs if s.get("identify")), "identifyFailed": self.identify_failed,
-                "identifyProblem": self.identify_problem,
+                "identifyProblem": self.identify_problem, "acoustidKey": bool(self.hub.store.settings(self.owner).get("acoustidKey")),
                 "measured": sum(1 for s in songs if "gain" in s)}
 
     def want_tags(self, sid, wanted):
@@ -666,6 +666,12 @@ class Library:
                     n += 1
         self.start_identify()
         return n
+
+    def stop_identify(self):
+        """Ends the round: the songs not told yet stay as they are (the one being told now still gets its answer)."""
+        with self._lock:
+            for s in self.songs.values():
+                s.pop("identify", None)
 
     def forget_identified(self, sids):
         with self._lock:

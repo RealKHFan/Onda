@@ -58,12 +58,13 @@ internal fun protonTracks(songs: List<LinkSync.Song>, library: List<Track>): Lis
 /**
  * The songs in your Proton Drive. From Onda Server ([fromServer]) they play from your home server. The PC's play through
  * your PC while both are on your Wi-Fi (the PC downloads each one from Drive); away from home they're greyed out, except
- * the ones you got onto this phone (⋮ → Get it, or Get all).
+ * the ones you got onto this phone (⋮ → Get it, or Get all). Rows swipe like every song list: right to the queue, left to a playlist.
  */
 @Composable
 internal fun ProtonScreen(
     tracks: List<Track>, fromServer: Boolean, pc: Link.Pc?, player: PlayerState?,
     onBack: () -> Unit, onMenu: (Track) -> Unit, onQueue: (Track) -> Unit, onGetAll: (List<Track>) -> Unit,
+    onAddTo: (Track) -> Unit = {},
 ) {
     var reachable by remember { mutableStateOf<Boolean?>(null) }
     // The PC is asked while this page is open (the link's own listening runs only while music plays).
@@ -155,6 +156,7 @@ internal fun ProtonScreen(
                     onQueue = { if (here) onQueue(t) else player?.addToQueue(LinkDataSource.item(t)) },
                     onMenu = { onMenu(t) },
                     missing = !here && reachable != true,
+                    onAddTo = { onAddTo(t) },
                 ) { play(i) }
             }
         }

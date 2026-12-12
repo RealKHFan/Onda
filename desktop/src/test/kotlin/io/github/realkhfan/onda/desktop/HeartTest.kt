@@ -79,4 +79,56 @@ class HeartTest {
         onNodeWithText("+ New playlist").assertIsDisplayed() // the picker (the heart's tooltip says "Add to playlist" too)
         assertNull(state.pickFor)
     }
+
+    /** Settings → Heart button: the heart adds straight to the chosen places (Undo there), and opens the picker once it's in all. */
+    @Test fun theHeartAddsWhereSettingsSays() = runComposeUiTest {
+        val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
+        state.local = listOf(song)
+        if (state.isLiked(song.id)) state.toggleLike(song.id)
+        val gym = state.createPlaylist("Gym")
+        val before = state.settings.heartTo
+        try {
+            state.setHeartTo(listOf(io.github.realkhfan.onda.core.HeartTo.LIKED, gym))
+            assertEquals(listOf("liked", gym), Store.settings().heartTo) // kept
+            assertEquals("liked,$gym", state.sharedSettings()["heartTo"]) // and synced with the phone
+            val player = playing(state)
+            setContent { OndaDesktop(state, player) }
+            onNodeWithContentDescription("Add to playlist").performClick()
+            assertTrue(state.isLiked(song.id))
+            assertEquals(listOf(song.id), state.playlistTracks(gym).map { it.id })
+            onNodeWithText("+ New playlist").assertDoesNotExist() // no picker
+            onNodeWithText("Added to Liked Songs, Gym").assertIsDisplayed()
+            onNodeWithText("Undo").performClick()
+            assertFalse(state.isLiked(song.id))
+            assertEquals(emptyList<String>(), state.playlistTracks(gym).map { it.id })
+            // In all of them already: the heart opens the picker, to take it out or add more.
+            onNodeWithContentDescription("Add to playlist").performClick()
+            onNodeWithContentDescription("In Liked Songs, add to playlist").performClick()
+            onNodeWithText("+ New playlist").assertIsDisplayed()
+        } finally {
+            state.setHeartTo(before)
+            state.deletePlaylist(gym)
+            if (state.isLiked(song.id)) state.toggleLike(song.id)
+        }
+    }
+
+    /** Only in a chosen playlist (not liked): the heart still shows the song is saved. */
+    @Test fun aSongInAChosenPlaylistShowsAsSaved() {
+        val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
+        state.local = listOf(song)
+        if (state.isLiked(song.id)) state.toggleLike(song.id)
+        val gym = state.createPlaylist("Gym", listOf(song.id))
+        val before = state.settings.heartTo
+        try {
+            assertFalse(state.hearted(song.id))
+            state.setHeartTo(listOf(gym))
+            assertTrue(state.hearted(song.id))
+            assertNull(state.heart(song.id)) // in all of them: the picker
+            state.deletePlaylist(gym)
+            assertNull(state.heart(song.id)) // the chosen playlist is gone: the picker, never nothing
+        } finally {
+            state.setHeartTo(before)
+            state.deletePlaylist(gym)
+        }
+    }
 }

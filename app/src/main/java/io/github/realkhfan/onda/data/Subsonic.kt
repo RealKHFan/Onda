@@ -49,14 +49,45 @@ object Subsonic {
      * [writing]: songs whose details still wait to be written into their files; [renaming]: files still to be renamed, [renameFailed]
      * of this round couldn't be (a name taken meanwhile, a file gone).
      */
+    /** [acoustidKey]: Onda Server keeps an AcoustID key (null: a server before 0.1.11, which can't say, nor stop a round). */
     data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?, val writing: Int = 0,
                     val renaming: Int = 0, val renameFailed: Int = 0, val writeFailed: Int = 0,
-                    val identifying: Int = 0, val identifyFailed: Int = 0, val identifyProblem: String? = null)
+                    val identifying: Int = 0, val identifyFailed: Int = 0, val identifyProblem: String? = null, val acoustidKey: Boolean? = null)
 
     fun parseScan(r: JSONObject): Scan = r.optJSONObject("scanStatus").let { o ->
         Scan(o?.optBoolean("scanning") == true, o?.optInt("count") ?: 0, o?.optBoolean("ondaIndexing") == true, o?.optInt("ondaWithDetails") ?: 0,
             o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0, o?.optInt("ondaRenaming") ?: 0, o?.optInt("ondaRenameFailed") ?: 0,
-            o?.optInt("ondaWriteFailed") ?: 0, o?.optInt("ondaIdentifying") ?: 0, o?.optInt("ondaIdentifyFailed") ?: 0, o?.str("ondaIdentifyProblem"))
+            o?.optInt("ondaWriteFailed") ?: 0, o?.optInt("ondaIdentifying") ?: 0, o?.optInt("ondaIdentifyFailed") ?: 0, o?.str("ondaIdentifyProblem"),
+            o?.takeIf { it.has("ondaAcoustidKey") }?.optBoolean("ondaAcoustidKey"))
+    }
+
+    /**
+     * What "Identify by sound" can do and has done for your own Drive songs ([mine]): [nameless] have tags that don't name them
+     * (not asked yet, not edited by you), [unchecked] weren't asked about yet, [known] were found by AcoustID, [unknown] weren't.
+     */
+    data class IdentifyView(val mine: List<Song>, val nameless: List<Song>, val unchecked: List<Song>, val known: Int, val unknown: List<Song>)
+
+    fun identifyView(songs: List<Song>, user: String, edited: Set<String>, prefix: String): IdentifyView {
+        val mine = songs.filter { it.owner == user }
+        return IdentifyView(mine, toIdentify(songs, user, edited, prefix), mine.filter { it.identified == null },
+            mine.count { it.identified?.none == false }, mine.filter { it.identified?.none == true })
+    }
+
+    /** How a round ended ([left]: songs still waiting), for the page: the answers themselves are listed there. */
+    fun identifyDone(left: Int, problem: String?, failed: Int): String = listOfNotNull(
+        "Onda Server still listens to $left ${if (left == 1) "song" else "songs"}.".takeIf { left > 0 },
+        problem?.let { "Stopped: $it" },
+        "$failed couldn't be fingerprinted or looked up (a file that couldn't be read, or AcoustID busy).".takeIf { failed > 0 && problem == null },
+    ).joinToString(" ").ifEmpty { "Done. What AcoustID found is below." }
+
+    /** About how long Onda Server takes for [songs] (each is fetched from Drive, fingerprinted and looked up: a few seconds). */
+    fun identifyTime(songs: Int): String {
+        val min = (songs * 4 + 59) / 60
+        return when {
+            min < 2 -> "about a minute"
+            min < 60 -> "about $min minutes"
+            else -> "about ${"%.1f".format(java.util.Locale.ROOT, min / 60.0).removeSuffix(".0")} hours"
+        }
     }
 
     /**

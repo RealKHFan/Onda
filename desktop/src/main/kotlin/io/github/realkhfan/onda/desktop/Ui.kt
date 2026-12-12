@@ -1,6 +1,7 @@
 package io.github.realkhfan.onda.desktop
 
 import io.github.realkhfan.onda.core.LinkSync
+import io.github.realkhfan.onda.core.HeartTo
 
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Computer
@@ -43,6 +44,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -586,24 +588,8 @@ private fun PlaylistPicker(ctx: Ctx, n: Naming.AddTo, close: () -> Unit) {
                 TextButton(onClick = { apply(); close(); ctx.dialog(Naming.New(n.ids.firstOrNull(), n.ids.drop(1))) }) { Text("+ New playlist", color = Accent) }
                 val words = query.trim().lowercase()
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    @Composable fun Pick(name: String, count: Int, on: Boolean, art: @Composable () -> Unit, toggle: () -> Unit) {
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClick = toggle).padding(6.dp, 4.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            art()
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(name, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("$count songs", color = TextDim, fontSize = 12.sp)
-                            }
-                            Checkbox(on, { toggle() }, colors = CheckboxDefaults.colors(checkedColor = Accent))
-                        }
-                    }
                     if (n.canLike && (words.isEmpty() || "liked songs".contains(words))) item {
-                        Pick("Liked Songs", state.collection.liked.size, like, {
-                            Box(Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)).background(Accent), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Favorite, null, tint = Color.White)
-                            }
-                        }) { like = !like }
+                        Pick("Liked Songs", state.collection.liked.size, like, { LikedTile() }) { like = !like }
                     }
                     items(playlists.filter { words.isEmpty() || it.name.lowercase().contains(words) }, key = { it.id }) { pl ->
                         Pick(pl.name, pl.trackIds.size, pl.id in ticked, { Art(pl.cover ?: state.playlistArt(pl.id), 40) }) {
@@ -615,6 +601,58 @@ private fun PlaylistPicker(ctx: Ctx, n: Naming.AddTo, close: () -> Unit) {
         },
         confirmButton = { Button(onClick = { apply(); close() }) { Text("Done") } },
         dismissButton = { TextButton(onClick = close) { Text("Cancel", color = TextDim) } })
+}
+
+@Composable
+private fun Pick(name: String, count: Int, on: Boolean, art: @Composable () -> Unit, toggle: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClick = toggle).padding(6.dp, 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        art()
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$count songs", color = TextDim, fontSize = 12.sp)
+        }
+        Checkbox(on, { toggle() }, colors = CheckboxDefaults.colors(checkedColor = Accent))
+    }
+}
+
+@Composable
+private fun LikedTile() = Box(Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)).background(Accent), contentAlignment = Alignment.Center) {
+    Icon(Icons.Rounded.Favorite, null, tint = Color.White)
+}
+
+/** Settings: what the heart does ([HeartTo]); the same setting as on the phone, and synced with it. */
+@Composable
+private fun HeartSetting(state: AppState) {
+    var picking by remember { mutableStateOf(false) }
+    Row(Modifier.width(520.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Heart button", color = TextMain)
+            Text(HeartTo.describe(state.settings.heartTo) { id -> state.collection.playlists.firstOrNull { it.id == id }?.name },
+                color = TextDim, fontSize = 12.sp)
+        }
+        OutlinedButton(onClick = { picking = true }) { Text("Choose…") }
+    }
+    if (!picking) return
+    val playlists = state.collection.playlists
+    var ticked by remember { mutableStateOf(state.settings.heartTo.toSet()) }
+    fun flip(id: String) { ticked = if (id in ticked) ticked - id else ticked + id }
+    AlertDialog(onDismissRequest = { picking = false }, title = { Text("The heart adds songs to") },
+        text = {
+            Column(Modifier.width(420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Tick one or more. Tick none and the heart opens Add to playlist, so you pick each time.", color = TextDim, fontSize = 13.sp)
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    item { Pick("Liked Songs", state.collection.liked.size, HeartTo.LIKED in ticked, { LikedTile() }) { flip(HeartTo.LIKED) } }
+                    items(playlists, key = { it.id }) { pl ->
+                        Pick(pl.name, pl.trackIds.size, pl.id in ticked, { Art(pl.cover ?: state.playlistArt(pl.id), 40) }) { flip(pl.id) }
+                    }
+                }
+            }
+        },
+        // In the order shown: Liked Songs, then your playlists.
+        confirmButton = { Button(onClick = { state.setHeartTo((listOf(HeartTo.LIKED) + playlists.map { it.id }).filter { it in ticked }); picking = false }) { Text("Done") } },
+        dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel", color = TextDim) } })
 }
 
 @Composable
@@ -834,9 +872,9 @@ private fun TrackRow(
             trailing = {
                 val catalog = if (s.isPreviewRow(t)) s.catalogSong(t.id) else null
                 if (catalog != null) WantButton(s, catalog)
-                // The heart of a liked song opens Add to playlist (Liked Songs is its first row), like Spotify's.
+                // The heart of a liked song adds where Settings says, else opens Add to playlist (Liked Songs first), like Spotify's.
                 else if (s.isLiked(t.id)) Tip("Add to playlist") {
-                    IconButton(onClick = { ctx.dialog(Naming.AddTo(listOf(t.id), true)) }) {
+                    IconButton(onClick = { s.heart(t.id)?.let { (note, undo) -> ctx.undoable(note, undo) } ?: ctx.dialog(Naming.AddTo(listOf(t.id), true)) }) {
                         Icon(Icons.Rounded.Favorite, "In Liked Songs, add to playlist", tint = Accent)
                     }
                 }
@@ -2103,6 +2141,7 @@ private fun SettingsPage(ctx: Ctx) {
         }
         item { Toggle("Start Onda when you log in", "Starts in the background, ready for media keys; open it from the app menu.", state.autostart) { state.setAutostart(it) } }
         item { Toggle("Song notifications", "A desktop notification with the cover when a new song starts and Onda isn't in front.", state.settings.songNotify, state::setSongNotify) }
+        item { HeartSetting(state) }
         item { Toggle("Similar songs when the queue ends", "Keeps the music going with songs like the last ones.", state.settings.autoplay, state::setAutoplay) }
         item { Toggle("Keep playing when the window is closed", "Reopen Onda from the app menu or your desktop's media controls.", state.settings.background, state::setBackground) }
         item { Toggle("New release notifications", "A desktop notification when an artist you listen to releases something.", state.settings.releaseAlerts, state::setReleaseAlerts) }
@@ -2542,16 +2581,21 @@ private fun rememberSmoothPosition(player: Player): MutableLongState {
  * first row); a catalog song (a preview) goes to Want to listen.
  */
 @Composable
-private fun SaveButton(state: AppState, id: String, pick: (Naming.AddTo) -> Unit) {
+private fun SaveButton(state: AppState, id: String, undoable: (String, () -> Unit) -> Unit = { _, _ -> }, pick: (Naming.AddTo) -> Unit) {
     val r = state.catalogSong(id)
-    val saved = if (r != null) state.isWanted(r) else state.isLiked(id)
+    val saved = if (r != null) state.isWanted(r) else state.hearted(id)
     val label = when {
         r != null -> if (saved) "Remove from Want to listen" else "Add to Want to listen"
-        saved -> "In Liked Songs, add to playlist"
+        state.isLiked(id) -> "In Liked Songs, add to playlist"
+        saved -> "Saved, add to playlist"
         else -> "Add to playlist"
     }
     Tip(if (r == null) "Add to playlist" else label) {
-        IconButton(onClick = { if (r != null) state.toggleWant(r) else pick(Naming.AddTo(listOf(id), true)) }) {
+        // The heart adds where Settings says, else opens Add to playlist (Liked Songs first), like Spotify's.
+        IconButton(onClick = {
+            if (r != null) state.toggleWant(r)
+            else state.heart(id)?.let { (note, undo) -> undoable(note, undo) } ?: pick(Naming.AddTo(listOf(id), true))
+        }) {
             Icon(
                 when { r != null && saved -> Icons.Rounded.Bookmark; r != null -> Icons.Rounded.BookmarkBorder; saved -> Icons.Rounded.Favorite; else -> Icons.Rounded.FavoriteBorder },
                 label, tint = if (saved) Accent else TextDim,
@@ -2642,7 +2686,7 @@ private fun PlayerBar(ctx: Ctx, panel: Panel, toggle: (Panel) -> Unit) {
                     player.error?.let { Text(it, color = ErrorRed, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         ?: Text(qualityOf(state, cur).orEmpty(), color = Accent.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1) // keeps its line: nothing jumps when it arrives
                 }
-                if (state.canSave(cur.id)) SaveButton(state, cur.id, ctx.dialog)
+                if (state.canSave(cur.id)) SaveButton(state, cur.id, ctx.undoable, ctx.dialog)
             }
         }
         Column(Modifier.weight(1.3f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -3903,54 +3947,100 @@ private fun SpotifyDetailsPage(ctx: Ctx, back: (() -> Unit)?) {
 }
 
 /**
- * "Identify songs by their sound": Onda Server listens to your Drive songs whose tags don't name them and asks AcoustID which
- * recording each one is. The answers are offered like Spotify's details: ticked, then used as your edits.
+ * "Identify by sound": what it does, how far it got (your Drive songs, checked, found, not known), which songs to send (those whose
+ * tags don't name them, those not checked yet, or all again), the round as it runs, and AcoustID's answers to pick from (like
+ * Spotify's details: ticked, then used as your edits).
  */
 @Composable
 private fun IdentifyPage(ctx: Ctx, back: (() -> Unit)?) {
     val state = ctx.state
     LaunchedEffect(Unit) { state.watchServerQueues() }
-    val candidates = remember(state.serverSongs, state.meta, state.library) { state.toIdentify }
+    val view = remember(state.serverSongs, state.meta, state.serverIsOnda) { state.identifyView }
     val found = remember(state.serverSongs, state.meta, state.library) { state.identified }
-    val notKnown = state.serverSongs.count { it.identified?.none == true }
+    val shown = remember(state.library) { state.library.associateBy { it.id } }
     val running = state.identifying
+    val keyKept = state.acoustidKey
     var key by remember { mutableStateOf("") }
+    var newKey by remember { mutableStateOf(false) }
+    var showUnknown by remember { mutableStateOf(false) }
     var selected by remember(found) { mutableStateOf(found.map { it.from.id }.toSet()) }
     var undo by remember { mutableStateOf<Map<String, Overrides.Meta?>?>(null) }
+    val checked = view.mine.size - view.unchecked.size
+    // A key is needed only when the server says it has none (an older server can't say: it answers when one is missing).
+    val needsKey = keyKept == false && key.isBlank()
+    fun send(songs: List<Subsonic.Song>) = state.identify(songs.map { Navidrome.PREFIX + it.id }, key)
     LazyColumn(Modifier.fillMaxSize()) {
-        item { Header("Identify by sound", "Your Drive songs whose tags don't name them, told by AcoustID, a free music database", back = back) }
+        item { Header("Identify by sound", "Which recording each of your Drive songs is, told by AcoustID, a free music database", back = back) }
         item {
             Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Onda Server listens to each song and sends only a fingerprint of its sound and its length: no names, no files.", color = TextDim, fontSize = 13.sp)
-                if (!state.canSendLists) Text("Update Onda Server to ${Subsonic.LISTS} or newer for this: in CasaOS, pull ghcr.io/realkhfan/onda-server:latest and recreate the app.",
+                Text("Onda Server plays each song to itself, makes a fingerprint of its sound and asks AcoustID which recording it is. Only the " +
+                    "fingerprint and the length are sent: no names, no files. Nothing changes until you pick AcoustID's answers below.",
+                    color = TextDim, fontSize = 13.sp, modifier = Modifier.widthIn(max = 720.dp))
+                if (!state.canSendLists) Text("Update Onda Server to ${Subsonic.LISTS} or newer for this: Settings → Music server → Open the server page → Server update.",
                     color = ErrorRed, fontSize = 13.sp)
-                if (state.canSendLists && candidates.isNotEmpty() && running == null) {
-                    TextBox(key, { key = it }, singleLine = true, label = { Text("AcoustID key") }, modifier = Modifier.width(480.dp),
-                        placeholder = { Text("Only needed once: Onda Server keeps it") })
-                    Text("Get one free at acoustid.org: sign in, then “Register a new application”.", color = TextDim, fontSize = 12.sp)
-                    Button(onClick = { state.identify(candidates.map { it.id }, key) }) { Text("Identify ${candidates.size} songs") }
+                Column(Modifier.width(520.dp).clip(RoundedCornerShape(10.dp)).background(Raised).padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Your Proton Drive: ${view.mine.size} songs", color = TextMain, fontWeight = FontWeight.SemiBold)
+                    Text("${view.nameless.size} with no title or artist in their tags", color = TextDim, fontSize = 13.sp)
+                    Text("$checked checked so far: ${view.known} found by AcoustID · ${view.unknown.size} not known to it", color = TextDim, fontSize = 13.sp)
+                    when (keyKept) {
+                        true -> Text("AcoustID key: kept on Onda Server ✓", color = TextDim, fontSize = 13.sp)
+                        false -> Text("AcoustID key: not added yet (needed once)", color = ErrorRed, fontSize = 13.sp)
+                        null -> {}
+                    }
                 }
-                if (state.canSendLists && candidates.isEmpty() && found.isEmpty() && running == null)
-                    Text("Every Drive song of yours has tags that name it, or was asked about already.", color = TextDim)
                 if (running != null) {
-                    Text("Onda Server listens: ${running.onServer} of ${running.total} left (a few seconds each). It carries on when you close Onda.", color = TextMain)
-                    LinearProgressIndicator({ if (running.total == 0) 0f else (running.total - running.onServer).toFloat() / running.total },
-                        Modifier.width(480.dp), color = Accent, trackColor = Raised)
+                    val done = running.total - running.onServer
+                    Text("Listening: $done of ${running.total} done, ${running.onServer} left (${Subsonic.identifyTime(running.onServer)}). " +
+                        "Answers show below as they come. It carries on when you close Onda.", color = TextMain)
+                    LinearProgressIndicator({ if (running.total == 0) 0f else done.toFloat() / running.total },
+                        Modifier.width(520.dp), color = Accent, trackColor = Raised)
+                    if (keyKept != null) OutlinedButton(onClick = { state.stopIdentify() }) { Text("Stop") }
+                } else if (state.canSendLists) {
+                    if (keyKept != true || newKey) {
+                        TextBox(key, { key = it }, singleLine = true, label = { Text("AcoustID key") }, modifier = Modifier.width(520.dp),
+                            placeholder = { Text("Only needed once: Onda Server keeps it") })
+                        Text("Get one free at acoustid.org: sign in, then “Register a new application”.", color = TextDim, fontSize = 12.sp)
+                    } else TextButton(onClick = { newKey = true }) { Text("Use another AcoustID key", color = Accent) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (view.nameless.isNotEmpty()) Button(onClick = { send(view.nameless) }, enabled = !needsKey) { Text("Identify ${view.nameless.size} songs without names") }
+                        if (view.unchecked.isNotEmpty()) OutlinedButton(onClick = { send(view.unchecked) }, enabled = !needsKey) { Text("Check ${view.unchecked.size} songs not checked yet") }
+                        if (checked > 0) TextButton(onClick = { send(view.mine) }, enabled = !needsKey) { Text("Check all ${view.mine.size} again", color = Accent) }
+                    }
+                    if (view.unchecked.isNotEmpty()) Text("Checking also finds songs whose tags are wrong. ${Subsonic.identifyTime(view.unchecked.size).replaceFirstChar { it.uppercase() }} " +
+                        "for those not checked yet; you can stop it any time.", color = TextDim, fontSize = 12.sp)
+                    if (view.mine.isEmpty()) Text("No Proton Drive songs of yours yet.", color = TextDim, fontSize = 13.sp)
                 }
                 state.identifyNote?.let { Text(it, color = TextMain) }
-                if (notKnown > 0) Text("$notKnown songs aren't known to AcoustID.", color = TextDim, fontSize = 13.sp)
-                if (found.isNotEmpty()) {
+            }
+        }
+        if (found.isNotEmpty()) {
+            item { ListSection("Different from your details (${found.size})", "Crossed out: what Onda shows now. Below: AcoustID's answer. Tick the ones to use.") }
+            item {
+                Row(Modifier.padding(horizontal = 24.dp)) {
                     val u = undo
                     if (u == null) Button(onClick = { undo = Overrides.editMany(found.filter { it.from.id in selected }) }, enabled = selected.isNotEmpty()) {
                         Text("Use for ${selected.size} songs")
                     } else OutlinedButton(onClick = { Overrides.putBack(u); undo = null }) { Text("Undo") }
                 }
             }
+            items(found, key = { it.from.id }) { d ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id } }
+                    TextButton(onClick = { state.forgetIdentified(listOf(d.from.id)) }, enabled = undo == null) { Text("Not right", color = TextDim) }
+                }
+            }
+        } else if (view.known > 0) item {
+            Text("Every song AcoustID found already has its details in Onda.", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(24.dp, 12.dp))
         }
-        items(found, key = { it.from.id }) { d ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { DetailsRow(d, d.from.id in selected, undo == null) { selected = if (it) selected + d.from.id else selected - d.from.id } }
-                TextButton(onClick = { state.forgetIdentified(listOf(d.from.id)) }, enabled = undo == null) { Text("Not right", color = TextDim) }
+        if (view.unknown.isNotEmpty()) {
+            item {
+                ListSection("Not known to AcoustID (${view.unknown.size})", "Rare songs, remixes and some uploads aren't in its database; they keep their details.")
+                TextButton(onClick = { showUnknown = !showUnknown }, modifier = Modifier.padding(horizontal = 16.dp)) { Text(if (showUnknown) "Hide them" else "Show them", color = Accent) }
+            }
+            if (showUnknown) items(view.unknown, key = { "u" + it.id }) { s ->
+                val t = shown[Navidrome.PREFIX + s.id]
+                Text("${t?.artist ?: s.artist} - ${t?.title ?: s.title}", color = TextMain, fontSize = 13.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(24.dp, 3.dp))
             }
         }
     }

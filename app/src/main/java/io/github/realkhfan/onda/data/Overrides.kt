@@ -144,15 +144,25 @@ object Overrides {
             (String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" && String(b, 8, 4, Charsets.ISO_8859_1) == "WEBP") ||
             String(b, 0, 4, Charsets.ISO_8859_1) == "GIF8")
 
-    fun replace(local: Track, r: RemoteTrack) {
+    fun replace(local: Track, r: RemoteTrack) = replaceMany(listOf(local to r))
+
+    /** Matches taken for many songs with one save (one save per song froze the screen with hundreds of songs). */
+    fun replaceMany(picks: List<Pair<Track, RemoteTrack>>) {
+        if (picks.isEmpty()) return
+        val at = now()
         // Only a Deezer id is kept: it makes the song's link; an Apple id there would point to another song.
-        _meta.value = _meta.value + (local.id to Meta(r.title, r.artist, r.album.ifBlank { local.album }, r.cover, if (r.source == Source.DEEZER) r.id else 0, now()))
-        _reviewed.value = _reviewed.value + local.id
-        _restored.value = _restored.value - local.id
-        val key = r.artist.lowercase()
-        if (r.artistPicture != null && _artistPics.value[key].isNullOrBlank()) {
-            _artistPics.value = _artistPics.value + (key to r.artistPicture)
+        _meta.value = _meta.value + picks.map { (local, r) ->
+            local.id to Meta(r.title, r.artist, r.album.ifBlank { local.album }, r.cover, if (r.source == Source.DEEZER) r.id else 0, at)
         }
+        val ids = picks.map { it.first.id }
+        _reviewed.value = _reviewed.value + ids
+        _restored.value = _restored.value - ids.toSet()
+        val pics = _artistPics.value.toMutableMap()
+        for ((_, r) in picks) {
+            val key = r.artist.lowercase()
+            if (r.artistPicture != null && pics[key].isNullOrBlank()) pics[key] = r.artistPicture
+        }
+        if (pics != _artistPics.value) _artistPics.value = pics
         write()
     }
 

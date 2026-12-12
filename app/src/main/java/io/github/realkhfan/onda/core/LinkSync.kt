@@ -46,7 +46,7 @@ object LinkSync {
      */
     val SETTINGS = listOf(
         "accent", "crossfade", "normalize", "albumGain", "eq", "eqPreset", "lyricsScale", "playlistOrder",
-        "autoplay", "releaseAlerts", "apple", "listenBrainz", "kbps", "server",
+        "autoplay", "releaseAlerts", "apple", "listenBrainz", "kbps", "server", "heartTo",
     )
 
     const val MAX_SEARCHES = 10
