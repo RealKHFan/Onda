@@ -13,6 +13,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.realkhfan.onda.core.LinkSync
 import io.github.realkhfan.onda.core.Source
+import io.github.realkhfan.onda.core.Track
 import io.github.realkhfan.onda.data.Link
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -39,6 +40,13 @@ object Remote {
 class RemotePlayer(looper: Looper, private val scope: CoroutineScope) : SimpleBasePlayer(looper) {
     private var s: JSONObject? = null
     private var at = 0L // when [s] came
+
+    /**
+     * This phone's songs by artist and title ([ownIndex]), set by the service on the main thread: the PC's song then shows as
+     * yours here (its id, so lists mark it as playing; its cover, which the PC can only send as a web link).
+     */
+    var own: Map<String, Track> = emptyMap()
+        set(v) { field = v; if (s != null) invalidateState() }
     private var job: Job? = null
     private var misses = 0
 
@@ -75,10 +83,13 @@ class RemotePlayer(looper: Looper, private val scope: CoroutineScope) : SimpleBa
         val playing = st.optBoolean("playing")
         val items = listOf(st) + (st.optJSONArray("next")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.orEmpty())
         val playlist = items.mapIndexed { i, o ->
-            val meta = MediaMetadata.Builder().setTitle(o.optString("title")).setArtist(o.optString("artist")).setAlbumTitle(o.optString("album"))
-                .setArtworkUri(o.optString("art").takeIf { it.startsWith("http") }?.let(Uri::parse)).build()
-            MediaItemData.Builder("pc$i-${o.optString("key")}")
-                .setMediaItem(MediaItem.Builder().setMediaId(o.optString("key").ifEmpty { "pc$i" }).setMediaMetadata(meta).build())
+            val key = o.optString("key")
+            val mine = if (Source.of(key) != null) null else own[LinkSync.idOf(o.optString("artist"), o.optString("title"))]
+            val meta = MediaMetadata.Builder().setTitle(mine?.title ?: o.optString("title")).setArtist(mine?.artist ?: o.optString("artist"))
+                .setAlbumTitle(mine?.album ?: o.optString("album"))
+                .setArtworkUri((mine?.artUri ?: o.optString("art").takeIf { it.startsWith("http") })?.let(Uri::parse)).build()
+            MediaItemData.Builder("pc$i-$key")
+                .setMediaItem(MediaItem.Builder().setMediaId(mine?.id ?: key.ifEmpty { "pc$i" }).setMediaMetadata(meta).build())
                 .setDurationUs(o.optLong("dur").takeIf { it > 0 }?.times(1000) ?: C.TIME_UNSET).setIsSeekable(i == 0).build()
         }
         val pos = st.optLong("pos") + if (playing) System.currentTimeMillis() - at else 0
@@ -153,6 +164,13 @@ class RemotePlayer(looper: Looper, private val scope: CoroutineScope) : SimpleBa
         /** The PC counts repeat as 0 off, 1 all, 2 one. */
         fun exoRepeat(pc: Int) = when (pc) { 1 -> REPEAT_MODE_ALL; 2 -> REPEAT_MODE_ONE; else -> REPEAT_MODE_OFF }
         fun pcRepeat(exo: Int) = when (exo) { REPEAT_MODE_ALL -> 1; REPEAT_MODE_ONE -> 2; else -> 0 }
+
+        /** Your songs by artist and title, as synced lists find them: a file here before the same song on your server. */
+        fun ownIndex(library: List<Track>, every: List<Track>): Map<String, Track> {
+            val out = HashMap<String, Track>()
+            for (t in (library + every).sortedBy { if (it.uri.startsWith("http")) 1 else 0 }) out.putIfAbsent(LinkSync.idOf(t.artist, t.title), t)
+            return out
+        }
 
         /** Player items as songs the PC can find (catalog songs by key, yours by artist and title). */
         fun queueOf(items: List<MediaItem>, positionMs: Long): LinkSync.Queue {

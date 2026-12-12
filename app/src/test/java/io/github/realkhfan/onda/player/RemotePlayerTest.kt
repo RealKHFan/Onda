@@ -38,6 +38,28 @@ class RemotePlayerTest {
         assertEquals(Player.STATE_IDLE, p.playbackState)
     }
 
+    /**
+     * The PC plays a song this phone has too: it shows as yours (your id, so the list marks it as playing; your cover, as the PC
+     * sends only web covers). Before, the mini player showed no cover and Liked Songs didn't mark the song.
+     */
+    @Test fun aSongYouHaveShowsAsYours() {
+        val p = RemotePlayer(Looper.getMainLooper(), CoroutineScope(Dispatchers.Unconfined))
+        fun t(id: String, uri: String, art: String?) = io.github.realkhfan.onda.core.Track(id, uri, "Cold", "Jvla", "Deluxe", "Jvla", 0, 180_000, "", art)
+        val drive = t("srv:9", "http://pi:4747/rest/stream?id=9", "http://pi:4747/rest/getCoverArt?id=9")
+        val file = t("content://music/7", "content://music/7", "content://io.github.realkhfan.onda.art/art/abc")
+        p.show(JSONObject().put("has", true).put("playing", true).put("key", "/home/tim/Music/Cold.flac").put("title", "Cold").put("artist", "JVLA")
+            .put("next", JSONArray().put(JSONObject().put("key", "dz:7").put("title", "Paper Moon").put("artist", "Velvet Hours"))
+                .put(JSONObject().put("key", "/home/tim/Music/x.mp3").put("title", "Only There").put("artist", "Someone"))))
+        assertEquals("/home/tim/Music/Cold.flac", p.currentMediaItem?.mediaId) // nothing known yet
+        p.own = RemotePlayer.ownIndex(library = listOf(drive), every = listOf(drive, file))
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("content://music/7", p.currentMediaItem?.mediaId) // a file here before the same song on the server, like synced lists
+        assertEquals("content://io.github.realkhfan.onda.art/art/abc", p.mediaMetadata.artworkUri.toString())
+        assertEquals("Jvla", p.mediaMetadata.artist.toString()) // as this phone shows it
+        assertEquals("dz:7", p.getMediaItemAt(1).mediaId) // catalog songs keep their key
+        assertEquals("/home/tim/Music/x.mp3", p.getMediaItemAt(2).mediaId) // only on the PC
+    }
+
     @Test fun showsAndSwitchesThePcsShuffleAndRepeat() {
         val p = RemotePlayer(Looper.getMainLooper(), CoroutineScope(Dispatchers.Unconfined))
         p.show(JSONObject().put("has", true).put("playing", true).put("title", "Tides").put("shuffle", true).put("repeat", 2))

@@ -93,6 +93,7 @@ class PlaybackService : MediaLibraryService() {
                 val s = session ?: return@collect
                 if (on && s.player !== remote) {
                     crossfade?.cancel(); player.pause(); s.player = remote; remote.startPolling()
+                    launch { remote.own = ownSongs() }
                     reporting?.cancel()
                     launch { Link.reportNow(this@PlaybackService, JSONObject().put("has", false)) } // the PC plays, not this phone
                 } else if (!on && s.player !== back) { remote.stopPolling(); s.player = back; reportSoon() }
@@ -131,6 +132,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             combine(Overrides.meta, Overrides.coversHere, MusicLibrary.tracks, io.github.realkhfan.onda.data.Server.songs) { _, _, _, _ -> }
                 .debounce(1_000).collect {
+                    if (session?.player === remotePlayer) { remotePlayer?.own = ownSongs(); return@collect }
                     if (session?.player !== back || player.mediaItemCount == 0) return@collect
                     val byId = AppData.everyTrack(MusicLibrary.tracks.value, AppData.serverTracks(), Overrides.meta.value).associateBy { it.id }
                     refreshedItems((0 until player.mediaItemCount).map(player::getMediaItemAt), byId).forEach { (i, item) -> player.replaceMediaItem(i, item) }
@@ -159,6 +161,16 @@ class PlaybackService : MediaLibraryService() {
     private var reporting: kotlinx.coroutines.Job? = null
 
     /** Tells the PC what plays here, once things settle (a skip fires several events). */
+    /** Your songs by artist and title for the PC's queue while this phone is its remote (off the main thread: thousands of names). */
+    private suspend fun ownSongs(): Map<String, io.github.realkhfan.onda.core.Track> {
+        val local = MusicLibrary.tracks.value
+        val server = AppData.serverTracks()
+        val meta = Overrides.meta.value
+        return kotlinx.coroutines.withContext(Dispatchers.Default) {
+            RemotePlayer.ownIndex(AppData.library(local, server, meta), AppData.everyTrack(local, server, meta))
+        }
+    }
+
     private fun reportSoon() {
         if (Remote.on.value) return
         reporting?.cancel()
