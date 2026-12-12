@@ -61,6 +61,7 @@ fun main(args: Array<String>) {
         val player = remember {
             runCatching { Player(scope) }.onFailure { System.err.println("Onda: GStreamer could not start: $it") }.getOrNull()
                 ?.also { p -> p.gapless = state.settings.gapless; p.crossfade = state.settings.crossfade; p.resolver = state::resolve; p.onLastSong = { state.extend(p) }; p.prefetch = state::prefetch
+                    p.describe = state::describe // an edit made while a song is queued shows at once
                     p.gain = { if (state.settings.normalize) Loudness.factor(it.id, state.albumMates(it.id)) else 1.0 }
                     p.resumeAt = { state.resumeAt(it.id) }; p.onLeave = { item, pos, dur -> state.leftAt(item.id, pos, dur) }
                     state.settings.output?.let { o -> if (Outputs.list().any { it.name == o }) p.setOutput(o) } }
@@ -208,8 +209,9 @@ fun main(args: Array<String>) {
                     var restored = true // the song from last time isn't news
                     snapshotFlow { player.current }.collect { cur ->
                         if (!restored && cur != null && state.settings.songNotify && player.playing && !window.isFocused) {
-                            val icon = cur.art?.let { a -> if (a.startsWith("/")) a else if (a.startsWith("file:")) runCatching { java.io.File(java.net.URI(a)).path }.getOrNull() else null }
-                            Discover.notify(cur.title, cur.artist, icon ?: "io.github.realkhfan.Onda")
+                            val shown = player.describe(cur)
+                            val icon = shown.art?.let { a -> if (a.startsWith("/")) a else if (a.startsWith("file:")) runCatching { java.io.File(java.net.URI(a)).path }.getOrNull() else null }
+                            Discover.notify(shown.title, shown.artist, icon ?: "io.github.realkhfan.Onda")
                         }
                         restored = false
                     }

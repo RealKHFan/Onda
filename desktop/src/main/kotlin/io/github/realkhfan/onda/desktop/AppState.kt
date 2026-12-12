@@ -1474,6 +1474,12 @@ class AppState(private val scope: CoroutineScope) {
 
     /* ---------- Playing ---------- */
 
+    /** [Player.describe]: a queued song as your library has it now (title, artist, album, cover). */
+    fun describe(i: Player.Item): Player.Item = byId[i.id]?.let { t ->
+        if (t.title == i.title && t.artist == i.artist && t.album == i.album && t.artUri == i.art) i
+        else i.copy(title = t.title, artist = t.artist, album = t.album, art = t.artUri ?: i.art)
+    } ?: i
+
     fun item(t: Track): Player.Item {
         // a preview row may be a saved song or one only shown on a page (a mix, an artist): both are in seen or the collection
         if (isPreviewRow(t)) (remoteByKey[t.id] ?: seen[t.id])?.let { r -> item(r)?.let { return it } }

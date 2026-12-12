@@ -35,6 +35,18 @@ fun Track.toMediaItem(): MediaItem =
         )
         .build()
 
+/**
+ * Queue items whose song now has other details or another cover than when it was queued (an edit here, or one synced from your
+ * PC; a picture written into a Drive file): index to the item with them. The audio stays the same, so a playing song goes on.
+ */
+fun refreshedItems(items: List<MediaItem>, byId: Map<String, Track>): List<Pair<Int, MediaItem>> = items.mapIndexedNotNull { i, item ->
+    val t = byId[item.mediaId] ?: return@mapIndexedNotNull null
+    val md = item.mediaMetadata
+    val art = t.artUri?.let { Uri.parse(it) }
+    if (md.title?.toString() == t.title && md.artist?.toString() == t.artist && md.albumTitle?.toString() == t.album && md.artworkUri == art) null
+    else i to item.buildUpon().setMediaMetadata(md.buildUpon().setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).setArtworkUri(art).build()).build()
+}
+
 /** A 30-second catalog preview. Its id is the source-prefixed key, so it never collides with a local file. */
 fun RemoteTrack.toMediaItem(previewUrl: String): MediaItem =
     MediaItem.Builder()

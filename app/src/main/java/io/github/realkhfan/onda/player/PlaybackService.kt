@@ -1,6 +1,8 @@
 package io.github.realkhfan.onda.player
 
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import io.github.realkhfan.onda.scan.MusicLibrary
 import io.github.realkhfan.onda.data.Overrides
 import androidx.media3.datasource.cache.CacheDataSource
@@ -123,6 +125,17 @@ class PlaybackService : MediaLibraryService() {
             }
         })
         scope.launch { androidx.compose.runtime.snapshotFlow { Shuffle.on }.collect { reportSoon() } }
+        // Edits (yours, or synced from your PC) and new covers reach songs already queued, so the mini player, notification,
+        // lock screen and what the PC is told show them, not what the song had when it was queued (or restored at start).
+        @OptIn(kotlinx.coroutines.FlowPreview::class)
+        scope.launch {
+            combine(Overrides.meta, Overrides.coversHere, MusicLibrary.tracks, io.github.realkhfan.onda.data.Server.songs) { _, _, _, _ -> }
+                .debounce(1_000).collect {
+                    if (session?.player !== back || player.mediaItemCount == 0) return@collect
+                    val byId = AppData.everyTrack(MusicLibrary.tracks.value, AppData.serverTracks(), Overrides.meta.value).associateBy { it.id }
+                    refreshedItems((0 until player.mediaItemCount).map(player::getMediaItemAt), byId).forEach { (i, item) -> player.replaceMediaItem(i, item) }
+                }
+        }
         scope.launch { while (true) { kotlinx.coroutines.delay(10_000); if (player.isPlaying) reportSoon() } }
         Effects.refresh = { levelFor(player.currentMediaItem?.mediaId) }
         // Where a long song is, every 10 s, so it's known even if Onda is closed while playing.

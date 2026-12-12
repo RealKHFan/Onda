@@ -110,6 +110,13 @@ class Player(private val scope: CoroutineScope, audioSink: String? = null) {
 
     val current: Item? get() = queue.getOrNull(index)
 
+    /**
+     * How a queued song is shown: with its details now (an edit made after it was queued, here or synced from the phone). The
+     * queue itself keeps the items it was given: loads and outputs tell them apart by identity.
+     */
+    var describe: (Item) -> Item = { it }
+    val shown: Item? get() = current?.let(describe)
+
     private fun makeBin(name: String, audioSink: String?): PlayBin {
         val b = PlayBin(name)
         b.setVideoSink(ElementFactory.make("fakesink", "novideo-$name"))

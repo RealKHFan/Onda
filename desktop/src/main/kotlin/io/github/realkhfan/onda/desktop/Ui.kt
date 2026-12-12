@@ -2564,7 +2564,7 @@ private fun SaveButton(state: AppState, id: String, pick: (Naming.AddTo) -> Unit
 private fun LyricsPanel(state: AppState, player: Player, onExpand: () -> Unit, onClose: () -> Unit) {
     val ls = rememberLyrics(state, player)
     // On the cover's colour, like the full-screen lyrics (and Spotify's).
-    Column(Modifier.width(360.dp).fillMaxHeight().background(rememberArtTint(player.current?.art))) {
+    Column(Modifier.width(360.dp).fillMaxHeight().background(rememberArtTint(player.shown?.art))) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Lyrics", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
             Tip("Show lyrics full screen") { IconButton(onClick = onExpand) { Icon(Icons.Rounded.OpenInFull, "Show lyrics full screen", tint = TextMain) } }
@@ -2578,7 +2578,7 @@ private fun LyricsPanel(state: AppState, player: Player, onExpand: () -> Unit, o
 @Composable
 private fun LyricsFull(state: AppState, player: Player, onCollapse: () -> Unit, onClose: () -> Unit) {
     val ls = rememberLyrics(state, player)
-    val cur = player.current
+    val cur = player.shown
     val tint = rememberArtTint(cur?.art)
     Column(Modifier.fillMaxSize().background(tint)) {
         Row(Modifier.padding(24.dp, 16.dp, 16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2629,7 +2629,7 @@ private fun PlayerBar(ctx: Ctx, panel: Panel, toggle: (Panel) -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Link.phoneNow != null) { while (Link.phoneNow != null) { now = System.currentTimeMillis(); delay(500) } }
     Link.activePhone(now)?.let { return PhonePlayerBar(ctx, it, now, panel, toggle) }
-    val cur = player?.current
+    val cur = player?.shown
     Row(Modifier.fillMaxWidth().height(96.dp).background(Side).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             if (cur != null) {
@@ -2738,7 +2738,7 @@ private fun EqualizerSettings(ctx: Ctx) {
 /** A small window that stays on top: cover, song, controls and progress. */
 @Composable
 internal fun MiniPlayer(state: AppState, player: Player, openMain: () -> Unit) {
-    val cur = player.current
+    val cur = player.shown
     Row(Modifier.fillMaxSize().background(Side).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Art(cur?.art, 96)
         Spacer(Modifier.width(12.dp))
@@ -3645,7 +3645,7 @@ private fun NowPlayingLyrics(state: AppState, player: Player) {
 @Composable
 private fun NowPlayingPage(ctx: Ctx, back: (() -> Unit)?) {
     val player = ctx.player ?: return Note("Playback isn't available.")
-    val cur = player.current ?: return Note("Nothing is playing.")
+    val cur = player.shown ?: return Note("Nothing is playing.")
     val tint = rememberArtTint(cur.art)
     Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(tint, Bg)))) {
         Row(Modifier.fillMaxSize().padding(40.dp), verticalAlignment = Alignment.CenterVertically) {

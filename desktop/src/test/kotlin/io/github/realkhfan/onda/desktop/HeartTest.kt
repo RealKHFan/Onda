@@ -44,6 +44,23 @@ class HeartTest {
         assertFalse(state.isLiked(song.id)) // nothing liked until you tick Liked Songs
     }
 
+    /** A cover set while the song is queued (here or synced from the phone) shows in the player at once (user report, phone). */
+    @Test fun aQueuedSongShowsItsNewCover() = runComposeUiTest {
+        io.github.realkhfan.onda.data.Overrides.edit(song, song.title, song.artist, song.album, "https://covers.example/new.jpg")
+        try {
+            val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
+            state.local = listOf(song)
+            val player = playing(state) // queued as the file is, as before the edit arrived
+            assertEquals(null, player.current?.art)
+            player.describe = state::describe
+            assertEquals("https://covers.example/new.jpg", player.shown?.art)
+            assertEquals("the queue keeps its own item", null, player.current?.art)
+            assertEquals(song.id, player.shown?.id)
+        } finally {
+            io.github.realkhfan.onda.data.Overrides.restore(song.id)
+        }
+    }
+
     @Test fun thePlayerBarsHeartOpensThePicker() = runComposeUiTest {
         val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
         state.local = listOf(song)

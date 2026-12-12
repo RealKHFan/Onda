@@ -64,7 +64,7 @@ class Mpris(
         }
         // Tell the desktop when the song, play state or modes change.
         scope.launch(ui) {
-            snapshotFlow { listOf(player.current, player.playing, player.shuffle, player.repeat, player.volume, player.fullFrom) }
+            snapshotFlow { listOf(player.shown, player.playing, player.shuffle, player.repeat, player.volume, player.fullFrom) }
                 .distinctUntilChanged()
                 .collect { runCatching { conn?.sendMessage(Properties.PropertiesChanged(PATH, PLAYER, playerProps(), emptyList())) } }
         }
@@ -115,7 +115,7 @@ class Mpris(
     }
 
     private fun playerProps(): Map<String, Variant<*>> {
-        val cur = player.current
+        val cur = player.shown
         val meta = LinkedHashMap<String, Variant<*>>()
         meta["mpris:trackid"] = Variant(DBusPath(if (cur == null) "/org/mpris/MediaPlayer2/TrackList/NoTrack" else "/io/github/realkhfan/onda/track/${index()}"))
         if (cur != null) {
