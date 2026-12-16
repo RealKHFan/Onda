@@ -94,6 +94,19 @@ class Library:
     def get(self, sid):
         return self.songs.get(sid)
 
+    # ---------- problems, for the apps' Server problems page ----------
+
+    def _note(self, what, where, error=None):
+        self.hub.problems.note(what, where, self.owner, error)
+
+    def _signed_out(self, e):
+        self.problem = str(e)
+        self._note(f"Proton Drive needs you to sign in again (on the server page): {e}", "proton")
+
+    def _name_of(self, sid):
+        s = self.songs.get(sid)
+        return s["path"] if s else sid
+
     def stats(self):
         with self._lock:
             songs = list(self.songs.values())
@@ -224,7 +237,10 @@ class Library:
                     self._dirty_drive |= changed
                 self.save()
             except Failed as e:
-                self.problem = str(e)
+                if e.signed_out:
+                    self._signed_out(e)
+                else:
+                    self.problem = str(e)
                 raise
             finally:
                 self.scanning = False
@@ -295,11 +311,13 @@ class Library:
                         self._rename(s, s["renameTo"])
             except Failed as e:
                 if e.signed_out:
-                    self.problem = str(e)
+                    self._signed_out(e)
                     break  # kept for when Proton is connected again
                 self.rename_failed += 1  # taken, gone, refused: left as it was
-            except Exception:  # anything else would stop the queue on this song for good
+                self._note(f"Couldn't rename {self._name_of(sid)}: {e}", "rename")
+            except Exception as e:  # anything else would stop the queue on this song for good
                 self.rename_failed += 1
+                self._note(f"Couldn't rename {self._name_of(sid)}: {type(e).__name__}: {e}", "rename", e)
             with self._lock:
                 s = self.songs.get(sid)
                 if s:
@@ -517,6 +535,16 @@ class Library:
                     return
             except Exception:  # noqa: BLE001 — a file mutagen can't write stays as it is
                 return
+            # The file as Drive has it now: deleted since (a duplicate you removed) or renamed by someone else, an upload under the
+            # name we know would make a new file, bringing the deleted one back or adding a second one.
+            here = next((n for n in session.list(s["parent"]) if n.uid == s["uid"]), None)
+            if here is None:
+                self._note(f"Didn't write into {s['path']}: it isn't in Drive any more (deleted or moved)", "write")
+                return
+            if here.name != os.path.basename(copy):
+                moved = os.path.join(tmp, here.name)
+                os.replace(copy, moved)
+                copy = moved
             session.upload(copy, s["parent"])
             node = next((n for n in session.list(s["parent"]) if n.uid == s["uid"]), None)
             if node is None or node.rev == s["rev"]:
@@ -563,12 +591,15 @@ class Library:
                         self._lyrics_file(s)
                     except Failed as e:
                         if e.signed_out:
-                            self.problem = str(e)
+                            self._signed_out(e)
                             raise  # what you asked to write stays for when Proton is connected again
                         if want:
                             self.write_failed += 1  # the app shows it again: it can be asked for once more
                             with self._lock:
                                 s.pop("want", None)
+                            self._note(f"Couldn't write your details into {s['path']}: {e}", "write")
+                        else:
+                            self._note(f"Couldn't read {s['path']}: {e}", "scan")
                         continue  # read again next time
                     with self._lock:
                         if want and want.get("coverFrom"):
@@ -703,9 +734,10 @@ class Library:
                     s["identified"] = found or {"none": True}
             except Failed as e:
                 if e.signed_out:
-                    self.problem = str(e)
+                    self._signed_out(e)
                     break  # kept for when Proton is connected again
                 if e.stop_all:  # no key that works, or no fpcalc: the rest would fail the same way
+                    self._note(f"Identify by sound stopped: {e}", "identify")
                     with self._lock:
                         left = [x for x in self.songs.values() if x.get("identify")]
                         for x in left:
@@ -714,8 +746,9 @@ class Library:
                     self.identify_problem = str(e)
                     break
                 self.identify_failed += 1
-            except Exception:  # noqa: BLE001 — one song that can't be told stays as it is; the queue goes on
+            except Exception as e:  # noqa: BLE001 — one song that can't be told stays as it is; the queue goes on
                 self.identify_failed += 1
+                self._note(f"Couldn't identify {s['path'] if s else sid}: {type(e).__name__}: {e}", "identify", e)
             with self._lock:
                 x = self.songs.get(sid)
                 if x is not None:

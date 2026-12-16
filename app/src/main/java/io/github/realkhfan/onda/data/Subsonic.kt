@@ -50,15 +50,68 @@ object Subsonic {
      * of this round couldn't be (a name taken meanwhile, a file gone).
      */
     /** [acoustidKey]: Onda Server keeps an AcoustID key (null: a server before 0.1.11, which can't say, nor stop a round). */
+    /** [problemAt]: when the newest of the server's problems you can see came (ms; 0: none, or a server before 0.1.13). */
     data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?, val writing: Int = 0,
                     val renaming: Int = 0, val renameFailed: Int = 0, val writeFailed: Int = 0,
-                    val identifying: Int = 0, val identifyFailed: Int = 0, val identifyProblem: String? = null, val acoustidKey: Boolean? = null)
+                    val identifying: Int = 0, val identifyFailed: Int = 0, val identifyProblem: String? = null, val acoustidKey: Boolean? = null,
+                    val problemAt: Long = 0)
 
     fun parseScan(r: JSONObject): Scan = r.optJSONObject("scanStatus").let { o ->
         Scan(o?.optBoolean("scanning") == true, o?.optInt("count") ?: 0, o?.optBoolean("ondaIndexing") == true, o?.optInt("ondaWithDetails") ?: 0,
             o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0, o?.optInt("ondaRenaming") ?: 0, o?.optInt("ondaRenameFailed") ?: 0,
             o?.optInt("ondaWriteFailed") ?: 0, o?.optInt("ondaIdentifying") ?: 0, o?.optInt("ondaIdentifyFailed") ?: 0, o?.str("ondaIdentifyProblem"),
-            o?.takeIf { it.has("ondaAcoustidKey") }?.optBoolean("ondaAcoustidKey"))
+            o?.takeIf { it.has("ondaAcoustidKey") }?.optBoolean("ondaAcoustidKey"), o?.optLong("ondaProblemAt") ?: 0)
+    }
+
+    /**
+     * Something Onda Server ran into (the Server problems page): [at] (ms), [where] it happened, whose library ([user]; null: the
+     * whole server), how often within an hour ([times]), and the error's details for a bug report ([detail], "" when none).
+     */
+    data class Problem(val at: Long, val where: String, val what: String, val user: String?, val times: Int = 1, val detail: String = "")
+
+    fun parseProblems(r: JSONObject): List<Problem> {
+        val a = r.optJSONObject("ondaProblems")?.optJSONArray("problem") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { o ->
+            Problem(o.optLong("at"), o.str("where") ?: "server", o.optString("what"), o.str("user"), o.optInt("times", 1).coerceAtLeast(1), o.optString("detail"))
+        }.sortedByDescending { it.at }
+    }
+
+    fun problemsUrl(c: Config, clear: Boolean = false): String = url(c, "ondaProblems", if (clear) "clear=1" else "")
+
+    /** The problems you can see on Onda Server, newest first; [clear] clears them first (yours, or all for its admin). Blocking. */
+    fun problems(c: Config, clear: Boolean = false): List<Problem> = parseProblems(unwrap(
+        if (clear) Http.post(problemsUrl(c, true), ByteArray(0), "application/x-www-form-urlencoded") else Http.get(problemsUrl(c), readTimeoutMs = 30_000)))
+
+    /** Where a problem happened, in plain words. */
+    fun problemPlace(where: String): String = when (where) {
+        "scan" -> "Reading your Drive"
+        "rename" -> "Renaming files"
+        "write" -> "Writing details into files"
+        "identify" -> "Identify by sound"
+        "proton" -> "Proton Drive sign-in"
+        "web" -> "Answering an app"
+        else -> "Onda Server"
+    }
+
+    /** When, in plain words: "just now", "5 min ago", "3 h ago", else the day and time ("16 Dec, 20:53"). */
+    fun problemWhen(at: Long, now: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+        val min = (now - at) / 60_000
+        return when {
+            min < 1 -> "just now"
+            min < 60 -> "$min min ago"
+            min < 24 * 60 -> "${min / 60} h ago"
+            else -> java.time.format.DateTimeFormatter.ofPattern("d MMM, HH:mm", java.util.Locale.ENGLISH).format(java.time.Instant.ofEpochMilli(at).atZone(zone))
+        }
+    }
+
+    /** One problem as text to copy into a message or a bug report. */
+    fun problemText(p: Problem, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String = buildString {
+        append(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.time.Instant.ofEpochMilli(p.at).atZone(zone)))
+        append(" · ").append(problemPlace(p.where))
+        p.user?.let { append(" · ").append(it) }
+        if (p.times > 1) append(" · ${p.times} times")
+        append('\n').append(p.what)
+        if (p.detail.isNotBlank()) append("\n\n").append(p.detail.trimEnd())
     }
 
     /**
@@ -214,6 +267,8 @@ object Subsonic {
     const val WRITE_TAGS = "0.1.6"
     /** Takes a whole list of renames at once and works through them by itself. */
     const val RENAME_LATER = "0.1.5"
+    /** Keeps what went wrong there for the apps' Server problems page. */
+    const val PROBLEMS = "0.1.13"
 
     /** [version] is [min] or newer ("0.1.10" > "0.1.9"); an unknown version isn't. */
     fun atLeast(version: String, min: String): Boolean {

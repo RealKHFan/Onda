@@ -3,6 +3,7 @@ package io.github.realkhfan.onda.desktop
 import io.github.realkhfan.onda.core.LinkSync
 import io.github.realkhfan.onda.core.HeartTo
 
+import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Computer
 
@@ -64,6 +65,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.ButtonDefaults
@@ -202,6 +204,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.hoverable
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.foundation.onClick
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
@@ -276,6 +279,8 @@ private sealed interface View {
     data object NowPlaying : View
     data object History : View
     data object Duplicates : View
+    /** What went wrong on Onda Server (0.1.13), to check without going to the server. */
+    data object ServerProblems : View
     /** null: your music folders. */
     data class Folder(val path: String?) : View
     data class LibraryArtist(val name: String) : View
@@ -319,14 +324,17 @@ fun OndaDesktop(state: AppState, player: Player?) {
         var undo by remember { mutableStateOf<(() -> Unit)?>(null) }
         LaunchedEffect(toast) { if (toast != null) { delay(if (undo != null) 6000 else 3500); toast = null; undo = null } }
         val ctx = Ctx(state, player, ::push, { naming = it }, { toast = it; undo = null }, { m, u -> toast = m; undo = u }) { name ->
-            // The artist's full page; just your songs when the artist can't be found online.
+            // The artist's full page; just your songs when the artist can't be found online. "A, B" or "A feat. B": A, when
+            // there's no artist by the whole name.
             scope.launch {
-                val found = runCatching { Deezer.searchArtists(name).firstOrNull { Match.norm(it.name) == Match.norm(name) } }.getOrNull()
-                when {
-                    found != null -> push(View.CatalogArtist(found))
-                    Grouping.artists(state.library).any { Match.norm(it.name) == Match.norm(name) } -> push(View.LibraryArtist(name))
-                    else -> { toast = "Couldn't find $name online"; undo = null }
+                for (n in firstArtist(name)) {
+                    val found = runCatching { Deezer.searchArtists(n).firstOrNull { Match.norm(it.name) == Match.norm(n) } }.getOrNull()
+                    when {
+                        found != null -> return@launch push(View.CatalogArtist(found))
+                        Grouping.artists(state.library).any { Match.norm(it.name) == Match.norm(n) } -> return@launch push(View.LibraryArtist(n))
+                    }
                 }
+                toast = "Couldn't find $name online"; undo = null
             }
         }
         // Folders dropped on the window (from Dolphin, say) become music folders.
@@ -372,6 +380,7 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         View.NowPlaying -> NowPlayingPage(ctx, back)
                         View.History -> HistoryPage(ctx)
                         View.Duplicates -> DuplicatesPage(ctx, back)
+                        View.ServerProblems -> ServerProblemsPage(ctx, back)
                         is View.Folder -> FolderPage(ctx, v.path, back)
                         is View.LibraryArtist -> LibraryArtistPage(ctx, v.name, back)
                         View.Search -> Search(ctx)
@@ -394,8 +403,9 @@ fun OndaDesktop(state: AppState, player: Player?) {
                             val pl = state.collection.playlists.firstOrNull { it.id == v.id }
                             if (pl == null) LaunchedEffect(Unit) { go(View.Songs) } else {
                                 val tracks = remember(pl, state.library, state.collection) { state.playlistTracks(pl.id) }
+                                // Songs you don't own (previews) at the bottom under their own heading, like the phone; your songs keep their order and drag among themselves.
                                 SongList(ctx, pl.name, pl.description.ifBlank { "Playlist" }, tracks, art = pl.cover, back = back, inPlaylist = pl.id,
-                                    mosaic = pl.cover == null, onMove = { from, to -> state.movePlaylistTrack(pl.id, from, to) },
+                                    mosaic = pl.cover == null, onMove = { from, to -> state.movePlaylistTrack(pl.id, from, to, ownOnly = true) }, previewsLast = pl.name,
                                     below = { recommendations(ctx, pl.id) }) {
                                     IconButton(onClick = { state.togglePin(pl.id) }) { Icon(Icons.Rounded.PushPin, if (pl.id in state.settings.pinned) "Unpin" else "Pin to the top", tint = if (pl.id in state.settings.pinned) Accent else TextDim) }
                                     Tip("Duplicate playlist") { IconButton(onClick = { state.duplicatePlaylist(pl.id)?.let { push(View.Playlist(it)); toast = "Made “${pl.name} (copy)”"; undo = null } }) { Icon(Icons.Rounded.ContentCopy, "Duplicate playlist", tint = TextDim) } }
@@ -778,7 +788,7 @@ private fun SongRow(
 }
 
 /** The right-click menu of a library song, or of all selected songs when several are selected. */
-private fun trackMenu(ctx: Ctx, list: List<Track>, t: Track, inPlaylist: String?, selected: Set<String>): List<ContextMenuItem> {
+private fun trackMenu(ctx: Ctx, list: List<Track>, t: Track, inPlaylist: String?, selected: Set<String>, queue: Boolean = true): List<ContextMenuItem> {
     val s = ctx.state
     val many = list.filter { it.id in selected }.takeIf { t.id in selected && it.size > 1 }
     if (many == null && LinkSync.isMissing(t.id)) return missingMenu(ctx, t, inPlaylist)
@@ -807,7 +817,7 @@ private fun trackMenu(ctx: Ctx, list: List<Track>, t: Track, inPlaylist: String?
             editable.forEach { s.toggleHidden(it.id) }; ctx.undoable("${editable.size} songs hidden") { editable.forEach { s.toggleHidden(it.id) } }
         })
     } else buildList {
-        ctx.player?.let { p ->
+        ctx.player?.takeIf { queue }?.let { p ->
             add(ContextMenuItem("Play next") { p.playNext(s.item(t)) })
             add(ContextMenuItem("Add to queue") { p.enqueue(s.item(t)) })
             add(ContextMenuItem("Start radio") { ctx.radio(s.item(t), t.artist) })
@@ -969,7 +979,7 @@ private fun ProtonSettings(ctx: Ctx) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { browsing = true }, enabled = state.protonSignedIn == true) { Text("Add a Drive folder") }
-                    OutlinedButton(onClick = { state.protonScan() }, enabled = !state.protonBusy && p.folders.isNotEmpty()) {
+                    OutlinedButton(onClick = { state.protonScan(fresh = true) }, enabled = !state.protonBusy && p.folders.isNotEmpty()) {
                         Text(if (state.protonBusy) "Looking for songs…" else "Look for new songs")
                     }
                     TextButton(onClick = { state.protonSignOut() }) { Text("Sign out", color = TextDim) }
@@ -1151,7 +1161,7 @@ private fun WantButton(s: AppState, r: RemoteTrack) {
 private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Naming) -> Unit, undoable: (String, () -> Unit) -> Unit, newPlaylist: () -> Unit) {
     val compact = state.settings.compact
     @Composable
-    fun Entry(v: View, label: String, icon: ImageVector, big: Boolean = false, cover: String? = null, pinned: Boolean = false) {
+    fun Entry(v: View, label: String, icon: ImageVector, big: Boolean = false, cover: String? = null, pinned: Boolean = false, badge: Int = 0) {
         val on = top == v
         val row = @Composable {
             // A playlist shows its cover (yours, or its first songs'), like the phone's library; the pin follows its name.
@@ -1159,12 +1169,17 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (on) Raised else Color.Transparent)
                 .clickable { go(v) }.padding(horizontal = if (art) 6.dp else 10.dp, vertical = if (big) 10.dp else if (art) 4.dp else 7.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (art) Art(cover, 36) else Icon(icon, null, tint = if (on) Accent else TextDim, modifier = Modifier.size(if (big) 24.dp else 20.dp))
+                if (art) Art(cover, 36) else Box {
+                    Icon(icon, null, tint = if (on) Accent else TextDim, modifier = Modifier.size(if (big) 24.dp else 20.dp))
+                    if (badge > 0 && compact) Box(Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape).background(ErrorRed))
+                }
                 if (!compact) {
                     Spacer(Modifier.width(if (art) 10.dp else 12.dp))
                     Text(label, color = if (on) TextMain else TextDim, fontWeight = FontWeight.SemiBold, fontSize = if (big) 16.sp else 14.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (pinned) Icon(Icons.Rounded.PushPin, "Pinned", tint = Accent, modifier = Modifier.padding(start = 6.dp).size(14.dp))
+                    if (badge > 0) Text("$badge new", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(8.dp)).background(ErrorRed).padding(horizontal = 6.dp, vertical = 1.dp))
                 }
             }
         }
@@ -1188,6 +1203,8 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
         Entry(View.Search, "Search", Icons.Rounded.Search, big = true)
         Entry(View.Stats, "Your stats", Icons.Rounded.BarChart)
         Entry(View.History, "History", Icons.Rounded.History)
+        if (state.canShowProblems) Entry(View.ServerProblems, "Server problems", Icons.Rounded.ReportProblem,
+            badge = state.serverProblems.count { it.at > state.problemsSeen })
         Row(Modifier.padding(top = 18.dp, start = if (compact) 0.dp else 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!compact) {
                 Text("Your library", color = TextDim, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -1463,7 +1480,9 @@ private fun SongList(
     ctx: Ctx, title: String, subtitle: String, tracks: List<Track>, art: String? = null, back: (() -> Unit)? = null,
     inPlaylist: String? = null, onMove: ((Int, Int) -> Unit)? = null, mosaic: Boolean = false, filterable: Boolean = true, findOpen: Boolean = false,
     above: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
-    below: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null, actions: @Composable () -> Unit = {},
+    below: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
+    /** A playlist's name: its songs you don't own (previews) go last, under "Previews · N not in your library" with their export. */
+    previewsLast: String? = null, actions: @Composable () -> Unit = {},
 ) {
     var filter by remember(title) { mutableStateOf(if (findOpen) "" else null) }
     val listState = rememberLazyListState()
@@ -1472,10 +1491,13 @@ private fun SongList(
     var sort by remember(title) { mutableStateOf(Sort.CUSTOM) }
     var selected by remember(title) { mutableStateOf(emptySet<String>()) }
     var anchor by remember(title) { mutableIntStateOf(-1) }
-    val shown = remember(tracks, sort, ctx.state.playCounts, filter) {
+    val shown = remember(tracks, sort, ctx.state.playCounts, filter, previewsLast) {
         val f = filter?.let(Match::norm).orEmpty()
         sorted(tracks, sort, ctx.state.playCounts, ctx.state.addedAt).filter { f.isEmpty() || Match.norm("${it.title} ${it.artist} ${it.album}").contains(f) }
+            .let { l -> if (previewsLast == null) l else previewsAtTheEnd(l, ctx.state::isPreviewRow) }
     }
+    // Where the previews start (rows before it are your songs, the only ones that drag).
+    val owned = if (previewsLast == null) shown.size else shown.indexOfFirst(ctx.state::isPreviewRow).let { if (it < 0) shown.size else it }
     val onSelect = { i: Int, ctrl: Boolean, shift: Boolean ->
         selected = select(selected, shown, anchor, i, ctrl, shift)
         if (!shift) anchor = i
@@ -1525,17 +1547,31 @@ private fun SongList(
         above?.invoke(this)
         if (tracks.isEmpty() && above == null) item { Note("Nothing here yet. Right-click a song to add it.") }
         // A song can be in a list twice (added twice, or two catalog versions that are the same song of yours): each row its own key.
-        items(shown.size, key = { keys[it] }) { i ->
+        items(owned, key = { keys[it] }) { i ->
             // Dragging moves songs only in the list's own order.
             if (onMove == null || sort != Sort.CUSTOM) TrackRow(ctx, shown, i, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect)
-            else Row(Modifier.reorderRow(reorder, i, shown.size), verticalAlignment = Alignment.CenterVertically) {
+            else Row(Modifier.reorderRow(reorder, i, owned), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { TrackRow(ctx, shown, i, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect) }
-                DragHandle(reorder, i, shown.size, shown[i].title, onMove)
+                DragHandle(reorder, i, owned, shown[i].title, onMove)
+            }
+        }
+        if (owned < shown.size) {
+            item(key = "previews-heading") {
+                Row(Modifier.padding(24.dp, 16.dp, 24.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Previews · ${shown.size - owned} not in your library", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    previewsLast?.let { name -> TextButton(onClick = { ctx.exportNotOwned(name, shown) }) { Text("Export .txt", color = Accent) } }
+                }
+            }
+            items(shown.size - owned, key = { keys[owned + it] }) { k ->
+                TrackRow(ctx, shown, owned + k, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect)
             }
         }
         below?.invoke(this)
     }
 }
+
+/** A playlist's rows with the songs you don't own ([preview]) after yours, each part in its own order. */
+internal fun <T> previewsAtTheEnd(rows: List<T>, preview: (T) -> Boolean): List<T> = rows.partition { !preview(it) }.let { (own, pre) -> own + pre }
 
 /** Unique keys for list rows: an id's second appearance gets "#2", and so on. */
 internal fun rowKeys(ids: List<String>): List<String> {
@@ -1867,7 +1903,7 @@ private fun CatalogAlbumPage(ctx: Ctx, album: RemoteAlbum, back: (() -> Unit)?) 
 
 /** Settings → Music server: connect (address, name, password; only a token is kept), or the connected server and its options. */
 @Composable
-internal fun MusicServerSettings(state: AppState) {
+internal fun MusicServerSettings(state: AppState, openProblems: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var url by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
@@ -1885,6 +1921,10 @@ internal fun MusicServerSettings(state: AppState) {
                 // The server looks through Drive on its own every few hours; this asks it to now.
                 if (state.canScanAndRename) OutlinedButton(onClick = { state.scanServer() }, enabled = !state.serverScanning) {
                     Text(if (state.serverScanning) "Checking Proton Drive…" else "Check Proton Drive now")
+                }
+                if (state.canShowProblems) OutlinedButton(onClick = openProblems) {
+                    val new = state.serverProblems.count { it.at > state.problemsSeen }
+                    Text("Server problems" + if (new > 0) " ($new new)" else "")
                 }
                 TextButton(onClick = { state.disconnect() }) { Text("Disconnect", color = TextDim) }
             }
@@ -1989,7 +2029,7 @@ private fun SettingsPage(ctx: Ctx) {
             }
         }
         item { Section("Music server") }
-        item { MusicServerSettings(state) }
+        item { MusicServerSettings(state) { ctx.push(View.ServerProblems) } }
         item { Section("Proton Drive") }
         item { ProtonSettings(ctx) }
         item { Section("Match metadata online") }
@@ -2389,30 +2429,62 @@ private fun QueueRow(it: Player.Item, now: Boolean, modifier: Modifier = Modifie
     }
 }
 
-/** [shift]: ms the lines are moved (+ = shown earlier), when the found timing is off. */
-private class LyricsState(val full: Boolean, val lyrics: Lrclib.Lyrics?, val failed: Boolean, val shift: Long = 0)
+/** [shift]: ms the lines are moved (+ = shown earlier), when the found timing is off. [heard]: the song they're for. */
+private class LyricsState(val full: Boolean, val lyrics: Lrclib.Lyrics?, val failed: Boolean, val shift: Long = 0, val heard: Heard)
 
-/** Synced lyrics from LRCLIB for the song playing (full songs only). */
+/**
+ * The song the lyrics follow: this PC's, or your phone's while it plays and this PC doesn't ([phone]: a clicked line seeks
+ * there). [shown]: its title and cover as shown.
+ */
+private class Heard(val cur: Player.Item?, val shown: Player.Item?, val full: Boolean, val durationMs: Long, val phone: Boolean)
+
+@Composable
+private fun rememberHeard(state: AppState, player: Player): Heard {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Link.phoneNow != null) { while (Link.phoneNow != null) { now = System.currentTimeMillis(); delay(1000) } }
+    val n = Link.activePhone(now)
+    val s = n?.s
+    val fromPhone = remember(s?.optString("key"), s?.optString("title"), s?.optString("artist"), s?.optString("album"), state.library) { s?.let { phoneItem(state, it) } }
+    if (n != null && fromPhone != null) return Heard(fromPhone, fromPhone, true, n.s.optLong("dur").takeIf { it > 0 } ?: fromPhone.durationMs, true)
+    val cur = player.current
+    return Heard(cur, player.shown, cur != null && (!cur.preview || player.fullFrom != null), player.durationMs, false)
+}
+
+/**
+ * What your phone plays ([s], as it said), as a song of this PC: the same song when it's here too (its lyrics choice and timing
+ * are shared), else by its name. Null when it says no song.
+ */
+internal fun phoneItem(state: AppState, s: org.json.JSONObject): Player.Item? {
+    val title = s.optString("title").ifBlank { return null }
+    val artist = s.optString("artist"); val dur = s.optLong("dur")
+    val key = s.optString("key")
+    val here = state.byId[key] ?: state.byId[LinkSync.Library(state.library, state.rawTracks, emptyMap()).id(LinkSync.Song(null, title, artist))]
+    return here?.let { t -> state.item(t).let { it.copy(durationMs = dur.takeIf { d -> d > 0 } ?: it.durationMs) } }
+        ?: Player.Item("phone:" + key.ifBlank { "$artist\u001F$title" }, title, artist, s.optString("album"), s.optString("art").takeIf { it.startsWith("http") }, "", durationMs = dur)
+}
+
+/** Synced lyrics from LRCLIB for the song playing (full songs only), here or on your phone. */
 @Composable
 private fun rememberLyrics(state: AppState, player: Player): LyricsState {
-    val cur = player.current
-    val full = cur != null && (!cur.preview || player.fullFrom != null)
+    val h = rememberHeard(state, player)
+    val cur = h.cur
+    val full = h.full
     val (picked, shift) = cur?.let { state.lyricsPick(it.id) } ?: (0L to 0L)
     var lyrics by remember(cur?.id, full, picked) { mutableStateOf<Lrclib.Lyrics?>(null) }
     var failed by remember(cur?.id, full, picked) { mutableStateOf(false) }
     LaunchedEffect(cur?.id, full, picked) {
         if (cur == null || !full) return@LaunchedEffect
-        val dur = ((cur.durationMs.takeIf { it > 0 } ?: player.durationMs) / 1000).toInt()
+        val dur = ((cur.durationMs.takeIf { it > 0 } ?: h.durationMs) / 1000).toInt()
         lyrics = runCatching { if (picked > 0) Lrclib.byId(picked) else state.ownLyrics(cur.id) ?: Lrclib.get(cur.title, cur.artist, cur.album, dur) }.getOrNull()
         failed = lyrics == null
     }
-    return LyricsState(full, lyrics, failed, shift)
+    return LyricsState(full, lyrics, failed, shift, h)
 }
 
 /** Timing shift and "Other lyrics": fix lyrics that are early, late, or for another song. */
 @Composable
 private fun LyricsTools(state: AppState, player: Player, ls: LyricsState, big: Boolean) {
-    val cur = player.current ?: return
+    val cur = ls.heard.cur ?: return
     if (!ls.full) return
     val (picked, shift) = state.lyricsPick(cur.id)
     var choosing by remember { mutableStateOf(false) }
@@ -2491,7 +2563,7 @@ private fun LyricsChoiceDialog(state: AppState, cur: Player.Item, picked: Long, 
 @Composable
 private fun LyricsLines(state: AppState, player: Player, ls: LyricsState, big: Boolean) {
     val lines = ls.lyrics?.synced.orEmpty()
-    val pos = rememberSmoothPosition(player)
+    val pos = rememberSmoothPosition(player, ls.heard.phone)
     // Lit a moment early, as the line starts; recomposes only when the line changes, not every frame.
     val active by remember(lines, ls.shift) { derivedStateOf { if (lines.isEmpty()) -1 else Lrc.indexAt(lines, pos.longValue + ls.shift + 150) } }
     val list = rememberLazyListState()
@@ -2534,12 +2606,15 @@ private fun LyricsLines(state: AppState, player: Player, ls: LyricsState, big: B
     hint?.let { Text(it, color = TextMain.copy(alpha = 0.7f), fontSize = 13.sp, modifier = Modifier.padding(if (big) 52.dp else 20.dp, 0.dp, 16.dp, 4.dp)) }
     LyricsTools(state, player, ls, big)
     when {
-        player.current == null -> Note("Nothing is playing.")
+        ls.heard.cur == null -> Note("Nothing is playing.")
         !ls.full -> Note("Lyrics are shown for full songs.")
         ls.failed -> Note("Couldn't load lyrics. Check your connection.")
         ls.lyrics == null -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(24.dp), color = Accent, trackColor = Raised)
         ls.lyrics.instrumental -> Note("Instrumental")
-        lines.isNotEmpty() -> Box(Modifier.nestedScroll(yourScroll)) { LyricLineList(lines, active, size, big, list) { yours = 0; player.seek(it - ls.shift) } }
+        lines.isNotEmpty() -> Box(Modifier.nestedScroll(yourScroll)) { LyricLineList(lines, active, size, big, list) { ms ->
+            yours = 0
+            if (ls.heard.phone) Link.phoneCommand("seek") { put("ms", (ms - ls.shift).coerceAtLeast(0)) } else player.seek(ms - ls.shift)
+        } }
         ls.lyrics.plain != null -> Text(ls.lyrics.plain, color = TextMain, fontSize = if (big) (28 * k).sp else (18 * k).sp,
             modifier = Modifier.padding(if (big) 48.dp else 16.dp).verticalScroll(rememberScrollState()))
         else -> Note("No lyrics for this song.")
@@ -2570,11 +2645,14 @@ internal fun LyricLineList(lines: List<io.github.realkhfan.onda.core.LyricLine>,
  * on time. Never more than a second past the player's last word (a stalled stream doesn't run away).
  */
 @Composable
-private fun rememberSmoothPosition(player: Player): MutableLongState {
+private fun rememberSmoothPosition(player: Player, phone: Boolean = false): MutableLongState {
     val pos = remember { mutableLongStateOf(player.positionMs) }
-    LaunchedEffect(player) {
+    LaunchedEffect(player, phone) {
         var base = -1L; var at = 0L
         while (true) withFrameNanos { now ->
+            // Your phone playing: where it is now, worked out from what it last said (it says so every few seconds).
+            val n = if (phone) Link.activePhone() else null
+            if (n != null) { pos.longValue = n.position(); return@withFrameNanos }
             if (player.positionMs != base) { base = player.positionMs; at = now }
             pos.longValue = if (player.playing) base + ((now - at) / 1_000_000).coerceAtMost(1000) else base
         }
@@ -2614,7 +2692,7 @@ private fun SaveButton(state: AppState, id: String, undoable: (String, () -> Uni
 private fun LyricsPanel(state: AppState, player: Player, onExpand: () -> Unit, onClose: () -> Unit) {
     val ls = rememberLyrics(state, player)
     // On the cover's colour, like the full-screen lyrics (and Spotify's).
-    Column(Modifier.width(360.dp).fillMaxHeight().background(rememberArtTint(player.shown?.art))) {
+    Column(Modifier.width(360.dp).fillMaxHeight().background(rememberArtTint(ls.heard.shown?.art))) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Lyrics", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
             Tip("Show lyrics full screen") { IconButton(onClick = onExpand) { Icon(Icons.Rounded.OpenInFull, "Show lyrics full screen", tint = TextMain) } }
@@ -2628,7 +2706,7 @@ private fun LyricsPanel(state: AppState, player: Player, onExpand: () -> Unit, o
 @Composable
 private fun LyricsFull(state: AppState, player: Player, onCollapse: () -> Unit, onClose: () -> Unit) {
     val ls = rememberLyrics(state, player)
-    val cur = player.shown
+    val cur = ls.heard.shown
     val tint = rememberArtTint(cur?.art)
     Column(Modifier.fillMaxSize().background(tint)) {
         Row(Modifier.padding(24.dp, 16.dp, 16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2671,6 +2749,35 @@ private fun rememberArtTint(art: String?): Color {
 
 /* ---------- Player bar ---------- */
 
+/** The names to try for an artist line: the whole of it, then the first artist credited ("A, B", "A & B", "A feat. B", "A x B"). */
+internal fun firstArtist(name: String): List<String> =
+    listOf(name.trim(), name.split(Regex("""\s*(?:,|&|/|;|\s(?:feat\.?|ft\.?|featuring|x|with|and)\s)\s*""", RegexOption.IGNORE_CASE)).first().trim())
+        .filter { it.isNotEmpty() }.distinct()
+
+/** An artist's name that opens their page, underlined under the pointer (Spotify's). */
+@Composable
+private fun ArtistLink(ctx: Ctx, name: String, color: Color, fontSize: androidx.compose.ui.unit.TextUnit) {
+    val hover = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val over by hover.collectIsHoveredAsState()
+    Text(name, color = if (over) TextMain else color, fontSize = fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        textDecoration = if (over) androidx.compose.ui.text.style.TextDecoration.Underline else null,
+        modifier = Modifier.hoverable(hover).pointerHoverIcon(androidx.compose.ui.input.pointer.PointerIcon.Hand).clickable(enabled = name.isNotBlank()) { ctx.openArtistByName(name) })
+}
+
+/**
+ * The right-click menu of the song in the player bar: the song's own menu ([queue]: with Play next and Add to queue, which go
+ * to this PC's queue, so not while your phone plays); a song this PC doesn't have can still be searched for, or its artist opened.
+ */
+private fun barMenu(ctx: Ctx, i: Player.Item, queue: Boolean): List<ContextMenuItem> {
+    val t = ctx.state.trackFor(i.id)
+    if (t != null && !i.id.startsWith("phone:")) return trackMenu(ctx, listOf(t), t, null, emptySet(), queue)
+    return listOf(
+        ContextMenuItem("Search for it") { ctx.state.searchFor = "${i.artist} ${i.title}"; ctx.push(View.Search) },
+        ContextMenuItem("Go to artist") { ctx.openArtistByName(i.artist) },
+        ContextMenuItem("Copy song name") { ctx.copy("${i.title} — ${i.artist}", "Song name") },
+    )
+}
+
 @Composable
 private fun PlayerBar(ctx: Ctx, panel: Panel, toggle: (Panel) -> Unit) {
     val player = ctx.player
@@ -2682,18 +2789,21 @@ private fun PlayerBar(ctx: Ctx, panel: Panel, toggle: (Panel) -> Unit) {
     val cur = player?.shown
     Row(Modifier.fillMaxWidth().height(96.dp).background(Side).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            if (cur != null) {
+            if (cur != null) ContextMenuArea(items = { barMenu(ctx, cur, queue = true) }) { Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.clickable { ctx.push(View.NowPlaying) }) { Art(cur.art, 56) }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f, fill = false)) {
                     Text(cur.title, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     val src = when { player.fullFrom != null -> "${player.fullFrom} · "; cur.preview -> "Preview · "; else -> "" }
-                    Text(src + cur.artist, color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row {
+                        if (src.isNotEmpty()) Text(src, color = TextDim, fontSize = 12.sp, maxLines = 1)
+                        ArtistLink(ctx, cur.artist, TextDim, 12.sp)
+                    }
                     player.error?.let { Text(it, color = ErrorRed, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         ?: Text(qualityOf(state, cur).orEmpty(), color = Accent.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1) // keeps its line: nothing jumps when it arrives
                 }
                 if (state.canSave(cur.id)) SaveButton(state, cur.id, ctx.undoable, ctx.dialog)
-            }
+            } }
         }
         Column(Modifier.weight(1.3f), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2850,18 +2960,21 @@ private fun PhonePlayerBar(ctx: Ctx, n: Link.PhoneNow, now: Long, panel: Panel, 
     }
     val dur = s.optLong("dur"); val pos = n.position(now)
     val shuffle = s.optBoolean("shuffle"); val repeat = s.optInt("repeat")
+    val song = remember(s.optString("key"), title, artist, s.optString("album"), ctx.state.library) { phoneItem(ctx.state, s) }
     Row(Modifier.fillMaxWidth().height(96.dp).background(Side).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Art(art, 56)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f, fill = false)) {
-                Text(title, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                Text(artist, color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.PhoneAndroid, null, tint = Accent, modifier = Modifier.size(14.dp))
-                    Text(" Playing on ${n.name}", color = Accent, fontSize = 11.sp, maxLines = 1)
+            ContextMenuArea(items = { song?.let { barMenu(ctx, it, queue = false) }.orEmpty() }) { Row(verticalAlignment = Alignment.CenterVertically) {
+                Art(art, 56)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(title, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    ArtistLink(ctx, artist, TextDim, 12.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.PhoneAndroid, null, tint = Accent, modifier = Modifier.size(14.dp))
+                        Text(" Playing on ${n.name}", color = Accent, fontSize = 11.sp, maxLines = 1)
+                    }
                 }
-            }
+            } }
         }
         Column(Modifier.weight(1.3f), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2886,6 +2999,8 @@ private fun PhonePlayerBar(ctx: Ctx, n: Link.PhoneNow, now: Long, panel: Panel, 
             }
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            // The lyrics follow the phone's song and place; a clicked line seeks there.
+            Tip("Lyrics") { IconButton(onClick = { toggle(Panel.LYRICS) }) { Icon(Icons.Rounded.Lyrics, "Lyrics", tint = if (panel == Panel.LYRICS) Accent else TextDim) } }
             Tip("Queue on ${n.name}") { IconButton(onClick = { toggle(Panel.QUEUE) }) { Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Queue on ${n.name}", tint = if (panel == Panel.QUEUE) Accent else TextDim) } }
             OutputButton(ctx.state, ctx.player, ctx.toast)
         }
@@ -3450,6 +3565,68 @@ private fun DuplicatesPage(ctx: Ctx, back: (() -> Unit)?) {
                     TextButton(onClick = { state.toggleHidden(t.id); ctx.undoable("Hidden: ${t.title}") { state.toggleHidden(t.id) } }, modifier = Modifier.padding(end = 16.dp)) { Text("Hide", color = TextDim) }
                 }
             }
+        }
+    }
+}
+
+/**
+ * What went wrong on Onda Server, newest first: a file it couldn't read, rename or write, Proton asking to sign in again, an error
+ * or a crash. Opening the page marks them seen; Copy gives one (with its details) for a message or a bug report.
+ */
+@Composable
+private fun ServerProblemsPage(ctx: Ctx, back: (() -> Unit)?) {
+    val state = ctx.state
+    val seenBefore = remember { state.problemsSeen } // new when you came: they stay marked while you're here
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var round by remember { mutableIntStateOf(0) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(round) { loading = true; failed = !state.loadProblems(); loading = false; state.seeProblems() }
+    val list = state.serverProblems
+    val now = remember(list, loading) { System.currentTimeMillis() }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { Header("Server problems", "What went wrong on Onda Server" + if (list.isNotEmpty()) " · ${list.size}" else "", back = back) }
+        item {
+            Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { round++ }, enabled = !loading) { Text("Refresh") }
+                if (list.isNotEmpty()) OutlinedButton(onClick = { ctx.copy(list.joinToString("\n\n---\n\n") { Subsonic.problemText(it) }, "Problems") }) { Text("Copy all") }
+                if (list.isNotEmpty()) TextButton(onClick = { clearing = true }) { Text("Clear", color = TextDim) }
+            }
+        }
+        if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(24.dp), color = Accent, trackColor = Raised) }
+        if (failed && !loading) item { Note("Onda Server can't be reached right now. What it noted before is below.") }
+        if (list.isEmpty() && !loading && !failed) item {
+            Note("No problems. Onda Server notes here what goes wrong while it works: a file it couldn't read, rename or write, Proton asking you " +
+                "to sign in again, an error, or a crash and restart.")
+        }
+        items(list, key = { "${it.at}|${it.where}|${it.what}" }) { p -> ProblemRow(ctx, p, p.at > seenBefore, now) }
+    }
+    if (clearing) AlertDialog(onDismissRequest = { clearing = false }, title = { Text("Clear the problems?") },
+        text = { Text("They're removed on Onda Server too${if (list.any { it.user != null && it.user != state.settings.server?.user }) ", also other listeners' (you're its admin)" else ""}.") },
+        confirmButton = { TextButton(onClick = { clearing = false; state.launch { if (!state.loadProblems(clear = true)) ctx.toast("Onda Server can't be reached right now") } }) { Text("Clear", color = Accent) } },
+        dismissButton = { TextButton(onClick = { clearing = false }) { Text("Cancel", color = TextDim) } })
+}
+
+@Composable
+private fun ProblemRow(ctx: Ctx, p: Subsonic.Problem, new: Boolean, now: Long) {
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(24.dp, 6.dp).clip(RoundedCornerShape(8.dp)).background(Raised).padding(14.dp, 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (new) Text("New", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(6.dp)).background(ErrorRed).padding(horizontal = 6.dp, vertical = 1.dp))
+                    Text(listOfNotNull(Subsonic.problemPlace(p.where), p.user, Subsonic.problemWhen(p.at, now), "${p.times} times".takeIf { p.times > 1 }).joinToString(" · "),
+                        color = TextDim, fontSize = 12.sp)
+                }
+                androidx.compose.foundation.text.selection.SelectionContainer { Text(p.what, color = TextMain, modifier = Modifier.padding(top = 4.dp)) }
+            }
+            if (p.detail.isNotBlank()) TextButton(onClick = { open = !open }) { Text(if (open) "Hide details" else "Details", color = Accent) }
+            Tip("Copy") { IconButton(onClick = { ctx.copy(Subsonic.problemText(p), "Problem") }) { Icon(Icons.Rounded.ContentCopy, "Copy", tint = TextDim) } }
+        }
+        if (open) androidx.compose.foundation.text.selection.SelectionContainer {
+            Text(p.detail.trimEnd(), color = TextDim, fontSize = 12.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                modifier = Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()))
         }
     }
 }

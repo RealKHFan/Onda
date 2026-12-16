@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
 
 /** Settings section for your music server: Onda Server (your Proton Drive), Navidrome or another OpenSubsonic server. */
 @Composable
-internal fun ServerSection() {
+internal fun ServerSection(onProblems: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val cfg by Server.config.collectAsState()
@@ -43,6 +43,8 @@ internal fun ServerSection() {
     val onda by Server.onda.collectAsState()
     val scanning by Server.scanning.collectAsState()
     val version by Server.version.collectAsState()
+    val problems by Server.problems.collectAsState()
+    val problemsSeen by Server.problemsSeen.collectAsState()
     val links = androidx.compose.ui.platform.LocalUriHandler.current
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -104,6 +106,10 @@ internal fun ServerSection() {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { Server.sync() }, enabled = !syncing) { Text("Sync now") }
                 OutlinedButton(onClick = { Server.disconnect(ctx) }) { Text("Disconnect") }
+            }
+            if (onda && Subsonic.atLeast(version, Subsonic.PROBLEMS)) OutlinedButton(onClick = onProblems) {
+                val new = problems.count { it.at > problemsSeen }
+                Text("Server problems" + if (new > 0) " ($new new)" else "")
             }
             if (onda) {
                 // The server looks through Drive on its own every few hours; this asks it to now (0.1.3 and newer).

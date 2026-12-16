@@ -73,6 +73,28 @@ class AppState(private val scope: CoroutineScope) {
     val canRenameLater get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.RENAME_LATER)
     /** Whole lists in one request, covers into files, telling songs by their sound (0.1.7). */
     val canSendLists get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.LISTS)
+    /** Onda Server keeps what went wrong there, for the Server problems page (0.1.13). */
+    val canShowProblems get() = serverIsOnda && Subsonic.atLeast(serverVersion, Subsonic.PROBLEMS)
+    /** Its problems you can see, newest first: read with each sync, when its status shows a newer one, and on their page. */
+    var serverProblems by mutableStateOf<List<Subsonic.Problem>>(emptyList()); private set
+    private val problemsSeenFile = java.io.File(Store.data, "server-problems-seen")
+    /** When you last looked at the Server problems page (ms): newer ones get the badge. */
+    var problemsSeen by mutableStateOf(runCatching { problemsSeenFile.readText().trim().toLong() }.getOrDefault(0L)); private set
+
+    /** Reads the list again ([clear]: cleared first); false when the server can't be asked. */
+    suspend fun loadProblems(clear: Boolean = false): Boolean {
+        val cfg = settings.server ?: return false
+        if (!canShowProblems) return false
+        return withContext(Dispatchers.IO) { runCatching { Subsonic.problems(cfg, clear) } }.onSuccess { serverProblems = it }.isSuccess
+    }
+
+    /** A quick look at Onda Server's status, which says when its newest problem came; the list is read when that's new. */
+    suspend fun checkProblems() { settings.server?.takeIf { canShowProblems }?.let { serverStatus(it) } }
+
+    fun seeProblems(at: Long = System.currentTimeMillis()) {
+        problemsSeen = at
+        runCatching { Store.data.mkdirs(); problemsSeenFile.writeText(at.toString()) }
+    }
     var recent by mutableStateOf(Store.recent()); private set
     var mixes by mutableStateOf(Store.mixes()); private set
     var building by mutableStateOf(setOf<Discovery.Kind>()); private set
@@ -118,6 +140,11 @@ class AppState(private val scope: CoroutineScope) {
     val protonLibrary by derivedStateOf { Overrides.apply(protonTracks, meta) }
 
     init {
+        // Onda Server's problems: looked at every 5 minutes while Onda is open (one small request), so the badge comes on its own.
+        scope.launch { while (true) { kotlinx.coroutines.delay(5 * 60_000L); runCatching { checkProblems() } } }
+    }
+
+    init {
         // A quiet check a little after start (the tool and the network take a moment), again every 30 minutes, every 2 while
         // Drive is out of reach (its songs are greyed out until it's back); the list itself is refreshed when an hour old, so
         // files deleted in Drive leave soon (names only, a few calls to the tool).
@@ -148,13 +175,20 @@ class AppState(private val scope: CoroutineScope) {
         serverSongs.mapNotNull { s -> s.driveId?.let { Proton.PREFIX + it }?.takeIf { it in here }?.let { Navidrome.PREFIX + s.id to it } }.toMap()
     }
     /**
-     * This PC's Drive songs that aren't the server's files (names still catch the rest, as for any two sources). With Onda Server
-     * only while this PC can use its own Drive sign-in: signed out, its list isn't refreshed, so it held files deleted from Drive
+     * This PC's Drive songs that aren't the server's files or songs (names still catch the rest, as for any two sources). With
+     * Onda Server only while this PC can use its own Drive sign-in: signed out, its list isn't refreshed, so it held files deleted from Drive
      * since (the user's "(2)" copies), shown as duplicates that couldn't even play.
      */
     private val protonOnlyHere by derivedStateOf {
         if (serverIsOnda && (protonCli == null || protonSignedIn == false)) emptyList()
-        else serverDrive.values.toSet().let { same -> protonTracks.filterNot { it.id in same } }
+        else {
+            val same = serverDrive.values.toSet()
+            // With Onda Server, also not a song the server has under the same name as shown (your edits applied): Proton's tool
+            // can list a file under its old name after the server renamed it, so files, ids and raw names don't always match.
+            val onServer = if (serverIsOnda) Overrides.apply(serverTracks, meta).mapTo(HashSet(), io.github.realkhfan.onda.core.Smart::songKey) else emptySet()
+            val shown = Overrides.apply(protonTracks, meta).associateBy { it.id }
+            protonTracks.filterNot { it.id in same || shown[it.id]?.let(io.github.realkhfan.onda.core.Smart::songKey) in onServer }
+        }
     }
 
     /** The Proton Drive page: Onda Server's songs (as the phone lists them) and the ones only this PC's Drive folders have; else this PC's. */
@@ -1063,7 +1097,7 @@ class AppState(private val scope: CoroutineScope) {
 
     private suspend fun serverStatus(cfg: Subsonic.Config): Subsonic.Scan? = withContext(Dispatchers.IO) {
         runCatching { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }.getOrNull()
-    }
+    }?.also { st -> if (st.problemAt > (serverProblems.firstOrNull()?.at ?: 0L)) loadProblems() } // a new one came meanwhile
 
     private suspend fun renameOwnDrive(plan: List<FileNames.Rename>): List<FileNames.Rename> {
         val cli = protonCli ?: return emptyList()
@@ -1363,7 +1397,7 @@ class AppState(private val scope: CoroutineScope) {
 
     fun disconnect() {
         update(settings.copy(server = null))
-        serverSongs = emptyList(); serverPlaylists = emptyList(); Loudness.server = emptyMap(); markOnda(false)
+        serverSongs = emptyList(); serverPlaylists = emptyList(); serverProblems = emptyList(); Loudness.server = emptyMap(); markOnda(false)
         Store.saveServerSongs(emptyList()); Store.saveServerPlaylists(emptyList())
     }
 
@@ -1386,6 +1420,7 @@ class AppState(private val scope: CoroutineScope) {
                 serverPlaylists = lists
                 withContext(Dispatchers.IO) { Store.saveServerPlaylists(lists) }
                 afterLibraryChange()
+                loadProblems()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1485,8 +1520,9 @@ class AppState(private val scope: CoroutineScope) {
     /** A drag in Liked Songs' own order (Custom); it syncs like the likes themselves. */
     fun moveLiked(from: Int, to: Int) = change(collection.copy(liked = Grouping.moved(collection.liked, collection.liked.filter { listed(it) != null }, from, to)))
 
-    fun movePlaylistTrack(id: String, from: Int, to: Int) = change(collection.copy(playlists = collection.playlists.map { pl ->
-        if (pl.id != id) pl else pl.copy(trackIds = Grouping.moved(pl.trackIds, pl.trackIds.filter { listed(it) != null }, from, to))
+    /** A drag in a playlist: [from] and [to] count the rows shown ([ownOnly]: your songs only, the previews being listed after them). */
+    fun movePlaylistTrack(id: String, from: Int, to: Int, ownOnly: Boolean = false) = change(collection.copy(playlists = collection.playlists.map { pl ->
+        if (pl.id != id) pl else pl.copy(trackIds = Grouping.moved(pl.trackIds, pl.trackIds.filter { listed(it)?.let { t -> !ownOnly || !isPreviewRow(t) } == true }, from, to))
     }))
 
     /** A drag in your own order of the playlists ([shown]: the ids as the sidebar lists them); pinned ones move among themselves. It syncs. */
@@ -1638,12 +1674,13 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     /** Lists the songs in your Drive folders again (names only; nothing is downloaded). */
-    fun protonScan() = launch {
+    /** Lists this PC's Drive folders again; [fresh] (Look for new songs) also makes Proton's tool forget the names it kept. */
+    fun protonScan(fresh: Boolean = false) = launch {
         val cli = protonCli ?: return@launch
         if (protonBusy || proton.folders.isEmpty()) return@launch
         protonBusy = true
         try {
-            withContext(Dispatchers.IO) { runCatching { Proton.scan(cli, proton.folders) } }
+            withContext(Dispatchers.IO) { runCatching { if (fresh) Proton.forgetNames(); Proton.scan(cli, proton.folders) } }
                 .onSuccess { songs -> saveProton(proton.copy(songs = songs, scanned = System.currentTimeMillis())); protonSignedIn = true; protonProblem = null }
                 .onFailure(::protonFailed)
         } finally { protonBusy = false }

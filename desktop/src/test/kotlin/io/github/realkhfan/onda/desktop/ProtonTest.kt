@@ -101,6 +101,9 @@ class ProtonTest {
                 "getPlaylists" -> ok(""","playlists":{"playlist":[]}""")
                 else -> ok("")
             }.toByteArray()
+            // Said to be JSON, as a real server does: the song cache never keeps an answer like this as the song (it did when the
+            // copy made while it streamed was done before the fallback was asked for).
+            ex.responseHeaders.add("Content-Type", "application/json")
             ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
         }
         http.start()
@@ -221,7 +224,9 @@ class ProtonTest {
 '; n v~1 "kxttn - hex.m4a" ""; printf ',
 '; n v~2 "kxttn - hex demo.m4a" ""
                     printf ',
-'; n v~3 "kxttn - gone.m4a" ',"trashTime":"2026-12-14T10:00:00.000Z"'; printf '
+'; n v~3 "kxttn - gone.m4a" ',"trashTime":"2026-12-14T10:00:00.000Z"'
+                    printf ',
+'; n v~4 "UNDERGROUND DRIFT - KXTTN - HEX (Music Video).m4a" ""; printf '
 ]
 ' ;;
                   *) echo "Node not found" >&2; exit 1 ;;
@@ -244,16 +249,27 @@ class ProtonTest {
             ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
         }
         http.start()
+        // An edit left by a run that stopped halfway would hide the song from the start.
+        if (io.github.realkhfan.onda.data.Overrides.meta.value.containsKey("proton:v~4")) io.github.realkhfan.onda.data.Overrides.restore("proton:v~4")
         val s = onUi { AppState(CoroutineScope(ui)) }
         try {
             onUi { s.setProtonCli(cli.path).join(); s.addProtonFolder("/my-files/Music").join() }
             waitFor("Drive listed") { s.proton.songs.isNotEmpty() && !s.protonBusy }
-            assertEquals(listOf("v~1", "v~2"), s.proton.songs.map { it.uid }.sorted()) // the trashed file isn't listed
+            assertEquals(listOf("v~1", "v~2", "v~4"), s.proton.songs.map { it.uid }.sorted()) // the trashed file isn't listed
             assertEquals(null, onUi { s.connect("http://127.0.0.1:${http.address.port}", "tim", "secret") })
             waitFor("server synced") { s.serverSongs.size == 1 && s.serverIsOnda && !s.syncing }
             fun drive() = onUi { s.library }.map { it.id }.filter { it.startsWith("srv:") || it.startsWith("proton:") }.sorted()
             // Signed in: the file the server doesn't list is really in this PC's Drive folder, so it shows.
-            assertEquals(listOf("proton:v~2", "srv:s1"), drive())
+            assertEquals(listOf("proton:v~2", "proton:v~4", "srv:s1"), drive())
+            // One listed under another name (Proton's tool kept a name from before the server renamed it), edited to the server
+            // song's name: the same song, shown once.
+            val old = onUi { Proton.track(s.proton.songs.first { it.uid == "v~4" }) }
+            io.github.realkhfan.onda.data.Overrides.edit(old, "hex", "kxttn", "")
+            try {
+                // Edits are followed live once the window starts (start()); a new AppState reads them as they are.
+                val again = onUi { AppState(CoroutineScope(ui)) }
+                assertEquals(listOf("proton:v~2", "srv:s1"), onUi { again.library }.map { it.id }.filter { it.startsWith("srv:") || it.startsWith("proton:") }.sorted())
+            } finally { io.github.realkhfan.onda.data.Overrides.restore(old.id) }
             // Signed out: this PC can't list its Drive again, so its old list isn't shown; the server's song stays.
             onUi { s.protonSignOut().join() }
             assertEquals(listOf("srv:s1"), drive())
@@ -262,6 +278,17 @@ class ProtonTest {
             http.stop(0)
             onUi { s.disconnect(); s.removeProtonFolder("/my-files/Music").join() }
         }
+    }
+
+    /** "Look for new songs" makes Proton's tool read names afresh: only its cache of file details goes, not its keys. */
+    @Test fun lookingAgainForgetsOnlyTheToolsNames() {
+        assertEquals(File("/x/c"), Proton.toolCache(mapOf("PROTON_DRIVE_CACHE_DIR" to "/x/c"), "/home/t"))
+        assertEquals(File("/x/xdg/proton-drive-cli"), Proton.toolCache(mapOf("XDG_CACHE_HOME" to "/x/xdg"), "/home/t"))
+        assertEquals(File("/home/t/.cache/proton-drive-cli"), Proton.toolCache(emptyMap(), "/home/t"))
+        val dir = Files.createTempDirectory("tool-cache").toFile()
+        val names = listOf("cache-entities.sqlite", "cache-entities.sqlite-wal", "cache-crypto.sqlite").map { File(dir, it).apply { writeText("x") } }
+        Proton.forgetNames(dir)
+        assertEquals(listOf(false, false, true), names.map { it.exists() })
     }
 
     @Test fun listAgeIsSaidPlainly() {

@@ -87,6 +87,11 @@ def structured_lyrics(s, text):
 def make_handler(store, hub):
     limiter = Limiter()
 
+    def problem_counts(user):
+        """For the apps' badge: how many problems this user sees, and when the newest came (ms)."""
+        seen = hub.problems.seen_by(user, bool((store.user(user) or {}).get("admin")))
+        return {"ondaProblems": len(seen), "ondaProblemAt": seen[0]["at"] if seen else 0}
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "OndaServer/" + VERSION
@@ -171,6 +176,13 @@ def make_handler(store, hub):
                     self._send(404, {"error": "Not found"})
             except (BrokenPipeError, ConnectionResetError):
                 pass
+            except Exception as e:  # noqa: BLE001 — noted for the apps' Server problems page, then a plain answer
+                hub.problems.note(f"{self.command} {path} failed: {type(e).__name__}: {e}", "web", error=e)
+                self.close_connection = True  # an answer may have been half sent
+                try:
+                    self._send(500, {"error": "Onda Server ran into a problem; it's on the Server problems page in Onda."})
+                except OSError:
+                    pass
 
         def _static(self, name):
             with open(os.path.join(WEB, name), "rb") as f:
@@ -295,7 +307,13 @@ def make_handler(store, hub):
                                                 "ondaRenameFailed": stats["renameFailed"], "ondaWriteFailed": stats["writeFailed"],
                                                 "ondaIdentifying": stats["identifying"], "ondaIdentifyFailed": stats["identifyFailed"],
                                                 "ondaIdentifyProblem": stats["identifyProblem"], "ondaMeasured": stats["measured"],
-                                                "ondaAcoustidKey": stats["acoustidKey"]})
+                                                "ondaAcoustidKey": stats["acoustidKey"], **problem_counts(user)})
+            if method == "ondaProblems":
+                # The Server problems page (0.1.13): yours and the whole server's, newest first (an admin sees everyone's).
+                admin = bool((store.user(user) or {}).get("admin"))
+                if q.get("clear") and self.command == "POST":
+                    hub.problems.clear(user, admin)
+                return self._sub_ok(ondaProblems={"problem": hub.problems.seen_by(user, admin)})
             if method == "ondaPutCover":
                 # A picture to write into files (0.1.7): the body is the picture; it's named by its SHA-256.
                 if body is None:

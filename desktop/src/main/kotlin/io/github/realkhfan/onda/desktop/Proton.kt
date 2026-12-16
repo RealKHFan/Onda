@@ -95,6 +95,18 @@ object Proton {
 
     fun list(cli: File, path: String): List<Node> = parseList(run(cli, 120, "filesystem", "list", path))
 
+    /**
+     * Where Proton's tool keeps what it knows of each file (its "entities" cache), as the tool works it out on Linux. The tool
+     * takes a file's name from there when it has one, so a file renamed elsewhere (by Onda Server) kept its old name in lists.
+     */
+    fun toolCache(env: Map<String, String> = System.getenv(), home: String = System.getProperty("user.home")): File =
+        env["PROTON_DRIVE_CACHE_DIR"]?.let(::File) ?: File(env["XDG_CACHE_HOME"] ?: "$home/.cache", "proton-drive-cli")
+
+    /** Makes the tool read every file's details again (only its cache of them: the sign-in and keys stay). */
+    fun forgetNames(dir: File = toolCache()) {
+        listOf("cache-entities.sqlite", "cache-entities.sqlite-wal", "cache-entities.sqlite-shm").forEach { File(dir, it).delete() }
+    }
+
     /** Renames a song's file in Drive in place (it keeps its id); a name differing only in case goes through a temporary one. */
     fun rename(cli: File, s: Song, name: String): Song {
         var path = s.path

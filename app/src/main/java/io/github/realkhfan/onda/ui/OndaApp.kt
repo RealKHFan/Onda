@@ -226,6 +226,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Radio
@@ -265,6 +266,7 @@ private data class MixRoute(val kind: Discovery.Kind) : Route
 private data class ArtistMixRoute(val name: String) : Route
 private data object RadarRoute : Route
 private data object DuplicatesRoute : Route
+private data object ProblemsRoute : Route
 private data class FolderRoute(val id: String) : Route
 private data class RemoteArtistRoute(val artist: RemoteArtist) : Route
 private data class RemoteAlbumRoute(val album: RemoteAlbum) : Route
@@ -331,6 +333,11 @@ fun OndaApp(player: PlayerState?) {
     val linkedPc by Link.pc.collectAsState()
     val protonSongs by Link.proton.collectAsState()
     val onda by Server.onda.collectAsState()
+    val serverVersion by Server.version.collectAsState()
+    val serverProblems by Server.problems.collectAsState()
+    val problemsSeen by Server.problemsSeen.collectAsState()
+    // Onda Server 0.1.13 and newer keeps what went wrong there; newer than your last look gets the badge.
+    val problemsNew = if (onda && Subsonic.atLeast(serverVersion, Subsonic.PROBLEMS)) serverProblems.count { it.at > problemsSeen } else null
     // Library → Proton Drive: with Onda Server, exactly its songs (with your edits, not hidden), as the PC sees them through
     // it; the PC's own Drive list (named from files, so often not matching the tags) only without it.
     val drive = remember(onda, everyTrack, tracks, serverTracks, protonSongs, hidden) {
@@ -681,6 +688,13 @@ fun OndaApp(player: PlayerState?) {
             while (true) { Link.syncLater(); delay(15 * 60_000L) }
         }
     }
+    // Onda Server's problems: a quick look (its status says when the newest came) on opening Onda and every 5 minutes while it's open.
+    LaunchedEffect(problemsNew != null) {
+        if (problemsNew == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) { Server.status(); delay(5 * 60_000L) }
+        }
+    }
     // A greyed-out song (only on the PC) that's here now (copied, downloaded, scanned) becomes the song itself.
     LaunchedEffect(tracks) {
         val missing = (playlists.flatMap { it.trackIds } + liked).filter(LinkSync::isMissing).toSet()
@@ -708,6 +722,8 @@ fun OndaApp(player: PlayerState?) {
                     onStats = { scope.launch { drawerState.close() }; push(StatsRoute) },
                     onHistory = { scope.launch { drawerState.close() }; push(HistoryRoute) },
                     onDuplicates = { scope.launch { drawerState.close() }; push(DuplicatesRoute) },
+                    problems = problemsNew,
+                    onProblems = { scope.launch { drawerState.close() }; push(ProblemsRoute) },
                 )
             },
         ) {
@@ -737,6 +753,7 @@ fun OndaApp(player: PlayerState?) {
                             onRename = { push(RenameRoute) },
                             onWriteTags = { push(WriteTagsRoute) },
                             onIdentify = { push(IdentifyRoute) },
+                            onServerProblems = { push(ProblemsRoute) },
                             onImport = { uris -> SpotifyImporter.start(ctx, uris, tracks) },
                             onSpotifyDetails = { uris ->
                                 scope.launch {
@@ -832,6 +849,7 @@ fun OndaApp(player: PlayerState?) {
                                     undoable("Deleted folder “${f.name}” (its playlists stay)") { PlaylistStore.restoreFolder(f, inside) }
                                 })
                         }
+                        ProblemsRoute -> ServerProblemsScreen(onBack = { pop() }, onMessage = ::toast)
                         DuplicatesRoute -> {
                             val counts = remember(plays) { plays.groupingBy { it.key }.eachCount() }
                             val onServer = remember(serverSongs) { serverSongs.associateBy { Server.PREFIX + it.id } }
@@ -1100,6 +1118,8 @@ fun OndaApp(player: PlayerState?) {
                     onQueue = { openQueue() },
                     onDevices = { showDevices = true },
                     badge = rememberQuality(p.currentId?.let { byId[it] }),
+                    onArtist = p.currentId?.let { byId[it] }?.let { t -> artists.firstOrNull { a -> a.tracks.firstOrNull()?.artistKey == t.artistKey } }
+                        ?.let { a -> { fullPlayer = false; openArtist(a) } },
                 )
             }
         }
@@ -1989,6 +2009,7 @@ internal fun SettingsScreen(
     onImport: (List<Uri>) -> Unit,
     onWriteTags: () -> Unit = {},
     onIdentify: () -> Unit = {},
+    onServerProblems: () -> Unit = {},
     /** Picked a Spotify export for "Use Spotify's details for your songs". */
     onSpotifyDetails: (List<Uri>) -> Unit = {},
     library: List<Track> = emptyList(),
@@ -2057,7 +2078,7 @@ internal fun SettingsScreen(
                 OutlinedButton(onClick = { LibraryActions.rescan?.invoke() }, enabled = !scanning) { Text(if (scanning) "Scanning…" else "Rescan") }
             }
             Spacer(Modifier.height(4.dp))
-            ServerSection()
+            ServerSection(onServerProblems)
             Spacer(Modifier.height(4.dp))
             SectionLabel("Match metadata online", Modifier.padding(0.dp))
             Text(
@@ -2305,7 +2326,7 @@ internal fun SettingsScreen(
 }
 
 @Composable
-private fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: () -> Unit, onDuplicates: () -> Unit) {
+private fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: () -> Unit, onDuplicates: () -> Unit, problems: Int? = null, onProblems: () -> Unit = {}) {
     ModalDrawerSheet(modifier = Modifier.fillMaxWidth(0.55f), drawerContainerColor = CardBg) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2320,6 +2341,14 @@ private fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: 
                     Spacer(Modifier.width(12.dp))
                     Text(label, color = TextMain, fontSize = 16.sp)
                 }
+            }
+            // Onda Server's own problems, to check without going to the server.
+            if (problems != null) Row(Modifier.fillMaxWidth().clickable(onClick = onProblems).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.ReportProblem, null, tint = TextMain)
+                Spacer(Modifier.width(12.dp))
+                Text("Server problems", color = TextMain, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (problems > 0) Text("$problems", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(8.dp)).background(ErrorRed).padding(horizontal = 7.dp, vertical = 1.dp))
             }
         }
     }

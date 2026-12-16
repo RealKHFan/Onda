@@ -5,6 +5,7 @@ import threading
 import time
 
 from .library import Cache, Library
+from .problems import Problems
 from .proton import Failed, Session
 
 SCAN_EVERY = 6 * 3600
@@ -21,6 +22,7 @@ class Hub:
         self._stop = threading.Event()
         self._busy, self._wanted = set(), set()
         self._interrupt = {}
+        self.problems = Problems(data)
 
     def session(self, name):
         with self._lock:
@@ -123,7 +125,11 @@ class Hub:
                 except Failed as e:
                     if e.signed_out:
                         self._status[name] = {"proton": "signedOut", "problem": None, "checked": time.time()}
+                    else:
+                        self.problems.note(f"Listing your Drive folders stopped: {e}", "scan", name)
                     break
+        except Exception as e:  # noqa: BLE001 — noted for the apps; the next check starts it again
+            self.problems.note(f"The background work stopped: {type(e).__name__}: {e}", "scan", name, e)
         finally:
             self.library(name).scanning = False  # nothing scans for this user now, whatever stopped the loop
             with self._lock:
@@ -149,7 +155,10 @@ class Hub:
     def _loop(self):
         time.sleep(5)
         while not self._stop.is_set():
-            self.tick()
+            try:
+                self.tick()
+            except Exception as e:  # noqa: BLE001 — one bad minute must not end the checks for good
+                self.problems.note(f"The minute check failed: {type(e).__name__}: {e}", "server", error=e)
             self._wake.wait(60)
             self._wake.clear()
 

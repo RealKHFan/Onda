@@ -229,6 +229,27 @@ class FeaturesTest {
         assertEquals(androidx.compose.ui.unit.IntOffset(176, 452), at(420, 200)) // no room on the right: left of the menu
     }
 
+    @Test fun aPlaylistsPreviewsComeLastAndYourSongsDragAmongThemselves() {
+        // Like the phone: songs you don't own after yours, each part in its own order.
+        assertEquals(listOf("a", "b", "c", "p1", "p2"), previewsAtTheEnd(listOf("a", "p1", "b", "p2", "c")) { it.startsWith("p") })
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        val a = t("file:/tmp/onda-test/a.mp3", "Alpha", "Velvet Hours")
+        val b = t("file:/tmp/onda-test/b.mp3", "Bravo", "Velvet Hours")
+        val c = t("file:/tmp/onda-test/c.mp3", "Charlie", "Velvet Hours")
+        val p1 = io.github.realkhfan.onda.core.RemoteTrack(717171, "Tides", "Lumen Trio", "Meadows", null, null, 200)
+        val p2 = io.github.realkhfan.onda.core.RemoteTrack(727272, "Glass", "Dunes", "Singles", null, null, 200)
+        onUi { s.local = listOf(a, b, c); s.remember(p1); s.remember(p2) }
+        val id = onUi { s.createPlaylist("Previews last", listOf(a.id, p1.key, b.id, p2.key, c.id)) }
+        try {
+            // Shown: Alpha, Bravo, Charlie, then the previews. Charlie dragged to the top lands before Alpha; the previews keep their places.
+            onUi { s.movePlaylistTrack(id, 2, 0, ownOnly = true) }
+            assertEquals(listOf(c.id, a.id, p1.key, b.id, p2.key), s.collection.playlists.first { it.id == id }.trackIds)
+            assertEquals(listOf("Charlie", "Alpha", "Bravo", "Tides", "Glass"), onUi { previewsAtTheEnd(s.playlistTracks(id), s::isPreviewRow) }.map { it.title })
+        } finally {
+            onUi { s.deletePlaylist(id) }
+        }
+    }
+
     @Test fun aSongTwiceInAListGetsTwoRowKeys() {
         // Same keys twice crash the list the moment both rows show (a big imported playlist, scrolled down).
         assertEquals(listOf("a", "b", "a#2", "a#3", "c"), rowKeys(listOf("a", "b", "a", "a", "c")))

@@ -260,6 +260,8 @@ internal fun FullPlayer(
     onQueue: () -> Unit,
     onDevices: () -> Unit,
     badge: String? = null,
+    /** Opens the artist's page (null: not one of your artists, the line isn't a link). */
+    onArtist: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val close by rememberUpdatedState(onClose)
@@ -315,7 +317,8 @@ internal fun FullPlayer(
                 Column(Modifier.weight(1f)) {
                     Text(player.title, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 22.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(artistLine(player), color = Dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(artistLine(player), color = Dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = if (onArtist != null) Modifier.clickable(onClickLabel = "Go to artist", onClick = onArtist) else Modifier)
                     // Always takes its line, so cover and names don't move when the quality is read a moment later.
                     Text(badge.orEmpty(), color = Dim, fontSize = 11.sp, letterSpacing = 0.5.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
                 }

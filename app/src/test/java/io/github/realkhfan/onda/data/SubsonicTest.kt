@@ -152,4 +152,42 @@ class SubsonicTest {
         assertEquals(true, scan(""","ondaAcoustidKey":true""").acoustidKey)
         assertEquals(false, scan(""","ondaAcoustidKey":false""").acoustidKey)
     }
+
+    @Test fun theServersProblemsReadNewestFirstInPlainWords() {
+        val r = Subsonic.unwrap("""{"subsonic-response":{"status":"ok","version":"1.16.1","ondaProblems":{"problem":[
+            {"at":1000,"where":"write","what":"Couldn't write into a.mp3","user":"tim","detail":"Traceback: …","times":3},
+            {"at":5000,"where":"crash?","what":"Onda Server stopped without shutting down","user":null,"detail":""},
+            {"at":3000,"what":"No place said"}]}}}""")
+        val list = Subsonic.parseProblems(r)
+        assertEquals(listOf(5000L, 3000L, 1000L), list.map { it.at })
+        assertEquals(null, list[0].user) // the whole server's
+        assertEquals("tim", list[2].user)
+        assertEquals(listOf(1, 1, 3), list.map { it.times })
+        assertEquals("server", list[1].where)
+        assertEquals("Onda Server", Subsonic.problemPlace(list[0].where)) // a place an older app doesn't know
+        assertEquals("Writing details into files", Subsonic.problemPlace("write"))
+        assertTrue(Subsonic.parseProblems(Subsonic.unwrap("""{"subsonic-response":{"status":"ok"}}""")).isEmpty())
+        val st = Subsonic.parseScan(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","scanStatus":{"ondaProblemAt":5000}}}"""))
+        assertEquals(5000L, st.problemAt)
+        assertEquals(0L, Subsonic.parseScan(Subsonic.unwrap("""{"subsonic-response":{"status":"ok","scanStatus":{}}}""")).problemAt)
+    }
+
+    @Test fun aProblemSaysWhenAndCopiesWithItsDetails() {
+        val utc = java.time.ZoneOffset.UTC
+        val at = java.time.LocalDateTime.of(2026, 12, 16, 20, 53, 7).toInstant(utc).toEpochMilli()
+        assertEquals("just now", Subsonic.problemWhen(at, at + 30_000, utc))
+        assertEquals("5 min ago", Subsonic.problemWhen(at, at + 5 * 60_000, utc))
+        assertEquals("3 h ago", Subsonic.problemWhen(at, at + 3 * 3_600_000 + 60_000, utc))
+        assertEquals("16 Dec, 20:53", Subsonic.problemWhen(at, at + 2 * 86_400_000, utc))
+        val p = Subsonic.Problem(at, "rename", "Couldn't rename b.mp3: taken", "tim", 2, "Traceback (most recent call last):\n  boom\n")
+        assertEquals("2026-12-16 20:53:07 · Renaming files · tim · 2 times\nCouldn't rename b.mp3: taken\n\nTraceback (most recent call last):\n  boom",
+            Subsonic.problemText(p, utc))
+        assertEquals("2026-12-16 20:53:07 · Onda Server\nIt crashed", Subsonic.problemText(Subsonic.Problem(at, "server", "It crashed", null), utc))
+    }
+
+    @Test fun theProblemsPageNeedsOndaServer0113() {
+        assertFalse(Subsonic.atLeast("0.1.12", Subsonic.PROBLEMS))
+        assertTrue(Subsonic.atLeast("0.1.13", Subsonic.PROBLEMS))
+        assertTrue(Subsonic.problemsUrl(cfg, clear = true).contains("/rest/ondaProblems?clear=1&u=rkf"))
+    }
 }

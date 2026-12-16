@@ -73,8 +73,10 @@ object Smart {
      * Sorted by title.
      */
     fun duplicates(library: List<Track>): List<List<Track>> =
-        library.groupBy { Match.norm(it.artist) + "|" + Match.norm(it.title) + "|" + note(it.title) + "|" + MetaMatch.versionOf(it.title).sorted() }
-            .values.flatMap(::sameLength).filter { it.size > 1 }.sortedBy { it[0].title.lowercase() }
+        library.groupBy(::songKey).values.flatMap(::sameLength).filter { it.size > 1 }.sortedBy { it[0].title.lowercase() }
+
+    /** Which song this is, for [duplicates]: artist, title, bracket note and version words (the length is checked apart). */
+    fun songKey(t: Track): String = Match.norm(t.artist) + "|" + Match.norm(t.title) + "|" + note(t.title) + "|" + MetaMatch.versionOf(t.title).sorted()
 
     private val brackets = Regex("""[(\[]([^)\]]*)[)\]]""")
     private val credit = Regex("""^\s*(feat|ft|featuring|with|prod)\b""", RegexOption.IGNORE_CASE)

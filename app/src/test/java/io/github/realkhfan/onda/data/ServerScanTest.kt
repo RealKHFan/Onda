@@ -53,7 +53,55 @@ class ServerScanTest {
         Server.disconnect(ctx)
         identifyKnowsTheKeyShowsAnswersAsTheyComeAndStops()
         Server.disconnect(ctx)
+        theServerSaysWhatWentWrong()
+        Server.disconnect(ctx)
         anUnreachableServerIsSaidToBe()
+    }
+
+    /** Onda Server 0.1.13's problems: read with the sync, again when its status shows a newer one, seen, cleared; none from older servers. */
+    private fun theServerSaysWhatWentWrong() {
+        val crash = """{"at":3000,"where":"server","what":"Onda Server stopped without shutting down","user":null,"detail":"","times":1}"""
+        var items = """[{"at":1000,"where":"write","what":"Couldn't write into a.mp3","user":"tim","detail":"Traceback…","times":2},$crash]"""
+        var newest = 3000L
+        lateinit var srv: MockOndaServer
+        srv = MockOndaServer("0.1.13") { m, q ->
+            when (m) {
+                "ondaProblems" -> { if (q["clear"] == "1") { items = "[]"; newest = 0 }; srv.ok(""","ondaProblems":{"problem":$items}""") }
+                "getScanStatus" -> srv.ok(""","scanStatus":{"scanning":false,"count":0,"ondaProblemAt":$newest}""")
+                else -> null
+            }
+        }
+        srv.use {
+            connect(srv)
+            waitFor("problems read with the sync") { Server.problems.value.size == 2 }
+            assertEquals(listOf(3000L, 1000L), Server.problems.value.map { it.at }) // newest first
+            assertEquals(null, Server.problems.value[0].user)
+            assertTrue(Server.canShowProblems())
+            Server.seeProblems(3000)
+            Server.load(ctx) // kept across a restart
+            assertEquals(3000L, Server.problemsSeen.value)
+            // A new one on the server: the status says so, and the list is read again.
+            items = """[{"at":5000,"where":"rename","what":"Couldn't rename b.mp3: taken","user":"tim","detail":"","times":1},$crash]"""
+            newest = 5000
+            val asked = srv.called("ondaProblems").size
+            runBlocking { Server.status() }
+            assertEquals(asked + 1, srv.called("ondaProblems").size)
+            assertEquals(1, Server.problems.value.count { it.at > Server.problemsSeen.value })
+            runBlocking { Server.status() } // nothing newer: not read again
+            assertEquals(asked + 1, srv.called("ondaProblems").size)
+            assertTrue(runBlocking { Server.loadProblems(clear = true) })
+            assertEquals("1", srv.called("ondaProblems").last()["clear"])
+            assertTrue(Server.problems.value.isEmpty())
+        }
+        Server.disconnect(ctx)
+        MockOndaServer("0.1.12").use { old ->
+            connect(old)
+            assertFalse(Server.canShowProblems())
+            assertFalse(runBlocking { Server.loadProblems() })
+            runBlocking { Server.status() }
+            assertTrue("an older server isn't asked", old.called("ondaProblems").isEmpty())
+            assertTrue(Server.problems.value.isEmpty())
+        }
     }
 
     private fun anOlderServerSaysSoInsteadOfLookingUnreachable() {

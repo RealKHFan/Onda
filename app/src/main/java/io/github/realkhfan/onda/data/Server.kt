@@ -61,6 +61,28 @@ object Server {
     /** Onda Server can write details into your Drive files (0.1.4 or newer). */
     fun canWriteTags(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.WRITE_TAGS)
 
+    /** Onda Server's problems you can see (0.1.13): read with each sync, when its status shows a newer one, and on their page. */
+    private val _problems = MutableStateFlow<List<Subsonic.Problem>>(emptyList())
+    val problems: StateFlow<List<Subsonic.Problem>> = _problems.asStateFlow()
+    /** When you last looked at the Server problems page (ms): newer ones get the badge. */
+    private val _problemsSeen = MutableStateFlow(0L)
+    val problemsSeen: StateFlow<Long> = _problemsSeen.asStateFlow()
+    private var seenFile: File? = null
+
+    fun canShowProblems(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.PROBLEMS)
+
+    /** Reads the list again ([clear]: cleared first); false when the server can't be asked. */
+    suspend fun loadProblems(clear: Boolean = false): Boolean {
+        val cfg = _config.value ?: return false
+        if (!canShowProblems()) return false
+        return withContext(Dispatchers.IO) { runCatching { Subsonic.problems(cfg, clear) } }.onSuccess { _problems.value = it }.isSuccess
+    }
+
+    fun seeProblems(at: Long = System.currentTimeMillis()) {
+        _problemsSeen.value = at
+        seenFile?.let { f -> runCatching { f.writeText(at.toString()) } }
+    }
+
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
 
@@ -80,6 +102,8 @@ object Server {
         _songs.value = if (_config.value != null) readCache() else emptyList()
         _onda.value = _config.value != null && ondaFile?.exists() == true
         _version.value = if (_onda.value) runCatching { ondaFile?.readText()?.trim() }.getOrNull().orEmpty() else ""
+        seenFile = File(ctx.filesDir, "server_problems_seen")
+        _problemsSeen.value = runCatching { seenFile?.readText()?.trim()?.toLong() }.getOrNull() ?: 0L
         playlistCache = File(ctx.filesDir, "server_playlists.json")
         _playlists.value = if (_config.value != null) readPlaylists() else emptyList()
     }
@@ -131,6 +155,7 @@ object Server {
         _songs.value = emptyList()
         _playlists.value = emptyList()
         _problem.value = null
+        _problems.value = emptyList()
         cache?.delete()
         playlistCache?.delete()
     }
@@ -175,6 +200,7 @@ object Server {
                 }
                 _playlists.value = lists
                 withContext(Dispatchers.IO) { writePlaylists(lists) }
+                loadProblems()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -301,7 +327,9 @@ object Server {
     /** What Onda Server is doing for you (looking through Drive, renames left); null when it can't be asked. */
     suspend fun status(): Subsonic.Scan? {
         val cfg = _config.value ?: return null
-        return withContext(Dispatchers.IO) { runCatching { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }.getOrNull() }
+        val st = withContext(Dispatchers.IO) { runCatching { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "getScanStatus"), readTimeoutMs = 30_000))) }.getOrNull() }
+        if (st != null && st.problemAt > (_problems.value.firstOrNull()?.at ?: 0L)) loadProblems() // a new one came meanwhile
+        return st
     }
 
     /** Onda Server writes these details into the song's file in your Drive, in the background; false if it said no or couldn't be reached. */
