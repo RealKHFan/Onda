@@ -65,7 +65,7 @@ class IdentifyTest {
             onUi { s.stopIdentify() }
             waitFor("stopped") { s.identifying == null }
             assertEquals(listOf("stop"), stops.toList())
-            assertEquals("Done. What AcoustID found is below.", s.identifyNote)
+            assertEquals("Stopped. What AcoustID found so far is below.", s.identifyNote)
         } finally {
             http.stop(0)
             onUi { s.disconnect() }

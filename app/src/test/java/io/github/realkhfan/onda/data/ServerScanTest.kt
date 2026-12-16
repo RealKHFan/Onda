@@ -299,7 +299,7 @@ class ServerScanTest {
             IdentifyJob.stop()
             waitFor("stopped") { !IdentifyJob.state.value.running }
             assertEquals("1", s.called("ondaIdentify").last()["stop"])
-            assertEquals("Done. What AcoustID found is below.", IdentifyJob.state.value.message)
+            assertEquals("Stopped. What AcoustID found so far is below.", IdentifyJob.state.value.message)
             IdentifyJob.refreshMs = 120_000L
         }
     }

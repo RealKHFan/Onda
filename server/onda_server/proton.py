@@ -32,7 +32,7 @@ class Node:
 
 
 def parse_list(text):
-    """A folder's entries from the tool's JSON list; a name it couldn't read, or with a slash, is left out."""
+    """A folder's entries from the tool's JSON list; a name it couldn't read, with a slash, or in the trash is left out."""
     start, end = text.find("["), text.rfind("]")
     if start < 0 or end < start:
         return []
@@ -42,7 +42,7 @@ def parse_list(text):
             continue
         name = o.get("name") or {}
         name = name.get("value") if isinstance(name, dict) and name.get("ok") else None
-        if not name or "/" in name or not o.get("uid"):
+        if not name or "/" in name or not o.get("uid") or o.get("trashTime"):
             continue
         rev = o.get("activeRevision") or {}
         out.append(Node(o["uid"], name, o.get("type") == "folder", int(rev.get("claimedSize") or 0), rev.get("uid") or "",

@@ -1,5 +1,6 @@
 package io.github.realkhfan.onda.data
 
+import io.github.realkhfan.onda.core.HeartTo
 import android.content.Context
 import io.github.realkhfan.onda.core.RemoteTrack
 import io.github.realkhfan.onda.core.Source
@@ -212,6 +213,23 @@ object PlaylistStore {
         _liked.value = _liked.value.map { map[it] ?: it }
         write()
     }
+
+    /**
+     * The heart ([HeartTo]): adds [id] to the places [chosen] in Settings that don't have it yet. Returns the note to show and
+     * its Undo, or null when Add to playlist should open (nothing chosen, or the song is in all of them already).
+     */
+    fun heart(id: String, chosen: List<String>): Pair<String, () -> Unit>? {
+        val pls = playlists.value.associateBy { it.id }
+        val add = HeartTo.missing(chosen, pls::containsKey) { pid -> if (pid == HeartTo.LIKED) id in liked.value else id in pls.getValue(pid).trackIds }
+        if (add.isEmpty()) return null
+        add.forEach { pid -> if (pid == HeartTo.LIKED) toggleLike(id) else addToPlaylist(pid, listOf(id)) }
+        return "Added to ${add.joinToString(", ") { if (it == HeartTo.LIKED) "Liked Songs" else pls.getValue(it).name }}" to {
+            add.forEach { pid -> if (pid != HeartTo.LIKED) removeFromPlaylist(pid, id) else if (id in liked.value) toggleLike(id) }
+        }
+    }
+
+    /** The heart is filled: liked, or in a playlist the heart adds to. */
+    fun hearted(id: String, chosen: List<String>) = id in liked.value || chosen.any { pid -> playlists.value.any { it.id == pid && id in it.trackIds } }
 
     fun toggleLike(trackId: String) {
         val cur = _liked.value

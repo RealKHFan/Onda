@@ -78,12 +78,12 @@ object Subsonic {
         listOfNotNull((if (onda) "Proton Drive: " else "Music server: ") + (s.path ?: "?"),
             s.suffix.uppercase().ifBlank { null }?.let { k -> if (s.bitRate > 0) "$k ${s.bitRate} kbps" else k }).joinToString(" · ")
 
-    /** How a round ended ([left]: songs still waiting), for the page: the answers themselves are listed there. */
-    fun identifyDone(left: Int, problem: String?, failed: Int): String = listOfNotNull(
+    /** How a round ended ([left]: songs still waiting; [stopped]: you tapped Stop), for the page: the answers are listed there. */
+    fun identifyDone(left: Int, problem: String?, failed: Int, stopped: Boolean = false): String = listOfNotNull(
         "Onda Server still listens to $left ${if (left == 1) "song" else "songs"}.".takeIf { left > 0 },
         problem?.let { "Stopped: $it" },
         "$failed couldn't be fingerprinted or looked up (a file that couldn't be read, or AcoustID busy).".takeIf { failed > 0 && problem == null },
-    ).joinToString(" ").ifEmpty { "Done. What AcoustID found is below." }
+    ).joinToString(" ").ifEmpty { if (stopped) "Stopped. What AcoustID found so far is below." else "Done. What AcoustID found is below." }
 
     /** About how long Onda Server takes for [songs] (each is fetched from Drive, fingerprinted and looked up: a few seconds). */
     fun identifyTime(songs: Int): String {

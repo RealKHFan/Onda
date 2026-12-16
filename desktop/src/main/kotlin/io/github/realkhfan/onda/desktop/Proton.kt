@@ -88,6 +88,7 @@ object Proton {
             val o = a.optJSONObject(i) ?: return@mapNotNull null
             val name = o.optJSONObject("name")?.takeIf { it.optBoolean("ok") }?.optString("value")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             if ('/' in name) return@mapNotNull null // can't be addressed by path
+            if (!o.isNull("trashTime") && o.optString("trashTime").isNotEmpty()) return@mapNotNull null // in the trash, not in the folder
             Node(o.optString("uid").ifEmpty { return@mapNotNull null }, name, o.optString("type") == "folder", o.optJSONObject("activeRevision")?.optLong("claimedSize") ?: 0)
         }
     }
@@ -104,6 +105,17 @@ object Proton {
         }
         run(cli, 120, "filesystem", "rename", path, name)
         return s.copy(path = s.path.substringBeforeLast('/') + "/" + name, rel = (s.rel.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }) + name)
+    }
+
+    /** "just now", "5 min ago", "3 h ago", "2 days ago": when the list was made, for Settings. */
+    fun since(at: Long, now: Long): String {
+        val min = (now - at).coerceAtLeast(0) / 60_000
+        return when {
+            min < 1 -> "just now"
+            min < 60 -> "$min min ago"
+            min < 48 * 60 -> "${min / 60} h ago"
+            else -> "${min / (24 * 60)} days ago"
+        }
     }
 
     fun isAudio(name: String) = name.substringAfterLast('.', "").lowercase() in AUDIO

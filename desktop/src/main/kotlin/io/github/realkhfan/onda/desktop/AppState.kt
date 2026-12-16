@@ -119,13 +119,14 @@ class AppState(private val scope: CoroutineScope) {
 
     init {
         // A quiet check a little after start (the tool and the network take a moment), again every 30 minutes, every 2 while
-        // Drive is out of reach (its songs are greyed out until it's back); the list itself is refreshed every 6 hours.
+        // Drive is out of reach (its songs are greyed out until it's back); the list itself is refreshed when an hour old, so
+        // files deleted in Drive leave soon (names only, a few calls to the tool).
         scope.launch {
             kotlinx.coroutines.delay(8_000)
             while (true) {
                 if (proton.folders.isNotEmpty()) {
                     protonCheck().join()
-                    if (protonSignedIn == true && protonProblem == null && System.currentTimeMillis() - proton.scanned > 6 * 3_600_000L) protonScan().join()
+                    if (protonSignedIn == true && protonProblem == null && System.currentTimeMillis() - proton.scanned > LIST_AGE_MS) protonScan().join()
                 }
                 kotlinx.coroutines.delay(if (protonProblem != null) 120_000L else 30 * 60_000L)
             }
@@ -146,8 +147,15 @@ class AppState(private val scope: CoroutineScope) {
         val here = protonTracks.mapTo(HashSet()) { it.id }
         serverSongs.mapNotNull { s -> s.driveId?.let { Proton.PREFIX + it }?.takeIf { it in here }?.let { Navidrome.PREFIX + s.id to it } }.toMap()
     }
-    /** This PC's Drive songs that aren't the server's files (names still catch the rest, as for any two sources). */
-    private val protonOnlyHere by derivedStateOf { serverDrive.values.toSet().let { same -> protonTracks.filterNot { it.id in same } } }
+    /**
+     * This PC's Drive songs that aren't the server's files (names still catch the rest, as for any two sources). With Onda Server
+     * only while this PC can use its own Drive sign-in: signed out, its list isn't refreshed, so it held files deleted from Drive
+     * since (the user's "(2)" copies), shown as duplicates that couldn't even play.
+     */
+    private val protonOnlyHere by derivedStateOf {
+        if (serverIsOnda && (protonCli == null || protonSignedIn == false)) emptyList()
+        else serverDrive.values.toSet().let { same -> protonTracks.filterNot { it.id in same } }
+    }
 
     /** The Proton Drive page: Onda Server's songs (as the phone lists them) and the ones only this PC's Drive folders have; else this PC's. */
     val driveLibrary by derivedStateOf {
@@ -1004,8 +1012,10 @@ class AppState(private val scope: CoroutineScope) {
     /** Ends the round on the server (0.1.11): songs not told yet stay as they are. */
     fun stopIdentify() {
         val cfg = settings.server ?: return
+        identifyStopped = true
         launch { withContext(Dispatchers.IO) { DriveLists.identify(cfg, emptyList(), null, stop = true) } }
     }
+    private var identifyStopped = false
 
     /** How often the song list is read again while the server listens, so answers show as they come. */
     internal var identifyRefreshMs = 120_000L
@@ -1018,7 +1028,8 @@ class AppState(private val scope: CoroutineScope) {
         }
         val st = serverStatus(cfg)
         syncAndWait()
-        identifyNote = Subsonic.identifyDone(identifying?.onServer ?: 0, st?.identifyProblem ?: stuck, st?.identifyFailed ?: 0)
+        identifyNote = Subsonic.identifyDone(identifying?.onServer ?: 0, st?.identifyProblem ?: stuck, st?.identifyFailed ?: 0, identifyStopped)
+        identifyStopped = false
     }
 
     /** Shows renames and writes Onda Server still works through (from the phone, or before Onda was closed) until they're done. */
@@ -1528,7 +1539,11 @@ class AppState(private val scope: CoroutineScope) {
         return Player.Item(r.key, r.title, r.artist, r.album, r.cover, url, preview = !r.source.full, durationMs = r.durationSec * 1000L)
     }
 
-    companion object { const val PREVIEW = "Preview" }
+    companion object {
+        const val PREVIEW = "Preview"
+        /** This PC's own Drive list is listed again when older than this. */
+        const val LIST_AGE_MS = 3_600_000L
+    }
 
     /** Full-copy lookups, by Deezer id: started once and kept, so a slow one still helps the next time the song plays. */
     private val fullCopies = HashMap<Long, Deferred<Player.Resolved?>>()

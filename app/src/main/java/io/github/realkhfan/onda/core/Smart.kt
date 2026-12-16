@@ -78,13 +78,15 @@ object Smart {
 
     private val brackets = Regex("""[(\[]([^)\]]*)[)\]]""")
     private val credit = Regex("""^\s*(feat|ft|featuring|with|prod)\b""", RegexOption.IGNORE_CASE)
+    private val copyMark = Regex("""\s*\d{1,2}\s*""") // "Song (2)": a second copy of a file, not another take
     private val harmless = Regex("""\b(remaster(ed)?|\d{4}|official|audio|video|music|lyrics?|explicit|clean|hd|hq|mv|version)\b""", RegexOption.IGNORE_CASE)
 
     /**
-     * What a title's brackets say beyond credits, remasters and video notes: "(ALT Version)" → "alt", "(feat. X)" and
-     * "[Remastered 2011]" → "". Another note means another take, even at the same length.
+     * What a title's brackets say beyond credits, copy numbers, remasters and video notes: "(ALT Version)" → "alt", "(feat. X)",
+     * "(2)" and "[Remastered 2011]" → "". Another note means another take, even at the same length.
      */
-    private fun note(title: String): String = brackets.findAll(title).map { it.groupValues[1] }.filterNot(credit::containsMatchIn)
+    private fun note(title: String): String = brackets.findAll(title).map { it.groupValues[1] }
+        .filterNot { credit.containsMatchIn(it) || copyMark.matches(it) }
         .map { Match.norm(it.replace(harmless, " ")) }.filter { it.isNotEmpty() }.sorted().joinToString("+")
 
     /**

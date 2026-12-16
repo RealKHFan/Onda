@@ -84,6 +84,7 @@ class SuggestTest {
         // "super slowed" is another take than "slowed" even at the same length; a credit doesn't make another song.
         assertEquals(0, Smart.duplicates(listOf(t("a", "BAIXO (slowed)", 190), t("b", "BAIXO (super slowed)", 191))).size)
         assertEquals(1, Smart.duplicates(listOf(t("a", "BAIXO (feat. Someone)", 152), t("b", "BAIXO", 151))).size)
+        assertEquals(1, Smart.duplicates(listOf(t("a", "BAIXO (2)", 151), t("b", "BAIXO", 151))).size) // a file's second copy
     }
 
     @Test fun aSongOfUnknownLengthJoinsOnlyWhenItCantBeWrong() {

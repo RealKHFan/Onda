@@ -194,6 +194,84 @@ class ProtonTest {
         }
     }
 
+    /**
+     * The user's leftover "(2)" copies: this PC's own Drive list held files gone from Drive, shown next to the server's songs
+     * (as duplicates once edited alike). Files in the trash are never listed, and with Onda Server a list this PC can't refresh
+     * (signed out) isn't shown.
+     */
+    @Test fun leftoversOfThisPcsOwnDriveListDontShow() {
+        val ui = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        fun <T> onUi(block: suspend () -> T): T = runBlocking { withContext(ui) { block() } }
+        fun waitFor(what: String, check: () -> Boolean) {
+            val until = System.currentTimeMillis() + 10_000
+            while (!check()) { assertTrue(what, System.currentTimeMillis() < until); Thread.sleep(50) }
+        }
+        val dir = Files.createTempDirectory("proton-cli2").toFile()
+        val cli = File(dir, "proton-drive")
+        cli.writeText("""
+            #!/bin/sh
+            n() { printf '{"uid":"%s","name":{"ok":true,"value":"%s"},"type":"file","activeRevision":{"claimedSize":10}%s}' "${'$'}1" "${'$'}2" "${'$'}3"; }
+            case "${'$'}1 ${'$'}2" in
+              "filesystem list")
+                [ -f "$(dirname "${'$'}0")/out" ] && { echo "You need to login first" >&2; exit 1; }
+                case "${'$'}3" in
+                  /my-files) printf '[]
+' ;;
+                  /my-files/Music) printf '[
+'; n v~1 "kxttn - hex.m4a" ""; printf ',
+'; n v~2 "kxttn - hex demo.m4a" ""
+                    printf ',
+'; n v~3 "kxttn - gone.m4a" ',"trashTime":"2026-12-14T10:00:00.000Z"'; printf '
+]
+' ;;
+                  *) echo "Node not found" >&2; exit 1 ;;
+                esac ;;
+              "auth logout") touch "$(dirname "${'$'}0")/out" ;;
+              *) echo "Unknown command" >&2; exit 1 ;;
+            esac
+        """.trimIndent() + "\n")
+        cli.setExecutable(true)
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        fun ok(body: String) = """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"onda"$body}}"""
+        http.createContext("/rest/") { ex ->
+            val body = when (ex.requestURI.path.removePrefix("/rest/")) {
+                "search3" -> if ("songOffset=0" in ex.requestURI.rawQuery) ok(""","searchResult3":{"song":[
+                    {"id":"s1","title":"hex","artist":"kxttn","duration":200,"ondaDriveId":"v~1"}]}""")
+                    else ok(""","searchResult3":{"song":[]}""")
+                "getPlaylists" -> ok(""","playlists":{"playlist":[]}""")
+                else -> ok("")
+            }.toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
+        }
+        http.start()
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        try {
+            onUi { s.setProtonCli(cli.path).join(); s.addProtonFolder("/my-files/Music").join() }
+            waitFor("Drive listed") { s.proton.songs.isNotEmpty() && !s.protonBusy }
+            assertEquals(listOf("v~1", "v~2"), s.proton.songs.map { it.uid }.sorted()) // the trashed file isn't listed
+            assertEquals(null, onUi { s.connect("http://127.0.0.1:${http.address.port}", "tim", "secret") })
+            waitFor("server synced") { s.serverSongs.size == 1 && s.serverIsOnda && !s.syncing }
+            fun drive() = onUi { s.library }.map { it.id }.filter { it.startsWith("srv:") || it.startsWith("proton:") }.sorted()
+            // Signed in: the file the server doesn't list is really in this PC's Drive folder, so it shows.
+            assertEquals(listOf("proton:v~2", "srv:s1"), drive())
+            // Signed out: this PC can't list its Drive again, so its old list isn't shown; the server's song stays.
+            onUi { s.protonSignOut().join() }
+            assertEquals(listOf("srv:s1"), drive())
+            assertEquals(listOf("srv:s1"), onUi { s.driveLibrary }.map { it.id })
+        } finally {
+            http.stop(0)
+            onUi { s.disconnect(); s.removeProtonFolder("/my-files/Music").join() }
+        }
+    }
+
+    @Test fun listAgeIsSaidPlainly() {
+        val now = 10_000_000_000L
+        assertEquals("just now", Proton.since(now - 20_000, now))
+        assertEquals("5 min ago", Proton.since(now - 5 * 60_000, now))
+        assertEquals("3 h ago", Proton.since(now - 3 * 3_600_000, now))
+        assertEquals("4 days ago", Proton.since(now - 4 * 86_400_000L, now))
+    }
+
     @Test fun thisPcsOwnDriveSongsAreRenamedWithItsTool() {
         val ui = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         fun <T> onUi(block: suspend () -> T): T = runBlocking { withContext(ui) { block() } }

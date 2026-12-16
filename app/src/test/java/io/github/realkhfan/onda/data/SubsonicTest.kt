@@ -143,6 +143,7 @@ class SubsonicTest {
         assertEquals("Done. What AcoustID found is below.", Subsonic.identifyDone(0, null, 0))
         assertEquals("Onda Server still listens to 3 songs. Stopped: AcoustID: invalid API key", Subsonic.identifyDone(3, "AcoustID: invalid API key", 5))
         assertTrue(Subsonic.identifyDone(0, null, 2).startsWith("2 couldn't be fingerprinted"))
+        assertEquals("Stopped. What AcoustID found so far is below.", Subsonic.identifyDone(0, null, 0, stopped = true))
     }
 
     @Test fun theServerSaysWhetherItKeepsAKey() {

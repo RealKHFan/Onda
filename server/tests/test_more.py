@@ -33,11 +33,13 @@ class ParseTest(unittest.TestCase):
             {"uid": "c", "name": {"ok": False, "error": {}}, "type": "file"},
             {"uid": "d", "name": {"ok": True, "value": "a/b.mp3"}, "type": "file"},
             {"name": {"ok": True, "value": "no uid.mp3"}, "type": "file"},
+            {"uid": "e", "name": {"ok": True, "value": "Song (2).mp3"}, "type": "file", "trashTime": "2026-12-14T10:00:00.000Z"},
+            {"uid": "f", "name": {"ok": True, "value": "Kept.mp3"}, "type": "file", "trashTime": None},
             "not an object",
         ])
         nodes = proton.parse_list(text)
         self.assertEqual([(n.uid, n.name, n.folder, n.size, n.rev, n.sha1) for n in nodes],
-                         [("a", "Song.mp3", False, 123, "r1", "abc"), ("b", "Folder", True, 0, "", "")])
+                         [("a", "Song.mp3", False, 123, "r1", "abc"), ("b", "Folder", True, 0, "", ""), ("f", "Kept.mp3", False, 0, "", "")])
         self.assertEqual(proton.parse_list("no list at all"), [])
 
     def test_signed_out_is_told_apart(self):

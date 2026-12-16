@@ -952,12 +952,14 @@ private fun ProtonSettings(ctx: Ctx) {
                 TextButton(onClick = { state.protonCancelSignIn() }) { Text("Cancel", color = TextDim) }
             }
             state.protonSignedIn == false -> {
-                Text("Not signed in to Proton Drive.", color = TextMain)
+                Text("Not signed in to Proton Drive." + if (state.serverIsOnda && state.proton.songs.isNotEmpty())
+                    " Its old list of ${state.proton.songs.size} songs isn't shown: Onda Server brings your Drive songs." else "", color = TextMain)
                 Button(onClick = { link = null; state.protonSignIn { link = it } }) { Text("Sign in with Proton") }
             }
             else -> {
                 val p = state.proton
-                Text(if (state.protonSignedIn == true) "Signed in · ${p.songs.size} songs in ${p.folders.size} folder${if (p.folders.size == 1) "" else "s"}" else "Checking Proton Drive…", color = TextMain)
+                Text(if (state.protonSignedIn == true) "Signed in · ${p.songs.size} songs in ${p.folders.size} folder${if (p.folders.size == 1) "" else "s"}" +
+                    (if (p.scanned > 0) " · listed ${Proton.since(p.scanned, System.currentTimeMillis())}" else "") else "Checking Proton Drive…", color = TextMain)
                 state.protonProblem?.let { Text("Proton Drive can't be reached right now: $it Songs played before still play.", color = ErrorRed, fontSize = 13.sp) }
                 p.folders.forEach { f ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3548,8 +3550,11 @@ private fun InfoDialog(state: AppState, t: Track, close: () -> Unit) {
     val rows = buildList {
         add("Title" to t.title); add("Artist" to t.artist); add("Album" to t.album)
         state.meta[t.id]?.let { add("Shown in Onda" to "Edited or matched; Right-click → Restore original tags shows the file's own") }
-        add("Length" to time(t.durationMs))
-        if (file != null) add("File" to file.path) else add("Where" to "On your music server")
+        add("Length" to if (t.durationMs > 0) time(t.durationMs) else "Not known yet")
+        add(if (file != null) "File" to file.path else "Where" to when {
+            t.id.startsWith(Proton.PREFIX) -> "Proton Drive: " + (state.proton.songs.firstOrNull { Proton.PREFIX + it.uid == t.id }?.path ?: t.fileName) + " (this PC's own list)"
+            else -> state.serverSongs.firstOrNull { Navidrome.PREFIX + it.id == t.id }?.let { Subsonic.where(it, state.serverIsOnda) } ?: "On your music server"
+        })
         info?.let { i ->
             add("Format" to i.badge)
             if (i.channels.isNotBlank()) add("Channels" to i.channels)

@@ -552,21 +552,8 @@ fun OndaApp(player: PlayerState?) {
     }
     /** The heart: straight into the places chosen in Settings, else Add to playlist (nothing chosen, or it's in all of them). */
     fun heart(id: String) {
-        val pls = PlaylistStore.playlists.value.associateBy { it.id }
-        val add = HeartTo.missing(Prefs.heartTo(ctx), pls::containsKey) { pid ->
-            if (pid == HeartTo.LIKED) id in PlaylistStore.liked.value else id in pls.getValue(pid).trackIds
-        }
-        if (add.isEmpty()) {
-            adding = AddRequest(listOf(id), canLike = true) { pl -> PlaylistStore.addToPlaylist(pl.id, listOf(id)) }
-            return
-        }
-        add.forEach { pid -> if (pid == HeartTo.LIKED) PlaylistStore.toggleLike(id) else PlaylistStore.addToPlaylist(pid, listOf(id)) }
-        undoable("Added to ${add.joinToString(", ") { if (it == HeartTo.LIKED) "Liked Songs" else pls.getValue(it).name }}") {
-            add.forEach { pid ->
-                if (pid != HeartTo.LIKED) PlaylistStore.removeFromPlaylist(pid, id)
-                else if (id in PlaylistStore.liked.value) PlaylistStore.toggleLike(id)
-            }
-        }
+        PlaylistStore.heart(id, Prefs.heartTo(ctx))?.let { (note, undo) -> undoable(note, undo) }
+            ?: run { adding = AddRequest(listOf(id), canLike = true) { pl -> PlaylistStore.addToPlaylist(pl.id, listOf(id)) } }
     }
     fun addSongs(list: List<Track>) {
         adding = AddRequest(list.map { it.id }, canLike = list.none { LinkSync.isMissing(it.id) }) { pl -> PlaylistStore.addToPlaylist(pl.id, list.map { it.id }) }
@@ -1099,8 +1086,7 @@ fun OndaApp(player: PlayerState?) {
                 FullPlayer(
                     player = p,
                     tint = tint,
-                    saved = if (remote != null) remote.key in wantKeys else likeId != null && (liked.contains(likeId) ||
-                        Prefs.heartTo(ctx).any { pid -> playlists.any { it.id == pid && likeId in it.trackIds } }),
+                    saved = if (remote != null) remote.key in wantKeys else likeId != null && PlaylistStore.hearted(likeId, Prefs.heartTo(ctx)),
                     onClose = { fullPlayer = false },
                     // The heart adds to the playlists chosen in Settings, or opens Add to playlist (Liked Songs first), like Spotify's.
                     onSave = {
@@ -1118,7 +1104,10 @@ fun OndaApp(player: PlayerState?) {
             }
         }
 
-        infoFor?.let { t -> SongInfoDialog(t, plays, meta.containsKey(t.id)) { infoFor = null } }
+        infoFor?.let { t ->
+            val file = serverSongs.firstOrNull { Server.PREFIX + it.id == t.id }?.let { Subsonic.where(it, onda) }
+            SongInfoDialog(t, plays, meta.containsKey(t.id), file) { infoFor = null }
+        }
         editFor?.let { t -> EditDetailsDialog(t, appleOn) { editFor = null } }
         editMany?.let { list -> if (list.size == 1) EditDetailsDialog(list[0], appleOn) { editMany = null } else EditManyDialog(list) { editMany = null } }
         if (sleepSheet && player != null) SleepSheet(player) { sleepSheet = false }

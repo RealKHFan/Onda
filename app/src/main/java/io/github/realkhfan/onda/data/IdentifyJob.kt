@@ -43,8 +43,10 @@ object IdentifyJob {
 
     /** Ends the round on the server (0.1.11): songs not told yet stay as they are. */
     fun stop() {
+        stopped = true
         scope.launch { Server.identify(emptyList(), null, stop = true) }
     }
+    private var stopped = false
 
     /** Asks the server whether it keeps a key, and shows a round it's still working through (after Onda was closed, or started on your PC). */
     fun watch() {
@@ -72,7 +74,8 @@ object IdentifyJob {
         }
         val st = Server.status()
         Server.syncAndWait()
-        _state.value = State(message = Subsonic.identifyDone(_state.value.left, st?.identifyProblem ?: problem, st?.identifyFailed ?: 0))
+        _state.value = State(message = Subsonic.identifyDone(_state.value.left, st?.identifyProblem ?: problem, st?.identifyFailed ?: 0, stopped))
+        stopped = false
     }
 
 }
