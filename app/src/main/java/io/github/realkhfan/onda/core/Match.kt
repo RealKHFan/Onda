@@ -6,8 +6,17 @@ object Match {
     private val feat = Regex("""\s(feat|ft)\.?\s.*$""")
     private val nonWord = Regex("""[^\p{L}\p{N}]+""")
 
-    /** "Dopa (feat. X) [Remastered]" -> "dopa". Keeps letters of any script, so Japanese titles survive. */
-    fun norm(s: String): String =
+    /**
+     * "Dopa (feat. X) [Remastered]" -> "dopa". Keeps letters of any script, so Japanese titles survive. Remembered (the same
+     * names are asked for again and again: every sync, every playlist, every list from the PC), as three regex passes on every
+     * song held the screen's thread for seconds.
+     */
+    fun norm(s: String): String = normed[s] ?: compute(s).also { if (normed.size >= NORM_KEEP) normed.clear(); normed[s] = it }
+
+    private const val NORM_KEEP = 50_000
+    private val normed = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun compute(s: String): String =
         s.lowercase()
             .replace(brackets, " ")
             .replace(feat, " ")

@@ -1475,7 +1475,7 @@ class AppState(private val scope: CoroutineScope) {
      */
     fun heart(id: String): Pair<String, () -> Unit>? {
         val pls = collection.playlists.associateBy { it.id }
-        val add = HeartTo.missing(settings.heartTo, pls::containsKey) { pid -> if (pid == HeartTo.LIKED) isLiked(id) else id in pls.getValue(pid).trackIds }
+        val add = HeartTo.missing(settings.heartTo, pls::containsKey) { pid -> holds(if (pid == HeartTo.LIKED) collection.liked else pls.getValue(pid).trackIds, id) }
         if (add.isEmpty()) return null
         add.forEach { pid -> if (pid == HeartTo.LIKED) toggleLike(id) else addToPlaylist(pid, id) }
         return "Added to ${add.joinToString(", ") { if (it == HeartTo.LIKED) "Liked Songs" else pls.getValue(it).name }}" to {
@@ -1484,7 +1484,14 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     /** The heart is filled: liked, or in a playlist the heart adds to. */
-    fun hearted(id: String) = isLiked(id) || settings.heartTo.any { pid -> collection.playlists.any { it.id == pid && id in it.trackIds } }
+    fun hearted(id: String) = holds(collection.liked, id) || settings.heartTo.any { pid -> collection.playlists.any { it.id == pid && holds(it.trackIds, id) } }
+
+    /**
+     * The entries of [list] that are the song [id]: itself, and saved catalog songs shown as it (a Spotify import's song you
+     * have the file of). Else the heart and Add to playlist added it a second time, and unticking left it in.
+     */
+    fun formsIn(list: List<String>, id: String): List<String> = list.filter { it == id || (remoteByKey.containsKey(it) && trackFor(it)?.id == id) }
+    fun holds(list: List<String>, id: String) = formsIn(list, id).isNotEmpty()
 
     fun setHeartTo(ids: List<String>) = update(settings.copy(heartTo = ids))
 
@@ -1702,14 +1709,16 @@ class AppState(private val scope: CoroutineScope) {
     suspend fun resolve(i: Player.Item): Player.Resolved = coroutineScope {
         if (i.id.startsWith(Proton.PREFIX)) return@coroutineScope Player.Resolved(protonFile(i.id).toURI().toString())
         if (i.id.startsWith(Navidrome.PREFIX)) {
-            if (settings.cache) SongCache.get(i.id)?.let { return@coroutineScope Player.Resolved(it.toURI().toString()) }
+            // Kept by the file's version: a file written since (new details, a cover) is fetched again, not the old copy played.
+            val kept = Navidrome.cacheKey(i.id, i.uri)
+            if (settings.cache) SongCache.get(kept)?.let { return@coroutineScope Player.Resolved(it.toURI().toString()) }
             // The server out of reach: this PC's own Proton sign-in plays the same song from Drive, if it has it.
             val cfg = settings.server
             val twin = protonTwin(i)
             if (cfg != null && twin != null && !serverUp(cfg)) {
                 return@coroutineScope Player.Resolved(withContext(Dispatchers.IO) { protonFile(twin) }.toURI().toString())
             }
-            if (settings.cache) SongCache.keep(scope, i.id, i.uri) // streams now; kept for next time
+            if (settings.cache) SongCache.keep(scope, kept, i.uri) // streams now; kept for next time
         }
         if (i.deezerId <= 0) return@coroutineScope Player.Resolved(i.uri)
         val full = fullCopy(i.deezerId)

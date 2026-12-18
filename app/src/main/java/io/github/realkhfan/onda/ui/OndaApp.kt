@@ -368,6 +368,8 @@ fun OndaApp(player: PlayerState?) {
     val localFor: (RemoteTrack) -> Track? = remember(byTitle) {
         { r: RemoteTrack -> byTitle[Match.norm(r.title)]?.firstOrNull { Match.same(it.title, it.artist, r.title, r.artist) } }
     }
+    // A list's entry → the song of yours it shows as (a Spotify import's catalog song you have the file of).
+    val ownOf: (String) -> String? = remember(remoteSongs, localFor) { { e: String -> remoteSongs[e]?.let(localFor)?.id } }
     val playlistArt: (PlaylistStore.Playlist) -> String? =
         { pl -> pl.cover?.let { "file://$it" } ?: pl.trackIds.firstNotNullOfOrNull { byId[it]?.artUri ?: remoteSongs[it]?.cover } }
     // Pinned first (newest pin on top), then the order you picked, like the desktop's sidebar.
@@ -468,7 +470,8 @@ fun OndaApp(player: PlayerState?) {
             .filter { it.startsWith(Server.PREFIX) }.toSet()
         val byId = serverTracks.associateBy { it.id }
         val suffix = serverSongs.associate { it.id to it.suffix }
-        return Offline.sync(ctx, ids, ids.mapNotNull { byId[it] }, serverCfg) { suffix[it].orEmpty() }
+        val rev = serverSongs.associate { it.id to it.rev }
+        return Offline.sync(ctx, ids, ids.mapNotNull { byId[it] }, serverCfg, { rev[it] }) { suffix[it].orEmpty() }
     }
     /** The download switch of a list with Drive songs ([id]: the playlist's, or Offline.LIKED). */
     fun offlineSwitch(id: String, ids: List<String>): OfflineSwitch? {
@@ -559,7 +562,7 @@ fun OndaApp(player: PlayerState?) {
     }
     /** The heart: straight into the places chosen in Settings, else Add to playlist (nothing chosen, or it's in all of them). */
     fun heart(id: String) {
-        PlaylistStore.heart(id, Prefs.heartTo(ctx))?.let { (note, undo) -> undoable(note, undo) }
+        PlaylistStore.heart(id, Prefs.heartTo(ctx), ownOf)?.let { (note, undo) -> undoable(note, undo) }
             ?: run { adding = AddRequest(listOf(id), canLike = true) { pl -> PlaylistStore.addToPlaylist(pl.id, listOf(id)) } }
     }
     fun addSongs(list: List<Track>) {
@@ -575,8 +578,14 @@ fun OndaApp(player: PlayerState?) {
     /** What you ticked and unticked in "Add to playlist", done at once, with one note of what changed. */
     fun applyPicks(req: AddRequest, picks: PlaylistPicks) {
         picks.add.forEach(req.add)
-        picks.remove.forEach { pl -> req.ids.forEach { PlaylistStore.removeFromPlaylist(pl.id, it) } }
-        picks.like?.let { want -> req.ids.filter { (it in liked) != want }.forEach(PlaylistStore::toggleLike) }
+        // Unticked: the song goes, also as an entry shown as it (else the tick came back).
+        picks.remove.forEach { pl -> req.ids.forEach { id -> pl.trackIds.filter { e -> e == id || ownOf(e) == id }.forEach { e -> PlaylistStore.removeFromPlaylist(pl.id, e) } } }
+        picks.like?.let { want ->
+            req.ids.forEach { id ->
+                val held = liked.filter { e -> e == id || ownOf(e) == id }
+                if (want && held.isEmpty()) PlaylistStore.toggleLike(id) else if (!want) held.forEach(PlaylistStore::toggleLike)
+            }
+        }
         picks.note(req.ids.size)?.let(::toast)
     }
     fun togglePin(id: String) {
@@ -1104,7 +1113,7 @@ fun OndaApp(player: PlayerState?) {
                 FullPlayer(
                     player = p,
                     tint = tint,
-                    saved = if (remote != null) remote.key in wantKeys else likeId != null && PlaylistStore.hearted(likeId, Prefs.heartTo(ctx)),
+                    saved = if (remote != null) remote.key in wantKeys else likeId != null && PlaylistStore.hearted(likeId, Prefs.heartTo(ctx), ownOf),
                     onClose = { fullPlayer = false },
                     // The heart adds to the playlists chosen in Settings, or opens Add to playlist (Liked Songs first), like Spotify's.
                     onSave = {
@@ -1261,6 +1270,7 @@ fun OndaApp(player: PlayerState?) {
             onDone = { picks -> applyPicks(req, picks); adding = null },
             // A new playlist: what you ticked so far is done first, then the new one gets the songs.
             onCreate = { picks -> applyPicks(req, picks); pendingAdd = req.add; adding = null; showCreate = true },
+            ownOf = ownOf,
         )
     }
 
@@ -2629,9 +2639,11 @@ internal fun AddToPlaylistSheet(
     onDismiss: () -> Unit,
     onDone: (PlaylistPicks) -> Unit,
     onCreate: (PlaylistPicks) -> Unit,
+    /** A list's entry → the song of yours it shows as (a Spotify import's catalog song you have), so those count as in it. */
+    ownOf: (String) -> String? = { null },
 ) {
-    val had = remember(playlists, ids) { playlists.filter { pl -> ids.isNotEmpty() && ids.all { it in pl.trackIds } }.map { it.id }.toSet() }
-    val wasLiked = liked != null && ids.isNotEmpty() && ids.all { it in liked }
+    val had = remember(playlists, ids) { playlists.filter { pl -> ids.isNotEmpty() && ids.all { PlaylistStore.holds(pl.trackIds, it, ownOf) } }.map { it.id }.toSet() }
+    val wasLiked = liked != null && ids.isNotEmpty() && ids.all { PlaylistStore.holds(liked.toList(), it, ownOf) }
     var ticked by remember(had) { mutableStateOf(had) }
     var like by remember(wasLiked) { mutableStateOf(wasLiked) }
     var query by remember { mutableStateOf("") }

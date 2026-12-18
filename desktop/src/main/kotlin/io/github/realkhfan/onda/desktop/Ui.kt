@@ -577,8 +577,8 @@ private sealed interface Naming {
 private fun PlaylistPicker(ctx: Ctx, n: Naming.AddTo, close: () -> Unit) {
     val state = ctx.state
     val playlists = state.collection.playlists
-    val had = remember(n) { playlists.filter { pl -> n.ids.all { it in pl.trackIds } }.map { it.id }.toSet() }
-    val wasLiked = remember(n) { n.canLike && n.ids.all(state::isLiked) }
+    val had = remember(n) { playlists.filter { pl -> n.ids.all { state.holds(pl.trackIds, it) } }.map { it.id }.toSet() }
+    val wasLiked = remember(n) { n.canLike && n.ids.all { state.holds(state.collection.liked, it) } }
     var ticked by remember(n) { mutableStateOf(had) }
     var like by remember(n) { mutableStateOf(wasLiked) }
     var query by remember { mutableStateOf("") }
@@ -586,8 +586,12 @@ private fun PlaylistPicker(ctx: Ctx, n: Naming.AddTo, close: () -> Unit) {
         val add = playlists.filter { it.id in ticked && it.id !in had }
         val remove = playlists.filter { it.id in had && it.id !in ticked }
         add.forEach { pl -> n.ids.forEach { state.addToPlaylist(pl.id, it) } }
-        remove.forEach { pl -> n.ids.forEach { state.removeFromPlaylist(pl.id, it) } }
-        if (n.canLike && like != wasLiked) n.ids.filter { state.isLiked(it) != like }.forEach(state::toggleLike)
+        // Unticked: the song goes, also as an entry shown as it (else the tick came back).
+        remove.forEach { pl -> n.ids.forEach { id -> state.formsIn(pl.trackIds, id).forEach { state.removeFromPlaylist(pl.id, it) } } }
+        if (n.canLike && like != wasLiked) n.ids.forEach { id ->
+            val held = state.formsIn(state.collection.liked, id)
+            if (like && held.isEmpty()) state.toggleLike(id) else if (!like) held.forEach(state::toggleLike)
+        }
         val what = if (n.ids.size == 1) "" else "${n.ids.size} songs "
         listOfNotNull(
             add.takeIf { it.isNotEmpty() }?.let { "Added ${what}to ${if (it.size == 1) it[0].name else "${it.size} playlists"}" },

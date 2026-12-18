@@ -15,10 +15,12 @@ object Effects {
     private var eq: Equalizer? = null
     private var gains: List<Double> = List(10) { 0.0 }
     private var enhancer: LoudnessEnhancer? = null
+    private var session = 0
     private const val BOOST_DB = 8
 
     /** Called by the playback service whenever the player's audio session starts or changes. */
     @Synchronized fun attach(sessionId: Int) {
+        session = sessionId
         eq?.release()
         eq = runCatching { Equalizer(0, sessionId) }.getOrNull()
         apply(gains)
@@ -47,9 +49,30 @@ object Effects {
     @Synchronized private fun push() {
         val e = enhancer
         if (e != null && boostOn != normalize) runCatching { e.setTargetGain(if (normalize) BOOST_DB * 100 else 0); e.enabled = normalize; boostOn = normalize }
-        val boost = if (e != null && boostOn == true) BOOST_DB else 0
-        val level = if (normalize) 10.0.pow((songGainDb - boost) / 20).coerceAtMost(1.0) else 1.0
-        setVolume?.invoke((level * fade * crossOut).toFloat().coerceIn(0f, 1f))
+        setVolume?.invoke(volume(normalize, songGainDb, if (boostOn == true && working(e)) BOOST_DB else 0, fade, crossOut))
+    }
+
+    /** The boost really works: on, and ours (Android turns an effect off when its audio output goes, or another app takes it). */
+    private fun working(e: LoudnessEnhancer?): Boolean = e != null && runCatching { e.enabled && e.hasControl() }.getOrDefault(false)
+
+    /**
+     * Looked at on every song and new audio output, and after a playback error: a boost that stopped working is made again.
+     * Before, the volume stayed turned down for a boost that no longer came, so everything was quieter until Onda restarted.
+     */
+    @Synchronized fun check() {
+        if (!normalize || enhancer == null || working(enhancer)) return push()
+        attach(session)
+    }
+
+    /** What the volume is made of, for the freeze and crash report. */
+    @Synchronized fun describe(): String = "even loudness " + (if (normalize) "on, song %.1f dB, boost %s".format(java.util.Locale.ROOT, songGainDb,
+        if (working(enhancer)) "working" else "not working") else "off") + ", volume %.2f, sleep fade %.2f".format(java.util.Locale.ROOT,
+        volume(normalize, songGainDb, if (boostOn == true && working(enhancer)) BOOST_DB else 0, fade, crossOut), fade)
+
+    /** The player's volume: the song's level less the boost that comes first, times the sleep timer's fade and crossfade's share. */
+    internal fun volume(normalize: Boolean, gainDb: Double, boostDb: Int, fade: Float, crossOut: Float): Float {
+        val level = if (normalize) 10.0.pow((gainDb - boostDb) / 20).coerceAtMost(1.0) else 1.0
+        return (level * fade * crossOut).toFloat().coerceIn(0f, 1f)
     }
 
     @Synchronized fun apply(newGains: List<Double>) {

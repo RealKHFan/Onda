@@ -510,9 +510,10 @@ object Link {
         val lib = LinkSync.Library(library, raw(), emptyMap())
         val catalog = q.catalog.associateBy { it.key }
         val byId = library.associateBy { it.id }
+        val titles = Match.Titles(library) // not the whole library per song (a long list held the screen for seconds)
         val all = q.songs.map { s ->
             // Preview links don't travel (they expire): a Deezer song gets a fresh one right before it plays.
-            if (s.key != null) catalog[s.key]?.let { r -> library.firstOrNull { Match.same(it.title, it.artist, r.title, r.artist) }?.toMediaItem() ?: r.toPreviewItem()
+            if (s.key != null) catalog[s.key]?.let { r -> titles.find(r.title, r.artist)?.toMediaItem() ?: r.toPreviewItem()
                 ?: r.takeIf { it.source == Source.DEEZER }?.let { d -> d.toMediaItem(io.github.realkhfan.onda.player.PreviewResolver.uriFor(d.id)) } }
             else byId[lib.id(s)]?.toMediaItem()
         }

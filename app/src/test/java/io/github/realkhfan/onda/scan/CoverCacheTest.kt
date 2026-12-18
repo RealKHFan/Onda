@@ -47,16 +47,18 @@ class CoverCacheTest {
         val f = File(ctx.filesDir, "hangs.txt")
         io.github.realkhfan.onda.data.Watchdog.at(f)
         assertNull(ExitReports.last(ctx))
-        for (i in 1..6) io.github.realkhfan.onda.data.Watchdog.note("hang $i", everyThread = i == 6)
+        for (i in 1..9) io.github.realkhfan.onda.data.Watchdog.note("hang $i", everyThread = i == 9)
+        // A playback note (0.41.0): short, kept with the rest.
+        io.github.realkhfan.onda.data.Watchdog.event(ctx, "Playback stopped: ERROR_CODE_IO_UNSPECIFIED in \"Song\" at 92 s · even loudness on")
         val noted = io.github.realkhfan.onda.data.Watchdog.recorded()!!
-        assertEquals("the last four", 4, Regex("(?m)^=== ").findAll(noted).count())
-        assertTrue(noted.contains("hang 3") && noted.contains("hang 6") && !noted.contains("hang 2"))
+        assertEquals("the last eight", 8, Regex("(?m)^=== ").findAll(noted).count())
+        assertTrue(noted.contains("hang 3") && noted.contains("hang 9") && !noted.contains("hang 2") && noted.trimEnd().endsWith("even loudness on"))
         assertTrue("the screen's thread, where it was", noted.contains("(the screen's thread):") && noted.contains("    at "))
         assertTrue(noted.contains("Memory: ") && noted.contains("MB resident"))
         val r = ExitReports.last(ctx)!!
         assertEquals("Hung", r.reason)
         val out = ByteArrayOutputStream().also { ExitReports.write(r, it) }.toString()
-        assertTrue(out.contains("Noted by Onda:") && out.contains("hang 6"))
+        assertTrue(out.contains("Noted by Onda:") && out.contains("hang 9") && out.contains("Playback stopped"))
         io.github.realkhfan.onda.data.Watchdog.clear()
         assertNull(ExitReports.last(ctx))
     }

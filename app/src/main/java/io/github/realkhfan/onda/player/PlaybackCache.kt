@@ -22,6 +22,17 @@ object PlaybackCache {
     /** Deezer preview links carry a fresh signature each time; the same song is the same file without it. */
     fun key(url: String): String = if (".dzcdn.net/" in url) url.substringBefore('?') else url
 
+    /**
+     * Once, after updating to 0.41.0: songs kept before then may be the start of an old file joined to the rest of a newer one
+     * (they broke off at the same spot every time); since then a file's version is in its address, so that can't happen again.
+     */
+    fun clearOldOnce(context: Context) {
+        val mark = File(context.filesDir, "playback-cache-versioned")
+        if (mark.exists()) return
+        runCatching { clear(context) }
+        runCatching { mark.writeText("1") }
+    }
+
     fun clear(context: Context) {
         val c = get(context)
         c.keys.toList().forEach { runCatching { c.removeResource(it) } }

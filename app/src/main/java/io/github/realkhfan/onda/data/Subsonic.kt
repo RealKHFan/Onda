@@ -39,6 +39,8 @@ object Subsonic {
         val identified: Identified? = null,
         /** Onda Server: the file's tags don't name it; the details come from its file name. */
         val tagless: Boolean = false,
+        /** Onda Server: the file's version ("ondaRev", 0.1.14; from 0.1.9 the cover link's ending says it too); null when unknown. */
+        val rev: String? = null,
     ) {
         /** "FLAC · 900 kbps": the original file's quality (what plays when the server sends originals). */
         val quality: String? get() = suffix.takeIf { it.isNotBlank() }?.let { Quality.badge(Quality.formatOf(null, "x.$it"), bitRate.toLong(), 0, 0) }
@@ -245,11 +247,18 @@ object Subsonic {
         "${c.url}/rest/$method?" + (if (params.isEmpty()) "" else "$params&") + auth(c)
 
     /** [maxKbps] 0 streams the original file; otherwise the server converts to MP3 at that rate. */
-    fun streamUrl(c: Config, id: String, maxKbps: Int): String =
-        url(c, "stream", "id=${Http.enc(id)}" + if (maxKbps > 0) "&maxBitRate=$maxKbps&format=mp3" else "")
+    /**
+     * [rev]: the file's version, so a file written since (new details, a cover) has a new address: the players' caches keep songs
+     * by address and would otherwise join the start they kept of the old file to the rest of the new one (it broke off).
+     */
+    fun streamUrl(c: Config, id: String, maxKbps: Int, rev: String? = null): String =
+        url(c, "stream", "id=${Http.enc(id)}" + (rev?.let { "&r=${Http.enc(it)}" } ?: "") + if (maxKbps > 0) "&maxBitRate=$maxKbps&format=mp3" else "")
+
+    /** The file version in a stream address ([streamUrl]'s "r"), or null. */
+    fun revOf(url: String): String? = Regex("""[?&]r=([^&]+)""").find(url)?.groupValues?.get(1)
 
     /** The original file, unconverted. */
-    fun downloadUrl(c: Config, id: String): String = url(c, "download", "id=${Http.enc(id)}")
+    fun downloadUrl(c: Config, id: String, rev: String? = null): String = url(c, "download", "id=${Http.enc(id)}" + (rev?.let { "&r=${Http.enc(it)}" } ?: ""))
 
     fun coverUrl(c: Config, coverArt: String): String = url(c, "getCoverArt", "id=${Http.enc(coverArt)}&size=600")
 
@@ -334,15 +343,20 @@ object Subsonic {
                 coverFrom = o.str("ondaCoverFrom"),
                 identified = identified(o.optJSONObject("ondaIdentified")),
                 tagless = o.optBoolean("ondaTagless"),
+                rev = o.str("ondaRev") ?: revOfCover(o.str("id"), o.str("coverArt")),
             )
         }
     }
+
+    /** Onda Server 0.1.9–0.1.13: a song's cover link ends in its file's version ("<id>-<8 hex>"). */
+    fun revOfCover(id: String?, coverArt: String?): String? =
+        coverArt?.takeIf { id != null && it.startsWith("$id-") }?.substringAfterLast('-')?.takeIf { it.length == 8 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
 
     /** A song as both apps keep it between starts (their own short keys). */
     fun songJson(s: Song): JSONObject = JSONObject().put("id", s.id).put("title", s.title).put("artist", s.artist).put("album", s.album)
         .put("albumArtist", s.albumArtist).put("track", s.track).put("duration", s.durationSec).put("cover", s.coverArt).put("drive", s.driveId)
         .put("path", s.path).put("suffix", s.suffix).put("kbps", s.bitRate).put("owner", s.owner).put("gain", s.gain).put("peak", s.peak)
-        .put("lyrics", s.lyrics).put("coverFrom", s.coverFrom).put("tagless", s.tagless)
+        .put("lyrics", s.lyrics).put("coverFrom", s.coverFrom).put("tagless", s.tagless).put("rev", s.rev)
         .put("identified", s.identified?.let { i -> if (i.none) JSONObject().put("none", true) else JSONObject().put("title", i.title).put("artist", i.artist).put("album", i.album).put("score", i.score) })
 
     fun songFrom(o: JSONObject): Song = Song(
@@ -351,7 +365,7 @@ object Subsonic {
         o.optString("suffix"), o.optInt("kbps"), o.optString("owner").ifBlank { null },
         gain = o.optDouble("gain").takeIf { o.has("gain") && !it.isNaN() }, peak = o.optDouble("peak").takeIf { o.has("peak") && !it.isNaN() },
         lyrics = o.optBoolean("lyrics"), coverFrom = o.optString("coverFrom").ifBlank { null }, identified = identified(o.optJSONObject("identified")),
-        tagless = o.optBoolean("tagless"),
+        tagless = o.optBoolean("tagless"), rev = o.optString("rev").ifBlank { null } ?: revOfCover(o.optString("id"), o.optString("cover")),
     )
 
     /** "192.168.1.20:4533" -> "http://192.168.1.20:4533"; a pasted web-UI link like ".../app/#/album/x" is trimmed too. */

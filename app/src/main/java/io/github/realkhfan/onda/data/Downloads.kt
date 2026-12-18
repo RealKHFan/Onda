@@ -273,7 +273,7 @@ object Downloads {
             if ("json" in type || "xml" in type || type.startsWith("text/")) throw Permanent("Not audio: $type") // a refusal, never a song
             part.outputStream().use { out -> conn.inputStream.use { it.copyTo(out, 64 * 1024) } }
             if (!part.renameTo(f)) throw IOException("Can't keep the file")
-            Offline.added(id, f)
+            Offline.added(id, f, Subsonic.revOf(item.url))
         } catch (e: Exception) {
             part.delete()
             throw e

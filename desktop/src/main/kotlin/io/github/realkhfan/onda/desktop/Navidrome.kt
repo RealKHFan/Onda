@@ -40,8 +40,11 @@ object Navidrome {
         }
     }
 
+    /** A server song's key in the song cache: its id and its file's version, when the address says it. */
+    fun cacheKey(id: String, uri: String): String = id + (Subsonic.revOf(uri)?.let { "@$it" } ?: "")
+
     fun tracks(songs: List<Subsonic.Song>, cfg: Subsonic.Config?, kbps: Int): List<Track> = if (cfg == null) emptyList() else songs.map { s ->
-        Track(PREFIX + s.id, Subsonic.streamUrl(cfg, s.id, kbps), s.title, s.artist.ifBlank { "Unknown artist" }, s.album.ifBlank { "Unknown album" },
+        Track(PREFIX + s.id, Subsonic.streamUrl(cfg, s.id, kbps, s.rev), s.title, s.artist.ifBlank { "Unknown artist" }, s.album.ifBlank { "Unknown album" },
             s.albumArtist.ifBlank { s.artist.ifBlank { "Unknown artist" } }, s.track, s.durationSec * 1000L, "Music server",
             s.coverArt?.let { Subsonic.coverUrl(cfg, it) })
     }

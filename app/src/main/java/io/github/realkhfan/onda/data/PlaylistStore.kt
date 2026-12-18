@@ -218,9 +218,9 @@ object PlaylistStore {
      * The heart ([HeartTo]): adds [id] to the places [chosen] in Settings that don't have it yet. Returns the note to show and
      * its Undo, or null when Add to playlist should open (nothing chosen, or the song is in all of them already).
      */
-    fun heart(id: String, chosen: List<String>): Pair<String, () -> Unit>? {
+    fun heart(id: String, chosen: List<String>, ownOf: (String) -> String? = { null }): Pair<String, () -> Unit>? {
         val pls = playlists.value.associateBy { it.id }
-        val add = HeartTo.missing(chosen, pls::containsKey) { pid -> if (pid == HeartTo.LIKED) id in liked.value else id in pls.getValue(pid).trackIds }
+        val add = HeartTo.missing(chosen, pls::containsKey) { pid -> holds(if (pid == HeartTo.LIKED) liked.value else pls.getValue(pid).trackIds, id, ownOf) }
         if (add.isEmpty()) return null
         add.forEach { pid -> if (pid == HeartTo.LIKED) toggleLike(id) else addToPlaylist(pid, listOf(id)) }
         return "Added to ${add.joinToString(", ") { if (it == HeartTo.LIKED) "Liked Songs" else pls.getValue(it).name }}" to {
@@ -229,7 +229,14 @@ object PlaylistStore {
     }
 
     /** The heart is filled: liked, or in a playlist the heart adds to. */
-    fun hearted(id: String, chosen: List<String>) = id in liked.value || chosen.any { pid -> playlists.value.any { it.id == pid && id in it.trackIds } }
+    fun hearted(id: String, chosen: List<String>, ownOf: (String) -> String? = { null }) =
+        holds(liked.value, id, ownOf) || chosen.any { pid -> playlists.value.any { it.id == pid && holds(it.trackIds, id, ownOf) } }
+
+    /**
+     * [list] has the song [id]: itself, or an entry shown as it ([ownOf]: a playlist's entry → the song of yours it shows as, such
+     * as a Spotify import's catalog song you have the file of). Else the heart and Add to playlist added it a second time.
+     */
+    fun holds(list: List<String>, id: String, ownOf: (String) -> String?): Boolean = id in list || list.any { ownOf(it) == id }
 
     fun toggleLike(trackId: String) {
         val cur = _liked.value

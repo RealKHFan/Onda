@@ -373,6 +373,14 @@ class Library:
                 d.file = got
                 d.size = os.path.getsize(got)
                 os.replace(got, self._cached_name(s))
+                if s.get("size") and d.size != s["size"]:
+                    # Drive sent another file than the last look listed (changed elsewhere since): its real size from now on,
+                    # and a fresh look so its version and details follow.
+                    self._note(f"{s['rel']} on Drive wasn't the file last listed ({s['size']} bytes, now {d.size}); reading your Drive again",
+                               "scan")
+                    with self._lock:
+                        s["size"] = d.size
+                    self.hub.work(self.owner)
         except Exception as e:  # noqa: BLE001 — any failure ends this download for its listeners
             d.error = e if isinstance(e, Failed) else Failed(str(e))
         finally:

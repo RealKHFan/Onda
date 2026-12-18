@@ -21,6 +21,35 @@ class OfflineTest {
     private val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
     private fun t(id: String) = Track("srv:$id", "", "Song $id", "Dunes", "Sand", "Dunes", 0, 0, "", null)
 
+    @Test fun aKeptSongIsDownloadedAgainWhenItsFileIsWrittenOnTheServer() {
+        var song = ByteArray(4000) { 1 }
+        MockOndaServer("0.1.14").use { s ->
+            s.file = { method, _ -> if (method == "download") song else null }
+            val cfg = Subsonic.Config(s.url, "tim", "t", "s")
+            Offline.load(ctx)
+            Offline.clear(ctx)
+            Prefs.setMobileDownloads(ctx, true)
+            assertNull(Offline.sync(ctx, setOf("srv:a"), listOf(t("a")), cfg, { "aaaaaaaa" }) { "mp3" })
+            runBlocking { Downloads.run(Robolectric.buildService(DownloadService::class.java).create().get()) }
+            assertTrue(Offline.files.value.getValue("a").readBytes().contentEquals(song))
+            // The same version: nothing to do.
+            val asked = s.called("download").size
+            assertNull(Offline.sync(ctx, setOf("srv:a"), listOf(t("a")), cfg, { "aaaaaaaa" }) { "mp3" })
+            runBlocking { Downloads.run(Robolectric.buildService(DownloadService::class.java).create().get()) }
+            assertEquals(asked, s.called("download").size)
+            assertFalse(Offline.stale("a", "aaaaaaaa"))
+            // Written since (new details, a cover): fetched again; the old copy played until then.
+            song = ByteArray(6000) { 2 }
+            assertTrue(Offline.stale("a", "bbbbbbbb"))
+            assertNull(Offline.sync(ctx, setOf("srv:a"), listOf(t("a")), cfg, { "bbbbbbbb" }) { "mp3" })
+            runBlocking { Downloads.run(Robolectric.buildService(DownloadService::class.java).create().get()) }
+            assertTrue(Offline.files.value.getValue("a").readBytes().contentEquals(song))
+            assertFalse(Offline.stale("a", "bbbbbbbb"))
+            assertTrue("kept across a restart", Offline.load(ctx).let { !Offline.stale("a", "bbbbbbbb") && Offline.stale("a", "cccccccc") })
+            Offline.clear(ctx)
+        }
+    }
+
     @Test fun driveSongsOfAKeptListArePlayedFromThePhoneAndGoWhenNotWanted() {
         val song = ByteArray(5000) { (it % 251).toByte() }
         MockOndaServer("0.1.7").use { s ->

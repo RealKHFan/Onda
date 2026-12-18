@@ -17,6 +17,10 @@ import androidx.media3.common.C
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.common.PlaybackException
+import io.github.realkhfan.onda.data.Watchdog
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -45,6 +49,7 @@ class PlaybackService : MediaLibraryService() {
         PreviewResolver.freeSources = { Prefs.freeSearch(this) to Prefs.jamendoId(this) }
         // Previews queued as "dzpreview:<id>" get a fresh link right before they load.
         // Streams (http/https) go through the playback cache; your files are read directly.
+        PlaybackCache.clearOldOnce(this)
         val cached = CacheDataSource.Factory()
             .setCache(PlaybackCache.get(this))
             .setUpstreamDataSourceFactory(DefaultHttpDataSource.Factory())
@@ -71,10 +76,24 @@ class PlaybackService : MediaLibraryService() {
                 lastId = mediaItem?.mediaId; lastPos = 0; lastDur = 0
                 mediaItem?.mediaId?.let { id -> Resume.at(id).takeIf { it > 0 }?.let { player.seekTo(it) } }
                 levelFor(mediaItem?.mediaId)
+                Effects.check()
                 extendIfEnding(player)
             }
             override fun onAudioSessionIdChanged(audioSessionId: Int) = Effects.attach(audioSessionId)
-            override fun onIsPlayingChanged(isPlaying: Boolean) { if (!isPlaying) remember(player) }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) remember(player) else failedInRow = 0
+            }
+            override fun onPlayerError(error: PlaybackException) = recover(player, error)
+        })
+        // A new audio output (another format, after an error): the loudness boost is looked at again.
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, config: AudioSink.AudioTrackConfig) {
+                Effects.check()
+                if (config.offload) Watchdog.event(this@PlaybackService, "Audio went to the phone's offload path (effects don't apply there) · ${Effects.describe()}")
+            }
+            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+                Watchdog.event(this@PlaybackService, "Audio output error: ${audioSinkError.message} · ${Effects.describe()}")
+            }
         })
         player.addListener(PlayCounter(player) { item -> // counts with the screen closed too
             PlayLog.add(item.mediaId, item.mediaMetadata.artist?.toString().orEmpty(), item.mediaMetadata.title?.toString().orEmpty())
@@ -135,7 +154,8 @@ class PlaybackService : MediaLibraryService() {
                     if (session?.player === remotePlayer) { remotePlayer?.own = ownSongs(); return@collect }
                     if (session?.player !== back || player.mediaItemCount == 0) return@collect
                     val byId = AppData.everyTrack(MusicLibrary.tracks.value, AppData.serverTracks(), Overrides.meta.value).associateBy { it.id }
-                    refreshedItems((0 until player.mediaItemCount).map(player::getMediaItemAt), byId).forEach { (i, item) -> player.replaceMediaItem(i, item) }
+                    refreshedItems((0 until player.mediaItemCount).map(player::getMediaItemAt), byId, player.currentMediaItemIndex)
+                        .forEach { (i, item) -> player.replaceMediaItem(i, item) }
                 }
         }
         scope.launch { while (true) { kotlinx.coroutines.delay(10_000); if (player.isPlaying) reportSoon() } }
@@ -302,6 +322,36 @@ class PlaybackService : MediaLibraryService() {
             lib.firstOrNull { it.id == id }?.let { t -> lib.filter { it.albumKey == t.albumKey }.map { it.id } }.orEmpty()
         }
         Effects.songGainDb = Loudness.gainDb(id, album)
+    }
+
+    /** Songs whose kept copy was dropped after an error, and when (each gets that once in a while, not in a loop). */
+    private val retried = HashMap<String, Long>()
+    /** Songs that failed one after another without any playing in between: after 3 the music stops instead of skipping on. */
+    private var failedInRow = 0
+
+    /**
+     * A song that stopped with an error: its kept copy (which may be broken) is dropped and it's read again from the server, once;
+     * otherwise the next song plays, like Spotify. The loudness boost is made again (it could stay off after an error) and what
+     * happened goes into the freeze and crash report.
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun recover(player: ExoPlayer, e: PlaybackException) {
+        val item = player.currentMediaItem ?: return
+        val uri = item.localConfiguration?.uri?.toString().orEmpty()
+        Effects.attach(player.audioSessionId)
+        val now = System.currentTimeMillis()
+        val retry = uri.startsWith("http") && (retried[item.mediaId] ?: 0L) < now - 10 * 60_000L
+        val skip = !retry && ++failedInRow <= 3 && player.hasNextMediaItem()
+        Watchdog.event(this, "Playback stopped: ${e.errorCodeName} (${e.message}) in \"${item.mediaMetadata.title}\" at ${player.currentPosition / 1000} s · " +
+            (if (retry) "read again from the server" else if (skip) "skipped to the next song" else "stopped") + " · ${Effects.describe()}")
+        if (retry) {
+            retried[item.mediaId] = now
+            runCatching { PlaybackCache.get(this).removeResource(PlaybackCache.key(uri)) }
+            player.prepare() // the same spot, fresh from the server
+        } else if (skip) {
+            player.seekToNextMediaItem()
+            player.prepare()
+        }
     }
 
     private var extending = false

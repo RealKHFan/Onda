@@ -52,12 +52,19 @@ class Limiter:
             self._bad.pop(key, None)
 
 
+def file_rev(s):
+    return hashlib.sha1(str(s.get("rev") or "").encode()).hexdigest()[:8]
+
+
 def subsonic_song(s, owner):
     out = {"id": s["id"], "parent": owner, "isDir": False, "title": s.get("title") or s["rel"], "album": s.get("album") or "",
            "artist": s.get("artist") or "", "displayAlbumArtist": s.get("albumArtist") or s.get("artist") or "",
            "track": s.get("track") or 0, "discNumber": s.get("disc") or 0, "year": s.get("year") or 0, "genre": s.get("genre") or "",
            "size": s.get("size") or 0, "suffix": s.get("suffix") or "", "duration": s.get("duration") or 0,
            "bitRate": s.get("bitRate") or 0, "path": s["rel"], "type": "music", "ondaDriveId": s["uid"],
+           # The file's version (0.1.14): the apps put it in the song's address, so a file written since never mixes with
+           # the old one in their caches.
+           "ondaRev": file_rev(s),
            "contentType": mimetypes.types_map.get("." + (s.get("suffix") or ""), "audio/mpeg")}
     if s.get("cover"):
         # Named with the revision its tags were read from: a picture written into the file is a new link, so the apps' image
@@ -195,7 +202,10 @@ def make_handler(store, hub):
         # ---------- files with byte ranges ----------
 
         def _file(self, lib, s):
-            size = s.get("size") or 0
+            # The file this server has, when it has it whole: its own size, not the one Drive listed (a promise of more or
+            # fewer bytes than the file holds cuts the song short in the player).
+            have = lib.cached(s)
+            size = os.path.getsize(have) if have else s.get("size") or 0
             if not size:
                 size = os.path.getsize(lib.wait_file(s))
             start, end = 0, size - 1
@@ -215,6 +225,7 @@ def make_handler(store, hub):
             self.send_response(206 if rng else 200)
             self.send_header("Content-Type", mimetypes.types_map.get("." + s["suffix"], "application/octet-stream"))
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", f'"{file_rev(s)}"')
             self.send_header("Content-Length", str(end - start + 1))
             if rng:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")

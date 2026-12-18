@@ -21,7 +21,7 @@ object Watchdog {
     private const val STALL_MS = 2_500L
     private const val MEMORY_MB = 1_024L
     private const val PAUSED_MS = 1_500L
-    private const val KEEP = 4
+    private const val KEEP = 8
     private const val MAX_CHARS = 60_000
 
     @Volatile private var started = false
@@ -73,6 +73,17 @@ object Watchdog {
     fun recordedAt(): Long = file?.takeIf { it.isFile }?.lastModified() ?: 0L
 
     fun clear() { file?.delete() }
+
+    /** A playback note (a song that stopped, what was done about it, the volume then): short, no thread lists. */
+    fun event(ctx: Context, what: String) {
+        if (file == null) file = File(ctx.filesDir, "hangs.txt") // the playback service can run without the screen
+        val f = file ?: return
+        val text = "=== ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date())}: $what"
+        runCatching {
+            val old = Regex("(?m)^=== ").split(f.takeIf { it.isFile }?.readText().orEmpty()).filter { it.isNotBlank() }.map { "=== " + it.trimEnd() }
+            f.writeText((old + text).takeLast(KEEP).joinToString("\n\n") + "\n")
+        }
+    }
 
     internal fun note(what: String, everyThread: Boolean) {
         val f = file ?: return

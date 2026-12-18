@@ -39,12 +39,22 @@ fun Track.toMediaItem(): MediaItem =
  * Queue items whose song now has other details or another cover than when it was queued (an edit here, or one synced from your
  * PC; a picture written into a Drive file): index to the item with them. The audio stays the same, so a playing song goes on.
  */
-fun refreshedItems(items: List<MediaItem>, byId: Map<String, Track>): List<Pair<Int, MediaItem>> = items.mapIndexedNotNull { i, item ->
+/**
+ * A new round of the list: from its last song back to the first, by itself or by Next (repeat all). Previous from the first song
+ * to the last isn't one. [count]: songs in the queue when it happened.
+ */
+internal fun looped(prev: Int, now: Int, count: Int, auto: Boolean): Boolean = now < prev && (auto || (now == 0 && prev >= count - 1))
+
+fun refreshedItems(items: List<MediaItem>, byId: Map<String, Track>, current: Int = -1): List<Pair<Int, MediaItem>> = items.mapIndexedNotNull { i, item ->
     val t = byId[item.mediaId] ?: return@mapIndexedNotNull null
     val md = item.mediaMetadata
     val art = t.artUri?.let { Uri.parse(it) }
-    if (md.title?.toString() == t.title && md.artist?.toString() == t.artist && md.albumTitle?.toString() == t.album && md.artworkUri == art) null
-    else i to item.buildUpon().setMediaMetadata(md.buildUpon().setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).setArtworkUri(art).build()).build()
+    // A song still to come follows its file's new address (a file written since, a copy kept offline); the one playing keeps
+    // its own, so it plays on.
+    val uri = t.uri.takeIf { i != current && it.isNotBlank() && item.localConfiguration?.uri?.toString().let { u -> u != null && u != it && u.startsWith("http") } }
+    if (uri == null && md.title?.toString() == t.title && md.artist?.toString() == t.artist && md.albumTitle?.toString() == t.album && md.artworkUri == art) null
+    else i to item.buildUpon().apply { if (uri != null) setUri(uri) }
+        .setMediaMetadata(md.buildUpon().setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).setArtworkUri(art).build()).build()
 }
 
 /** A 30-second catalog preview. Its id is the source-prefixed key, so it never collides with a local file. */
@@ -161,14 +171,16 @@ class PlayerState(val controller: MediaController) {
                 val prev = lastIndex
                 val auto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                 if (auto) SleepTimer.songEnded(this@PlayerState)
+                // A new round of the list (repeat all): the last song ended, or Next was pressed on it. Both go the same way.
+                val looped = looped(prev, now, controller.mediaItemCount, auto)
                 // A queued song that finished (or was skipped past) leaves the queue, like Spotify.
                 // Otherwise it would come round again on every repeat of the playlist.
-                if ((auto || now > prev) && prev != now && prev in 0 until controller.mediaItemCount &&
+                if ((auto || now > prev || looped) && prev != now && prev in 0 until controller.mediaItemCount &&
                     controller.getMediaItemAt(prev).isQueued
                 ) {
                     controller.removeMediaItem(prev)
                 }
-                if (auto && now < prev && shuffle && !Remote.on.value) Shuffle.rebuildUpcoming(controller) // reshuffle after each full loop
+                if (looped && shuffle && !Remote.on.value) Shuffle.rebuildUpcoming(controller) // reshuffle after each full loop
                 refresh()
             }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) refresh() } // the length is known now

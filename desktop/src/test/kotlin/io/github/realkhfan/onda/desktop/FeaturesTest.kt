@@ -229,6 +229,29 @@ class FeaturesTest {
         assertEquals(androidx.compose.ui.unit.IntOffset(176, 452), at(420, 200)) // no room on the right: left of the menu
     }
 
+    @Test fun aSpotifyEntryShownAsYourSongCountsAsItInTheHeartAndThePicker() {
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        val mine = t("file:/tmp/onda-test/tides.mp3", "Tides", "Lumen Trio")
+        val entry = io.github.realkhfan.onda.core.RemoteTrack(737373, "Tides", "Lumen Trio", "Meadows", null, null, 200) // from the import
+        onUi { s.local = listOf(mine); s.remember(entry) }
+        val id = onUi { s.createPlaylist("Imported", listOf(entry.key)) }
+        try {
+            val pl = { s.collection.playlists.first { it.id == id } }
+            assertEquals(mine.id, onUi { s.trackFor(entry.key) }?.id) // shown as your file
+            assertTrue(onUi { s.holds(pl().trackIds, mine.id) }) // so ticked, and the heart doesn't add it again
+            assertEquals(listOf(entry.key), onUi { s.formsIn(pl().trackIds, mine.id) }) // unticking removes this entry
+            assertFalse(onUi { s.holds(pl().trackIds, "file:/tmp/onda-test/other.mp3") })
+        } finally {
+            onUi { s.deletePlaylist(id) }
+        }
+        // A server song's address and cache key carry its file's version: a written file is fetched again.
+        val cfg = io.github.realkhfan.onda.data.Subsonic.Config("http://10.0.0.2:4747", "tim", "s4lt", "tok")
+        val song = io.github.realkhfan.onda.data.Subsonic.Song("s1", "Glass", "Dunes", "Singles", "Dunes", 1, 200, null, rev = "1a2b3c4d")
+        val track = Navidrome.tracks(listOf(song), cfg, 0).single()
+        assertEquals("srv:s1@1a2b3c4d", Navidrome.cacheKey(track.id, track.uri))
+        assertEquals("srv:s1", Navidrome.cacheKey(track.id, io.github.realkhfan.onda.data.Subsonic.streamUrl(cfg, "s1", 0)))
+    }
+
     @Test fun aPlaylistsPreviewsComeLastAndYourSongsDragAmongThemselves() {
         // Like the phone: songs you don't own after yours, each part in its own order.
         assertEquals(listOf("a", "b", "c", "p1", "p2"), previewsAtTheEnd(listOf("a", "p1", "b", "p2", "c")) { it.startsWith("p") })

@@ -349,7 +349,7 @@ object Server {
         return songs.map { s ->
             Track(
                 id = PREFIX + s.id,
-                uri = Offline.uriFor(s.id) ?: Subsonic.streamUrl(cfg, s.id, kbps), // kept on the phone: plays from there, also offline
+                uri = Offline.uriFor(s.id) ?: Subsonic.streamUrl(cfg, s.id, kbps, s.rev), // kept on the phone: plays from there, also offline
                 title = s.title,
                 artist = s.artist.ifBlank { "Unknown artist" },
                 album = s.album.ifBlank { "Unknown album" },
