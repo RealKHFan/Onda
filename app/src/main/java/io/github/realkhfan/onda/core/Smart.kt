@@ -91,7 +91,7 @@ object Smart {
     /** A group's key for [possibleDuplicates]' "not the same": its songs, in any order (a new copy makes a new group). */
     fun groupKey(g: List<Track>): String = g.map { it.id }.sorted().joinToString("\n")
 
-    private val braces = Regex("""\{[^}]*}""")
+    private val braces = Regex("""\{[^\}]*\}""") // Android's regex (ICU) refuses a bare "}"; Java's doesn't
 
     /**
      * [songKey] loosened: the title up to its first bracket or brace (what follows is notes, often more than one: "Lullaby (uet
