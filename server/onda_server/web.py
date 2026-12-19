@@ -309,7 +309,7 @@ def make_handler(store, hub):
             if method in ("startScan", "getScanStatus"):
                 # Your own Drive folders: listed again now (new songs show by name; details follow in the background).
                 if method == "startScan":
-                    hub.work(user)
+                    hub.work(user, fresh=True)  # you asked: also renames made in Proton's own apps
                 lib = hub.library(user)
                 stats = lib.stats()
                 return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": stats["songs"], "ondaIndexing": stats["indexing"],
@@ -516,7 +516,7 @@ def make_handler(store, hub):
                 hub.work(me)
                 return self._send(200, self._me(me, user))
             if path == "scan" and m == "POST":
-                hub.work(me)
+                hub.work(me, fresh=True)
                 return self._send(200, {})
             if path.startswith("devices/") and m == "DELETE":
                 store.drop_device(me, path[8:])

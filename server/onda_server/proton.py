@@ -5,6 +5,7 @@ password store (its documented "pass" option: encrypted with a GnuPG key of that
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -14,6 +15,16 @@ import time
 ROOT = "/my-files"
 AUDIO = {"mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "aif", "aiff", "alac", "ape", "wv", "mka", "webm"}
 IMAGES = ("cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png", "front.jpg", "front.png")
+
+
+def literal_path(local_file):
+    """
+    Proton's tool reads a local path with * ? [ or { in it as a pattern (to upload many files at once), so a song named
+    "SawanoHiroyuki[nZk] - INERTIA.m4a" matched nothing ("No paths matched") and its details were never written. Each such
+    character (and , ] }) becomes ?, which matches exactly one character: in Onda's own folder of one file, only that file,
+    which the tool then uploads under its real name.
+    """
+    return re.sub(r"[*?\[\]{},]", "?", local_file) if re.search(r"[*?\[{]", local_file) else local_file
 
 
 class Failed(Exception):
@@ -63,6 +74,18 @@ class Session:
         self.sign_in_url = None
         self.sign_in_state = "idle"  # idle, waiting, done, failed
         self._sign_in = None
+
+    def forget_names(self):
+        """
+        Proton's tool keeps the names of the files it has seen and only learns of a rename made elsewhere (Proton's own apps, your
+        PC) from Drive's events, so a list can show a file under its old name. Its names are dropped (never its keys: those are a
+        separate file) and read again from Drive at the next list.
+        """
+        for end in ("", "-wal", "-shm"):
+            try:
+                os.remove(os.path.join(self.base, "proton", "cache-entities.sqlite" + end))
+            except OSError:
+                pass
 
     # ---------- the user's own password store ----------
 
@@ -159,8 +182,8 @@ class Session:
 
     def upload(self, local_file, parent):
         """Uploads a changed song as a new revision of the one with the same name (Drive keeps the old one)."""
-        self.run("filesystem", "upload", local_file, parent, "--file-conflict-strategy", "create-new-revision", "--skip-thumbnails",
-                 timeout=900)
+        self.run("filesystem", "upload", literal_path(local_file), parent, "--file-conflict-strategy", "create-new-revision",
+                 "--skip-thumbnails", timeout=900)
 
     def rename(self, path, name):
         """Renames a file or folder in place (Drive keeps its id); a name differing only in case goes through a temporary one."""

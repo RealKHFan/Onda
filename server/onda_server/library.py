@@ -585,6 +585,7 @@ class Library:
                     if s is None:
                         continue
                     want = s.get("want")
+                    step = "read"
                     try:
                         if self._needs_file(s):
                             path = self.wait_file(s)
@@ -595,6 +596,7 @@ class Library:
                                     s["gain"] = gain  # None: couldn't be measured (not tried again)
                             missing = self.hub.store.settings(self.owner).get("writeTags", True)
                             if missing or want:
+                                step = "write"
                                 self._write_missing(s, path, info, want, missing)
                         self._lyrics_file(s)
                     except Failed as e:
@@ -606,6 +608,13 @@ class Library:
                             with self._lock:
                                 s.pop("want", None)
                             self._note(f"Couldn't write your details into {s['path']}: {e}", "write")
+                        elif step == "write":
+                            # Read fine, only the missing details couldn't go into the file: kept as read, not downloaded again
+                            # at every pass for the same failure (tried again when the file changes).
+                            self._note(f"Couldn't write the missing details into {s['path']}: {e}", "write")
+                            with self._lock:
+                                s["tagged"] = s["rev"]
+                                self._dirty_drive = True
                         else:
                             self._note(f"Couldn't read {s['path']}: {e}", "scan")
                         continue  # read again next time

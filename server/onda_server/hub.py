@@ -86,8 +86,10 @@ class Hub:
 
     # ---------- scans and tags, in the background ----------
 
-    def work(self, name):
-        """Scan now (stopping a tag pass in progress for it) and read tags after."""
+    def work(self, name, fresh=False):
+        """Scan now (stopping a tag pass in progress for it) and read tags after; [fresh]: with names read again from Drive."""
+        if fresh:
+            self.session(name).forget_names()
         self._wanted.add(name)
         ev = self._interrupt.get(name)
         if ev:

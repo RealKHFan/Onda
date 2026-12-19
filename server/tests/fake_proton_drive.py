@@ -2,6 +2,8 @@
 """A stand-in for Proton's proton-drive tool in tests: "My files" is the folder in ONDA_FAKE_DRIVE; output mimics the tool's JSON."""
 import hashlib
 import json
+import re
+import glob
 import os
 import shutil
 import sys
@@ -98,6 +100,11 @@ def main(args):
                     fail("Download failed: the file didn't match its checksum")
     elif cmd == "upload":
         src, parent = rest[0], local(rest[1])
+        if re.search(r"[*?\[{]", src):  # like the real tool: a local path that looks like a pattern is one
+            found = sorted(glob.glob(src))
+            if not found:
+                fail(f"No paths matched: {src}")
+            src = found[0]
         if not os.path.isdir(parent):
             fail(f"Node not found: {rest[1]}")
         shutil.copyfile(src, os.path.join(parent, os.path.basename(src)))

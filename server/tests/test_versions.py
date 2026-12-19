@@ -42,5 +42,58 @@ class FileVersionTest(Base):
         self.assertTrue(re.fullmatch(r"[0-9a-f]{8}", again["ondaRev"]))
 
 
+    def test_a_name_with_brackets_or_braces_gets_its_details_written(self):
+        # Proton's tool read "[nZk]" in the local path as a pattern: "No paths matched", every pass, details never written.
+        from test_server import mp3
+        name = "SawanoHiroyuki[nZk] - INERTIA {#1 FC}.mp3"
+        mp3(os.path.join(self.drive, "Music", name))
+        self.sign_in_proton("tim")
+        self.call("POST", "/api/folders", {"folders": ["/my-files/Music"]}, self.tim)
+        until(lambda: (lambda l: l["songs"] == 4 and l["withDetails"] == 4 and not l["scanning"] and not l["indexing"])(
+            self.call("GET", "/api/me", None, self.tim)[1]["library"]), 60)
+        self.assertFalse([p["what"] for p in self.hub.problems.items if "No paths matched" in p["what"]])
+        from onda_server import tags
+        info = tags.read(os.path.join(self.drive, "Music", name))
+        self.assertEqual((info["title"], info["artist"]), ("INERTIA {#1 FC}", "SawanoHiroyuki[nZk]"), "written into the file itself")
+        self.assertEqual(sorted(n for n in os.listdir(os.path.join(self.drive, "Music")) if n.endswith(".mp3")),
+                         ["Band - Tagged.mp3", "Plain - No Cover.mp3", name], "under its own name, no second file")
+
+    def test_a_file_whose_missing_details_cant_be_written_keeps_what_was_read_and_isnt_fetched_again(self):
+        from onda_server import proton
+        real = proton.Session.upload
+
+        def refuse(self, local_file, parent):
+            raise proton.Failed("Upload refused")
+        proton.Session.upload = refuse
+        try:
+            self.sign_in_proton("tim")
+            self.call("POST", "/api/folders", {"folders": ["/my-files/Music"]}, self.tim)
+            until(lambda: (lambda l: l["songs"] == 3 and not l["scanning"] and not l["indexing"])(
+                self.call("GET", "/api/me", None, self.tim)[1]["library"]), 60)
+        finally:
+            proton.Session.upload = real
+        lib = self.hub.library("tim")
+        plain = next(s for s in lib.list() if s["path"].endswith("Plain - No Cover.mp3"))
+        self.assertEqual(plain["title"], "No Cover", "what was read (here: its name) is kept")
+        self.assertFalse(lib._needs_file(plain), "not downloaded again at every pass for the same failure")
+        self.assertIn("Couldn't write the missing details into", " ".join(p["what"] for p in self.hub.problems.items))
+
+    def test_checking_now_reads_names_fresh_and_keeps_the_keys(self):
+        self.read_library()
+        base = os.path.join(self.hub.session("tim").base, "proton")
+        os.makedirs(base, exist_ok=True)
+        for f in ("cache-entities.sqlite", "cache-entities.sqlite-wal", "cache-crypto.sqlite"):
+            open(os.path.join(base, f), "w").close()
+        self.sub("startScan", "tim", "secret pass")
+        self.assertEqual(sorted(os.listdir(base)), ["cache-crypto.sqlite"] + sorted(n for n in os.listdir(base) if n.startswith("fake")))
+
+    def test_only_a_path_that_reads_as_a_pattern_is_changed(self):
+        from onda_server.proton import literal_path
+        self.assertEqual(literal_path("/cache/tim/.tag-x/Plain - Song (Remix).m4a"), "/cache/tim/.tag-x/Plain - Song (Remix).m4a")
+        self.assertEqual(literal_path("/cache/tim/.tag-x/Odd ] name, ok.m4a"), "/cache/tim/.tag-x/Odd ] name, ok.m4a")
+        self.assertEqual(literal_path("/c/.tag-x/Camellia - [e-].m4a"), "/c/.tag-x/Camellia - ?e-?.m4a")
+        self.assertEqual(literal_path("/c/.tag-x/Why? {a,b}*.m4a"), "/c/.tag-x/Why? ?a?b??.m4a")
+
+
 if __name__ == "__main__":
     unittest.main()
