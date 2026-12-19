@@ -81,6 +81,16 @@ class AppState(private val scope: CoroutineScope) {
     /** When you last looked at the Server problems page (ms): newer ones get the badge. */
     var problemsSeen by mutableStateOf(runCatching { problemsSeenFile.readText().trim().toLong() }.getOrDefault(0L)); private set
 
+    private val notSameFile = java.io.File(Store.data, "not-duplicates.json")
+    /** Possible duplicates you said aren't the same ([io.github.realkhfan.onda.core.Smart.groupKey]s), on this PC. */
+    var notSame by mutableStateOf(runCatching { org.json.JSONArray(notSameFile.readText()).let { a -> (0 until a.length()).map(a::getString).toSet() } }
+        .getOrDefault(emptySet())); private set
+
+    fun setNotSame(key: String, notSameNow: Boolean) {
+        notSame = if (notSameNow) notSame + key else notSame - key
+        runCatching { Store.data.mkdirs(); notSameFile.writeText(org.json.JSONArray(notSame.toList()).toString()) }
+    }
+
     /** Reads the list again ([clear]: cleared first); false when the server can't be asked. */
     suspend fun loadProblems(clear: Boolean = false): Boolean {
         val cfg = settings.server ?: return false

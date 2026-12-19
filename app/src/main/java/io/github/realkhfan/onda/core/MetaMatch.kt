@@ -16,6 +16,9 @@ object MetaMatch {
     // "17. Song", "03 - Song", "1) Song": a track number left in the title by a rip; "1-800…" and "99 Problems" stay.
     private val trackNo = Regex("""^\s*\d{1,3}\s*(?:[.)]|\s-)\s+""")
 
+    /** A title without its version words ("Song - Slowed" → "Song - "), for telling apart ways of writing the same version. */
+    fun withoutVersions(title: String): String = title.replace(versionWords, " ")
+
     /** The version words of a title ("slowed", "remix", …): another set means another recording. */
     fun versionOf(title: String): Set<String> =
         versionWords.findAll(title).map { it.value.lowercase().replace(" ", "") }.toSet()

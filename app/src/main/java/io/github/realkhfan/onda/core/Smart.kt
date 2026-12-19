@@ -75,6 +75,38 @@ object Smart {
     fun duplicates(library: List<Track>): List<List<Track>> =
         library.groupBy(::songKey).values.flatMap(::sameLength).filter { it.size > 1 }.sortedBy { it[0].title.lowercase() }
 
+    /**
+     * Songs that may be the same though [duplicates] keeps them apart: a version written another way ("Song - Slowed" and
+     * "Song (Slowed)"), another note in brackets or braces ("[SHE WILL] 1st FC", "{#1 725pp}"), or lengths up to 10 s apart.
+     * Different version words ("Slowed" vs "Super Slowed") still keep songs apart. A group that's only one of [duplicates]' own
+     * isn't shown again, nor one you said isn't the same ([notSame], [groupKey]s).
+     */
+    fun possibleDuplicates(library: List<Track>, notSame: Set<String> = emptySet()): List<List<Track>> {
+        val sure = duplicates(library).map { g -> g.mapTo(HashSet()) { it.id } }
+        return library.groupBy(::looseKey).values.flatMap { sameLength(it, 10_000) }
+            .filter { g -> g.size > 1 && groupKey(g) !in notSame && sure.none { s -> g.all { it.id in s } } }
+            .sortedBy { it[0].title.lowercase() }
+    }
+
+    /** A group's key for [possibleDuplicates]' "not the same": its songs, in any order (a new copy makes a new group). */
+    fun groupKey(g: List<Track>): String = g.map { it.id }.sorted().joinToString("\n")
+
+    private val braces = Regex("""\{[^}]*}""")
+
+    /**
+     * [songKey] loosened: the title up to its first bracket or brace (what follows is notes, often more than one: "Lullaby (uet
+     * Remix) [SHE WILL] 1st +HD FC"), without video words or the way versions are written; the version words themselves stay.
+     */
+    fun looseKey(t: Track): String {
+        val head = t.title.substringBefore('(').substringBefore('[').substringBefore('{')
+        val title = if (Match.norm(head).isBlank()) t.title.replace(braces, " ") else head // "[e-]": the brackets are the title
+        return Match.norm(t.artist) + "|" + Match.norm(MetaMatch.withoutVersions(title).replace(harmless, " ")) + "|" +
+            MetaMatch.versionOf(t.title).sorted() + stronger.findAll(t.title).map { it.value.lowercase().replace(" ", "") }.toList().sorted()
+    }
+
+    // "Super Slowed" is another take than "Slowed" (the version words alone don't tell them apart).
+    private val stronger = Regex("""\b(super|ultra|extra|hyper|very)\s+(slowed|sped|speed|reverb)""", RegexOption.IGNORE_CASE)
+
     /** Which song this is, for [duplicates]: artist, title, bracket note and version words (the length is checked apart). */
     fun songKey(t: Track): String = Match.norm(t.artist) + "|" + Match.norm(t.title) + "|" + note(t.title) + "|" + MetaMatch.versionOf(t.title).sorted()
 
@@ -92,15 +124,15 @@ object Smart {
         .map { Match.norm(it.replace(harmless, " ")) }.filter { it.isNotEmpty() }.sorted().joinToString("+")
 
     /**
-     * Splits songs into runs whose lengths are within 3 s of the run's shortest. A song of unknown length joins only when all the
+     * Splits songs into runs whose lengths are within [within] (3 s) of the run's shortest. A song of unknown length joins only when all the
      * others are one length (it can't be told apart otherwise); several of unknown length stay together.
      */
-    private fun sameLength(songs: List<Track>): List<List<Track>> {
+    private fun sameLength(songs: List<Track>, within: Long = 3_000): List<List<Track>> {
         val (known, unknown) = songs.partition { it.durationMs > 0 }
         val runs = mutableListOf<MutableList<Track>>()
         for (t in known.sortedBy { it.durationMs }) {
             val run = runs.lastOrNull()
-            if (run != null && t.durationMs - run.first().durationMs <= 3_000) run += t else runs += mutableListOf(t)
+            if (run != null && t.durationMs - run.first().durationMs <= within) run += t else runs += mutableListOf(t)
         }
         if (unknown.isNotEmpty()) { if (runs.size == 1) runs[0] += unknown else runs += unknown.toMutableList() }
         return runs

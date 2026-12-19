@@ -229,6 +229,22 @@ class FeaturesTest {
         assertEquals(androidx.compose.ui.unit.IntOffset(176, 452), at(420, 200)) // no room on the right: left of the menu
     }
 
+    @Test fun notTheSameIsKeptOnThisPc() {
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        val a = t("file:/tmp/onda-test/cala-dash.mp3", "CALA BONITA - Slowed", "DJ Samir")
+        val b = t("file:/tmp/onda-test/cala-bracket.mp3", "CALA BONITA (Slowed)", "DJ Samir")
+        val key = io.github.realkhfan.onda.core.Smart.groupKey(listOf(a, b))
+        try {
+            onUi { s.local = listOf(a, b) }
+            assertEquals(1, onUi { io.github.realkhfan.onda.core.Smart.possibleDuplicates(s.library, s.notSame) }.size)
+            onUi { s.setNotSame(key, true) }
+            assertEquals(0, onUi { io.github.realkhfan.onda.core.Smart.possibleDuplicates(s.library, s.notSame) }.size)
+            assertTrue(key in onUi { AppState(CoroutineScope(ui)) }.notSame, "kept for the next start")
+        } finally {
+            onUi { s.setNotSame(key, false) }
+        }
+    }
+
     @Test fun aSpotifyEntryShownAsYourSongCountsAsItInTheHeartAndThePicker() {
         val s = onUi { AppState(CoroutineScope(ui)) }
         val mine = t("file:/tmp/onda-test/tides.mp3", "Tides", "Lumen Trio")

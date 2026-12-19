@@ -862,11 +862,18 @@ fun OndaApp(player: PlayerState?) {
                         DuplicatesRoute -> {
                             val counts = remember(plays) { plays.groupingBy { it.key }.eachCount() }
                             val onServer = remember(serverSongs) { serverSongs.associateBy { Server.PREFIX + it.id } }
+                            var notSame by remember { mutableStateOf(Prefs.notDuplicates(ctx)) }
                             DuplicatesScreen(remember(tracks) { Smart.duplicates(tracks) }, counts, hiddenSongs.count(UserCollection::isLibraryKey), player?.currentId,
                                 onBack = { pop() }, onPlay = { player?.play(listOf(it), 0, "Library", "Duplicates") },
                                 onHide = { t -> UserCollection.toggleHidden(t.id); undoable("Hidden: ${t.title}") { UserCollection.toggleHidden(t.id) } },
                                 onShowHidden = { UserCollection.showHiddenSongs() },
-                                serverFile = { t -> onServer[t.id]?.let { Subsonic.where(it, onda) } })
+                                serverFile = { t -> onServer[t.id]?.let { Subsonic.where(it, onda) } },
+                                possible = remember(tracks, notSame) { Smart.possibleDuplicates(tracks, notSame) },
+                                onNotSame = { g ->
+                                    val key = Smart.groupKey(g)
+                                    Prefs.addNotDuplicate(ctx, key); notSame = notSame + key
+                                    undoable("Not the same: ${g[0].title}") { Prefs.removeNotDuplicate(ctx, key); notSame = notSame - key }
+                                })
                         }
                         StatsRoute -> StatsScreen(plays, tracks, { byId[it] }, { name -> artists.firstOrNull { Match.norm(it.name) == Match.norm(name) }?.artUri }, player,
                             onBack = { pop() }, onOpenAlbum = { list, title, artist, art -> push(TracksRoute(title, "Album · $artist", art, list, "Album")) },

@@ -87,6 +87,29 @@ class SuggestTest {
         assertEquals(1, Smart.duplicates(listOf(t("a", "BAIXO (2)", 151), t("b", "BAIXO", 151))).size) // a file's second copy
     }
 
+    @Test fun possibleDuplicatesAreTheOnesWrittenAnotherWay() {
+        fun t(id: String, title: String, sec: Int, artist: String = "DJ Samir") = Track(id, id, title, artist, "B", artist, 0, sec * 1000L, "M", null)
+        fun ids(g: List<List<Track>>) = g.map { l -> l.map { it.id }.sorted() }
+        // The version written another way, another note in brackets or braces, or a few seconds longer: maybe the same.
+        assertEquals(listOf(listOf("bracket", "dash")), ids(Smart.possibleDuplicates(listOf(t("dash", "CALA BONITA - Slowed", 150), t("bracket", "CALA BONITA (Slowed)", 151)))))
+        assertEquals(listOf(listOf("fc", "plain")), ids(Smart.possibleDuplicates(listOf(
+            t("fc", "Lullaby (uet Remix) [SHE WILL] 1st +HD FC 99.91% {#1 725pp FC}", 200, "Hisatomi"), t("plain", "Lullaby (uet Remix)", 201, "Hisatomi")))))
+        assertEquals(listOf(listOf("a", "b")), ids(Smart.possibleDuplicates(listOf(t("a", "TUDU!", 120), t("b", "TUDU!", 127)))))
+        // Not: another version, much longer, another artist, or already a sure duplicate (shown above them).
+        assertEquals(0, Smart.possibleDuplicates(listOf(t("a", "BAIXO (slowed)", 190), t("b", "BAIXO (super slowed)", 191))).size)
+        assertEquals(0, Smart.possibleDuplicates(listOf(t("a", "TUDU!", 120), t("b", "TUDU!", 135))).size)
+        assertEquals(0, Smart.possibleDuplicates(listOf(t("a", "TUDU!", 120), t("b", "TUDU!", 120, "Lekodj"))).size)
+        assertEquals(0, Smart.possibleDuplicates(listOf(t("a", "TUDU!", 120), t("b", "TUDU! (2)", 121))).size)
+        // A sure pair plus a third maybe: one group with all three.
+        assertEquals(listOf(listOf("a", "b", "c")), ids(Smart.possibleDuplicates(listOf(t("a", "TUDU!", 120), t("b", "TUDU!", 121), t("c", "TUDU! [Official Video]", 126)))))
+        // "Not the same" hides the group; a new copy makes a new group, shown again.
+        val pair = listOf(t("x", "MTG AFRICANO - Slowed", 150), t("y", "MTG AFRICANO (Slowed)", 150))
+        val key = Smart.groupKey(pair)
+        assertEquals(key, Smart.groupKey(pair.reversed()))
+        assertEquals(0, Smart.possibleDuplicates(pair, setOf(key)).size)
+        assertEquals(1, Smart.possibleDuplicates(pair + t("z", "MTG AFRICANO [Slowed]", 152), setOf(key)).size)
+    }
+
     @Test fun aSongOfUnknownLengthJoinsOnlyWhenItCantBeWrong() {
         fun t(id: String, sec: Int) = Track(id, id, "BAMBAM", "Ängie", "B", "Ängie", 0, sec * 1000L, "M", null)
         assertEquals(listOf(listOf("a", "b", "x")), Smart.duplicates(listOf(t("a", 180), t("x", 0), t("b", 181))).map { l -> l.map { it.id } })

@@ -3547,14 +3547,33 @@ private fun HistoryPage(ctx: Ctx) {
 private fun DuplicatesPage(ctx: Ctx, back: (() -> Unit)?) {
     val state = ctx.state
     val groups = remember(state.library) { io.github.realkhfan.onda.core.Smart.duplicates(state.library) }
+    // Maybe the same song: the version written another way, another note in brackets, a few seconds longer.
+    val possible = remember(state.library, state.notSame) { io.github.realkhfan.onda.core.Smart.possibleDuplicates(state.library, state.notSame) }
     val onServer = remember(state.serverSongs) { state.serverSongs.associateBy { Navidrome.PREFIX + it.id } }
     val hidden = state.collection.hidden.count { it.startsWith("file:") || it.startsWith(Navidrome.PREFIX) }
     LazyColumn(Modifier.fillMaxSize()) {
         item { Header("Duplicates", "${groups.size} songs are in your library more than once · hiding keeps the file", back = back) }
         if (hidden > 0) item { TextButton(onClick = { state.showHiddenSongs() }, modifier = Modifier.padding(start = 16.dp)) { Text("Show $hidden hidden songs again", color = Accent) } }
         if (groups.isEmpty()) item { Note("No duplicates in your library.") }
-        groups.forEach { g ->
-            item { Section("${g[0].title} — ${g[0].artist}") }
+        val all = groups.map { false to it } + possible.map { true to it }
+        all.forEachIndexed { n, (maybe, g) ->
+            if (maybe && n == groups.size) item {
+                Column(Modifier.padding(24.dp, 24.dp, 24.dp, 0.dp)) {
+                    Text("Possible duplicates · ${possible.size}", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text("Maybe the same song: the version written another way (\"- Slowed\" and \"(Slowed)\"), another note in brackets, or up to " +
+                        "10 s longer. Play them to compare.", color = TextDim, fontSize = 13.sp)
+                }
+            }
+            if (maybe) item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Section("${g[0].title} — ${g[0].artist}") }
+                    TextButton(onClick = {
+                        val key = io.github.realkhfan.onda.core.Smart.groupKey(g)
+                        state.setNotSame(key, true)
+                        ctx.undoable("Not the same: ${g[0].title}") { state.setNotSame(key, false) }
+                    }, modifier = Modifier.padding(end = 16.dp)) { Text("Not the same", color = Accent) }
+                }
+            } else item { Section("${g[0].title} — ${g[0].artist}") }
             items(g) { t ->
                 // Where each copy is, so you can tell them apart: the file, or the server's file with its kind and quality.
                 val where = if (t.id.startsWith("file:")) runCatching { java.io.File(java.net.URI(t.id)).path }.getOrDefault(t.fileName)

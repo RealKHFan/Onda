@@ -153,7 +153,26 @@ internal fun DuplicatesScreen(
     onHide: (Track) -> Unit,
     onShowHidden: () -> Unit,
     serverFile: (Track) -> String? = { null },
+    /** Maybe the same song: written another way, another note, a few seconds longer ([Smart.possibleDuplicates]). */
+    possible: List<List<Track>> = emptyList(),
+    onNotSame: (List<Track>) -> Unit = {},
 ) {
+    @Composable
+    fun Copy(t: Track, onHide: (Track) -> Unit) {
+        // Where each copy is, so you can tell them apart: the file, or the server's file with its kind and quality.
+        val where = if (t.id.startsWith(Server.PREFIX)) serverFile(t) ?: "On your music server" else "${t.folderName}/${t.fileName}".trim('/')
+        Row(Modifier.fillMaxWidth().clickable { onPlay(t) }.padding(start = 16.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Art(t.artUri, 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(t.title, color = if (t.id == currentId) Accent else TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(t.album.ifBlank { null }, if (t.durationMs > 0) mmss(t.durationMs) else null, "${counts[t.id] ?: 0} plays")
+                    .joinToString(" · "), color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(where, color = TextDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            TextButton(onClick = { onHide(t) }) { Text("Hide", color = TextDim) }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         BackTopBar("Duplicates", onBack)
         LazyColumn(Modifier.fillMaxSize()) {
@@ -167,20 +186,23 @@ internal fun DuplicatesScreen(
             if (groups.isEmpty()) item { Text("No duplicates in your library.", color = TextDim, modifier = Modifier.padding(24.dp)) }
             groups.forEach { g ->
                 item { SectionLabel("${g[0].title} — ${g[0].artist}") }
-                items(g, key = { it.id }) { t ->
-                    // Where each copy is, so you can tell them apart: the file, or the server's file with its kind and quality.
-                    val where = if (t.id.startsWith(Server.PREFIX)) serverFile(t) ?: "On your music server" else "${t.folderName}/${t.fileName}".trim('/')
-                    Row(Modifier.fillMaxWidth().clickable { onPlay(t) }.padding(start = 16.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Art(t.artUri, 44.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(t.title, color = if (t.id == currentId) Accent else TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(listOfNotNull(t.album.ifBlank { null }, if (t.durationMs > 0) mmss(t.durationMs) else null, "${counts[t.id] ?: 0} plays")
-                                .joinToString(" · "), color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(where, color = TextDim, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                items(g, key = { it.id }) { t -> Copy(t, onHide) }
+            }
+            if (possible.isNotEmpty()) {
+                item {
+                    Text("Possible duplicates · ${possible.size}", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 18.sp,
+                        modifier = Modifier.padding(16.dp, 24.dp, 16.dp, 2.dp))
+                    Text("Maybe the same song: the version written another way (\"- Slowed\" and \"(Slowed)\"), another note in brackets, " +
+                        "or up to 10 s longer. Play them to compare.", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp))
+                }
+                possible.forEach { g ->
+                    item(key = "possible:" + g.joinToString { it.id }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) { SectionLabel("${g[0].title} — ${g[0].artist}") }
+                            TextButton(onClick = { onNotSame(g) }) { Text("Not the same", color = Accent) }
                         }
-                        TextButton(onClick = { onHide(t) }) { Text("Hide", color = TextDim) }
                     }
+                    items(g, key = { "possible:" + it.id }) { t -> Copy(t, onHide) }
                 }
             }
         }

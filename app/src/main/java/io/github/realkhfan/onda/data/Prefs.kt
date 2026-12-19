@@ -160,6 +160,11 @@ object Prefs {
     fun offlineLists(ctx: Context): Set<String> = p(ctx).getStringSet("offline_lists", emptySet())!!.toSet()
     fun setOfflineLists(ctx: Context, ids: Set<String>) = p(ctx).edit().putStringSet("offline_lists", ids).apply()
 
+    /** Possible duplicates you said aren't the same ([Smart.groupKey]s), on this phone. */
+    fun notDuplicates(ctx: Context): Set<String> = p(ctx).getStringSet("not_duplicates", emptySet())!!.toSet()
+    fun addNotDuplicate(ctx: Context, key: String) = p(ctx).edit().putStringSet("not_duplicates", notDuplicates(ctx) + key).apply()
+    fun removeNotDuplicate(ctx: Context, key: String) = p(ctx).edit().putStringSet("not_duplicates", notDuplicates(ctx) - key).apply()
+
     fun mobileDownloads(ctx: Context): Boolean = p(ctx).getBoolean("mobile_downloads", false)
     fun setMobileDownloads(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("mobile_downloads", on).apply()
 
