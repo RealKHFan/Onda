@@ -336,6 +336,11 @@ class AppState(private val scope: CoroutineScope) {
         REPEAT("On repeat", "What you've played most in the last 30 days"),
     }
 
+    /** Your songs no playlist or Liked Songs holds (a saved catalog song shown as your file counts as it), A–Z; live. */
+    val inNoPlaylist by derivedStateOf {
+        io.github.realkhfan.onda.core.Smart.inNoPlaylist(library, collection.playlists.map { it.trackIds } + listOf(collection.liked)) { trackFor(it)?.id }
+    }
+
     fun smart(kind: Smart): List<Track> {
         val counts = playCounts
         val last = plays.groupBy { it.key }.mapValues { e -> e.value.maxOf { it.atMs } }
@@ -724,10 +729,26 @@ class AppState(private val scope: CoroutineScope) {
     fun moveToFolder(playlistId: String, folderId: String?) =
         change(collection.copy(playlists = collection.playlists.map { if (it.id == playlistId) it.copy(folder = folderId) else it }))
 
-    /** Greyed-out songs (only on your phone) that are in your library now become the songs themselves. */
+    /**
+     * This PC's own Drive copy → Onda Server's copy of the same song (the same file, or the same name as shown): in lists the
+     * server's stands for it, the PC's own is only its fallback when the server can't be reached.
+     */
+    private val serverCopyOf by derivedStateOf {
+        if (!serverIsOnda) return@derivedStateOf emptyMap()
+        val byKey = Overrides.apply(serverTracks, meta).associateBy(io.github.realkhfan.onda.core.Smart::songKey)
+        val only = protonOnlyHere.mapTo(HashSet()) { it.id }
+        serverDrive.entries.associate { (srv, own) -> own to srv } + Overrides.apply(protonTracks, meta)
+            .filter { it.id !in only && it.id !in serverDrive.values }
+            .mapNotNull { t -> byKey[io.github.realkhfan.onda.core.Smart.songKey(t)]?.let { t.id to it.id } }
+    }
+
+    /**
+     * Greyed-out songs (only on your phone) that are in your library now become the songs themselves; entries for this PC's own
+     * Drive copy of a song Onda Server has become the server's (one row for one song: a name from the phone could land on it).
+     */
     fun healMissing() {
-        val ids = (collection.playlists.flatMap { it.trackIds } + collection.liked).filter(LinkSync::isMissing).toSet()
-        val map = LinkSync.heal(ids, library)
+        val listed = (collection.playlists.flatMap { it.trackIds } + collection.liked).toSet()
+        val map = LinkSync.heal(listed.filter(LinkSync::isMissing).toSet(), library) + serverCopyOf.filterKeys { it in listed }
         if (map.isEmpty()) return
         change(collection.copy(playlists = collection.playlists.map { p -> p.copy(trackIds = p.trackIds.map { map[it] ?: it }.distinct()) },
             liked = collection.liked.map { map[it] ?: it }.distinct()))
@@ -1444,11 +1465,22 @@ class AppState(private val scope: CoroutineScope) {
     /** Onda Server is looking through your Drive folders because you asked ([scanServer]). */
     var serverScanning by mutableStateOf(false); private set
 
-    /** Onda Server looks through your Drive folders now, then its list is read again (new songs by name; details follow). */
+    /** "Sync now" (Music server, Proton Drive): the server's list, and this PC's own Drive list, the fallback, looked at now too. */
+    fun syncNow() {
+        if (settings.server != null) sync()
+        lookAtOwnDrive()
+    }
+
+    private fun lookAtOwnDrive() {
+        if (proton.folders.isNotEmpty() && protonSignedIn != false) protonScan(twice = true)
+    }
+
+    /** Onda Server looks through your Drive folders now, then its list is read again (new songs by name; details follow); this PC's own list too. */
     fun scanServer() {
         val cfg = settings.server ?: return
         if (serverScanning) return
         serverScanning = true
+        lookAtOwnDrive()
         scope.launch {
             try {
                 var st = withContext(Dispatchers.IO) { Subsonic.parseScan(Subsonic.unwrap(Http.get(Subsonic.url(cfg, "startScan"), readTimeoutMs = 30_000))) }
@@ -1690,14 +1722,13 @@ class AppState(private val scope: CoroutineScope) {
         saveProton(proton.copy(folders = proton.folders - path, songs = proton.songs.filterNot { it.path.startsWith("$path/") }))
     }
 
-    /** Lists the songs in your Drive folders again (names only; nothing is downloaded). */
-    /** Lists this PC's Drive folders again; [fresh] (Look for new songs) also makes Proton's tool forget the names it kept. */
-    fun protonScan(fresh: Boolean = false) = launch {
+    /** Lists this PC's Drive folders again (names only; nothing is downloaded); [twice] (you asked): renames made elsewhere show now. */
+    fun protonScan(twice: Boolean = false) = launch {
         val cli = protonCli ?: return@launch
         if (protonBusy || proton.folders.isEmpty()) return@launch
         protonBusy = true
         try {
-            withContext(Dispatchers.IO) { runCatching { if (fresh) Proton.forgetNames(); Proton.scan(cli, proton.folders) } }
+            withContext(Dispatchers.IO) { runCatching { Proton.scan(cli, proton.folders, twice = twice) } }
                 .onSuccess { songs -> saveProton(proton.copy(songs = songs, scanned = System.currentTimeMillis())); protonSignedIn = true; protonProblem = null }
                 .onFailure(::protonFailed)
         } finally { protonBusy = false }

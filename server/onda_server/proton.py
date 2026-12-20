@@ -75,18 +75,6 @@ class Session:
         self.sign_in_state = "idle"  # idle, waiting, done, failed
         self._sign_in = None
 
-    def forget_names(self):
-        """
-        Proton's tool keeps the names of the files it has seen and only learns of a rename made elsewhere (Proton's own apps, your
-        PC) from Drive's events, so a list can show a file under its old name. Its names are dropped (never its keys: those are a
-        separate file) and read again from Drive at the next list.
-        """
-        for end in ("", "-wal", "-shm"):
-            try:
-                os.remove(os.path.join(self.base, "proton", "cache-entities.sqlite" + end))
-            except OSError:
-                pass
-
     # ---------- the user's own password store ----------
 
     def _start(self):
@@ -146,7 +134,8 @@ class Session:
         return out.decode(errors="replace")
 
     def list(self, path):
-        return parse_list(self.run("filesystem", "list", path))
+        # Long: from its kept names it takes seconds, but its first look (or one Drive asks to redo) reads every name again.
+        return parse_list(self.run("filesystem", "list", path, timeout=600))
 
     def signed_in(self):
         """True or False; raises Failed when Drive can't be reached for another reason."""

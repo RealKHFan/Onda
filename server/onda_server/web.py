@@ -309,7 +309,7 @@ def make_handler(store, hub):
             if method in ("startScan", "getScanStatus"):
                 # Your own Drive folders: listed again now (new songs show by name; details follow in the background).
                 if method == "startScan":
-                    hub.work(user, fresh=True)  # you asked: also renames made in Proton's own apps
+                    hub.work(user, fresh=True)  # you asked: renames made in Proton's own apps show now, not one look later
                 lib = hub.library(user)
                 stats = lib.stats()
                 return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": stats["songs"], "ondaIndexing": stats["indexing"],

@@ -453,8 +453,10 @@ object LinkSync {
          */
         val learned = HashMap<String, Song>()
         private val byId = (raw + library).associateBy { it.id }
-        // A file you have beats the same song on your server.
-        private val byName = (library + raw).sortedBy { if (it.uri.startsWith("http")) 1 else 0 }.groupBy { idOf(it.artist, it.title) }
+        // A file you have beats the same song on your server, which beats the PC's own Drive copy ("proton:", only its fallback
+        // when Onda Server has the file: a name landing there made a second, greyed row of the same song in lists).
+        private val byName = (library + raw).sortedBy { if (it.id.startsWith("proton:")) 2 else if (it.uri.startsWith("http")) 1 else 0 }
+            .groupBy { idOf(it.artist, it.title) }
 
         fun song(id: String): Song? {
             if (id.startsWith(PLACEHOLDER)) return id.removePrefix(PLACEHOLDER).split('\u001F').takeIf { it.size == 2 }?.let { Song(null, it[1], it[0]) }

@@ -147,4 +147,15 @@ class LinkSyncPictureTest {
         assertEquals("jpg", LinkSync.pictureType(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())))
         assertNull(LinkSync.pictureType("not a picture".toByteArray()))
     }
+
+    /** A song arriving by name lands on your file, else the server's copy; the PC's own Drive copy only when nothing else has it. */
+    @Test fun aNameLandsOnTheServersCopyBeforeThePcsOwnDriveCopy() {
+        val own = Track("proton:v~3", "proton:v~3", "Glass", "Dunes", "", "Dunes", 0, 0, "Proton Drive", null, "Dunes - Glass.mp3")
+        val server = Track("srv:s3", "http://pi:4747/rest/stream?id=s3", "Glass", "Dunes", "A", "Dunes", 1, 200_000, "S", null, "")
+        val file = Track("content://3", "content://3", "Glass", "Dunes", "A", "Dunes", 1, 200_000, "M", null, "glass.flac")
+        val glass = LinkSync.Song(null, "Glass", "Dunes")
+        assertEquals("srv:s3", LinkSync.Library(listOf(own, server), listOf(own, server), emptyMap()).id(glass))
+        assertEquals("content://3", LinkSync.Library(listOf(own, server, file), listOf(own, server, file), emptyMap()).id(glass))
+        assertEquals("proton:v~3", LinkSync.Library(listOf(own), listOf(own), emptyMap()).id(glass))
+    }
 }

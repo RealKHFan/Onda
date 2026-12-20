@@ -86,7 +86,7 @@ fun main(args: Array<String>) {
                 .collectLatest { f -> delay(3000); if (Link.on) Link.changed(f) }
         }
         // Greyed-out songs (only on your phone) that are here now become the songs themselves.
-        LaunchedEffect(state.library) { state.healMissing() }
+        LaunchedEffect(state.library, state.collection) { state.healMissing() } // changes only when something heals: no loop
         val mpris = remember { arrayOfNulls<Mpris>(1) }
         val appIcon = remember {
             androidx.compose.ui.graphics.painter.BitmapPainter(org.jetbrains.skia.Image.makeFromEncoded(

@@ -91,6 +91,16 @@ object Smart {
     /** A group's key for [possibleDuplicates]' "not the same": its songs, in any order (a new copy makes a new group). */
     fun groupKey(g: List<Track>): String = g.map { it.id }.sorted().joinToString("\n")
 
+    /**
+     * Your songs that none of [lists] (your playlists and Liked Songs) holds, A–Z. [ownOf]: a list's entry → the song of yours it
+     * shows as (a Spotify import's catalog song you have the file of), so it counts as held, as the heart and Add to playlist see it.
+     */
+    fun inNoPlaylist(library: List<Track>, lists: List<List<String>>, ownOf: (String) -> String?): List<Track> {
+        val held = HashSet<String>()
+        for (l in lists) for (e in l) { held += e; ownOf(e)?.let(held::add) }
+        return library.filter { it.id !in held }.sortedBy { it.title.lowercase() }
+    }
+
     private val braces = Regex("""\{[^\}]*\}""") // Android's regex (ICU) refuses a bare "}"; Java's doesn't
 
     /**

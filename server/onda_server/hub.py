@@ -20,7 +20,7 @@ class Hub:
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
-        self._busy, self._wanted = set(), set()
+        self._busy, self._wanted, self._twice = set(), set(), set()
         self._interrupt = {}
         self.problems = Problems(data)
 
@@ -87,9 +87,9 @@ class Hub:
     # ---------- scans and tags, in the background ----------
 
     def work(self, name, fresh=False):
-        """Scan now (stopping a tag pass in progress for it) and read tags after; [fresh]: with names read again from Drive."""
+        """Scan now (stopping a tag pass in progress for it) and read tags after; [fresh]: you asked, so renames made elsewhere show."""
         if fresh:
-            self.session(name).forget_names()
+            self._twice.add(name)
         self._wanted.add(name)
         ev = self._interrupt.get(name)
         if ev:
@@ -121,7 +121,9 @@ class Hub:
                 lib.scanning = True  # before it stops being wanted: an app asking how the scan goes never sees a gap
                 self._wanted.discard(name)
                 try:
-                    lib.scan()
+                    twice = name in self._twice
+                    self._twice.discard(name)
+                    lib.scan(twice)
                     stop = self._interrupt[name] = threading.Event()
                     lib.index(stop)
                 except Failed as e:

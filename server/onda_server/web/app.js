@@ -172,7 +172,7 @@ function library(me) {
       try { await api("me", { writeTags: e.target.checked }); } catch (x) { alert(x.message); }
     } }), "Write missing details (title, artist, album, cover) into the song files on Drive"),
     el("p", { class: "dim small" }, "Drive keeps the previous version of each changed file. All details also go to Onda/onda-library.json in your Drive."),
-    el("div", { class: "actions" }, el("button", { class: "quiet", disabled: !!doing, onclick: async () => { await api("scan", {}); refresh(); } }, "Look for new songs now")));
+    el("div", { class: "actions" }, el("button", { class: "quiet", disabled: !!doing, onclick: async () => { await api("scan", {}); refresh(); } }, "Check Proton Drive now")));
 }
 
 function apps(me) {

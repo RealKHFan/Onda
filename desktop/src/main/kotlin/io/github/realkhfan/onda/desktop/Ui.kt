@@ -176,6 +176,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.rounded.Folder
@@ -276,6 +277,8 @@ private sealed interface View {
     data class ArtistMix(val name: String) : View
     data object Smart : View
     data class SmartList(val kind: AppState.Smart) : View
+    /** Your songs in none of your playlists or Liked Songs. */
+    data object NoPlaylist : View
     data object NowPlaying : View
     data object History : View
     data object Duplicates : View
@@ -377,6 +380,8 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         is View.ArtistMix -> ArtistMixPage(ctx, v.name, back)
                         View.Smart -> SmartPage(ctx)
                         is View.SmartList -> SongList(ctx, v.kind.title, v.kind.about, state.smart(v.kind), back = back, mosaic = true)
+                        View.NoPlaylist -> SongList(ctx, "Not in a playlist", "${state.inNoPlaylist.size} of your songs are in none of your playlists or Liked Songs",
+                            state.inNoPlaylist, back = back, mosaic = true)
                         View.NowPlaying -> NowPlayingPage(ctx, back)
                         View.History -> HistoryPage(ctx)
                         View.Duplicates -> DuplicatesPage(ctx, back)
@@ -983,8 +988,8 @@ private fun ProtonSettings(ctx: Ctx) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { browsing = true }, enabled = state.protonSignedIn == true) { Text("Add a Drive folder") }
-                    OutlinedButton(onClick = { state.protonScan(fresh = true) }, enabled = !state.protonBusy && p.folders.isNotEmpty()) {
-                        Text(if (state.protonBusy) "Looking for songs…" else "Look for new songs")
+                    OutlinedButton(onClick = { state.syncNow() }, enabled = !state.protonBusy && p.folders.isNotEmpty()) {
+                        Text(if (state.protonBusy) "Syncing…" else "Sync now")
                     }
                     TextButton(onClick = { state.protonSignOut() }) { Text("Sign out", color = TextDim) }
                 }
@@ -1029,7 +1034,7 @@ private fun ProtonFolderDialog(state: AppState, onPick: (String) -> Unit, onClos
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel", color = TextDim) } })
 }
 
-/** The Proton Drive page's buttons: look for new songs, and why its songs are greyed out when they are. */
+/** The Proton Drive page's buttons: check Drive now, and why its songs are greyed out when they are. */
 @Composable
 private fun ProtonStatus(ctx: Ctx) {
     val state = ctx.state
@@ -1042,7 +1047,7 @@ private fun ProtonStatus(ctx: Ctx) {
     val busy = state.protonBusy || (state.serverIsOnda && (state.syncing || state.serverScanning))
     // With Onda Server: it looks through your Drive now (not only at its next round), then its list is read again.
     Tip(if (busy) "Looking through Proton Drive…" else "Check Proton Drive for new songs") {
-        IconButton(onClick = { if (state.canScanAndRename) state.scanServer() else if (state.serverIsOnda) state.sync(); if (own) state.protonScan() }, enabled = !busy) {
+        IconButton(onClick = { if (state.canScanAndRename) state.scanServer() else state.syncNow() }, enabled = !busy) {
             Icon(Icons.Rounded.Refresh, "Check Proton Drive for new songs", tint = TextDim)
         }
     }
@@ -1236,6 +1241,7 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
             if (state.proton.folders.isNotEmpty() || state.serverIsOnda) Entry(View.Proton, "Proton Drive", Icons.Rounded.Cloud)
             Spacer(Modifier.height(8.dp))
             Entry(View.Smart, "Smart playlists", Icons.Rounded.AutoAwesome)
+            Entry(View.NoPlaylist, "Not in a playlist", Icons.Rounded.Inbox)
             Entry(View.Want, "Want to listen", Icons.Rounded.Bookmark)
             // Pinned playlists first (newest pin on top), then the rest; right-click to pin or unpin.
             val pins = state.settings.pinned
@@ -1921,7 +1927,7 @@ internal fun MusicServerSettings(state: AppState, openProblems: () -> Unit = {})
                 if (state.serverIsOnda) "" else ", ${state.serverPlaylists.size} playlists", color = TextMain)
             state.serverNote?.let { Text(it, color = TextDim) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { state.sync() }, enabled = !state.syncing) { Text("Sync now") }
+                OutlinedButton(onClick = { state.syncNow() }, enabled = !state.syncing) { Text("Sync now") }
                 // The server looks through Drive on its own every few hours; this asks it to now.
                 if (state.canScanAndRename) OutlinedButton(onClick = { state.scanServer() }, enabled = !state.serverScanning) {
                     Text(if (state.serverScanning) "Checking Proton Drive…" else "Check Proton Drive now")

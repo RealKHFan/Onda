@@ -1,6 +1,7 @@
 package io.github.realkhfan.onda.desktop
 
 import com.sun.net.httpserver.HttpServer
+import io.github.realkhfan.onda.core.LinkSync
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -185,6 +186,16 @@ class ProtonTest {
             assertEquals(listOf("Glass (Live)", "Sombrero"), onUi { s.driveLibrary }.map { it.title }.sorted())
             assertEquals(0, onUi { s.driveOnlyHere }) // the same Drive files: the phone lists exactly these
 
+            // Liked twice: once as this PC's own Drive copy (a name from the phone landed there), once as the server's. One row, the server's.
+            fun unlike() = onUi { s.collection.liked.filter { it == "proton:v~3" || it == "srv:s3" }.forEach(s::toggleLike) }
+            unlike()
+            onUi { s.toggleLike("proton:v~3"); s.toggleLike("srv:s3"); s.healMissing() }
+            assertEquals(listOf("srv:s3"), onUi { s.collection.liked.filter { it == "proton:v~3" || it == "srv:s3" } })
+            // And a name arriving from the phone lands on the server's copy, not on this PC's fallback copy.
+            val lib = onUi { LinkSync.Library(s.byId.values.toList(), s.rawTracks, emptyMap()) }
+            assertEquals("srv:s6", lib.id(LinkSync.Song(null, "Sombrero", "Night Kites")))
+            unlike()
+
             // With the server gone, the PC plays that very file from Drive itself.
             http.stop(0)
             s.serverSeen = 0L to true
@@ -280,15 +291,25 @@ class ProtonTest {
         }
     }
 
-    /** "Look for new songs" makes Proton's tool read names afresh: only its cache of file details goes, not its keys. */
-    @Test fun lookingAgainForgetsOnlyTheToolsNames() {
-        assertEquals(File("/x/c"), Proton.toolCache(mapOf("PROTON_DRIVE_CACHE_DIR" to "/x/c"), "/home/t"))
-        assertEquals(File("/x/xdg/proton-drive-cli"), Proton.toolCache(mapOf("XDG_CACHE_HOME" to "/x/xdg"), "/home/t"))
-        assertEquals(File("/home/t/.cache/proton-drive-cli"), Proton.toolCache(emptyMap(), "/home/t"))
-        val dir = Files.createTempDirectory("tool-cache").toFile()
-        val names = listOf("cache-entities.sqlite", "cache-entities.sqlite-wal", "cache-crypto.sqlite").map { File(dir, it).apply { writeText("x") } }
-        Proton.forgetNames(dir)
-        assertEquals(listOf(false, false, true), names.map { it.exists() })
+    /**
+     * Proton's tool lists from the names it kept and takes in Drive's changes while it lists, so a file renamed elsewhere shows
+     * its old name once more (here: the first list says the old name). Sync now looks twice and gets the new one, without the
+     * tool reading every name again (which took minutes and timed out).
+     */
+    @Test fun syncNowShowsARenameMadeElsewhere() {
+        val dir = Files.createTempDirectory("proton-late").toFile()
+        val cli = File(dir, "proton-drive").apply {
+            writeText("""
+                #!/bin/sh
+                seen="${'$'}(dirname "${'$'}0")/seen"
+                if [ -e "${'$'}seen" ]; then name="New Name.mp3"; else name="Old Name.mp3"; touch "${'$'}seen"; fi
+                printf '[{"uid":"v~1","name":{"ok":true,"value":"%s"},"type":"file","activeRevision":{"claimedSize":10}}]\n' "${'$'}name"
+            """.trimIndent() + "\n")
+            setExecutable(true)
+        }
+        assertEquals(listOf("/my-files/Music/Old Name.mp3"), Proton.scan(cli, listOf("/my-files/Music")).map { it.path })
+        File(dir, "seen").delete()
+        assertEquals(listOf("/my-files/Music/New Name.mp3"), Proton.scan(cli, listOf("/my-files/Music"), twice = true).map { it.path })
     }
 
     @Test fun listAgeIsSaidPlainly() {

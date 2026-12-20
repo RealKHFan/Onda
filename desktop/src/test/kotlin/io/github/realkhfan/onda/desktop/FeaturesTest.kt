@@ -245,6 +245,22 @@ class FeaturesTest {
         }
     }
 
+    @Test fun notInAPlaylistFollowsYourLists() {
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        val a = t("file:/tmp/onda-test/np-a.mp3", "Alpha", "Velvet Hours")
+        val b = t("file:/tmp/onda-test/np-b.mp3", "Beta", "Velvet Hours")
+        onUi { s.local = listOf(a, b) }
+        assertEquals(listOf(a.id, b.id), onUi { s.inNoPlaylist }.map { it.id })
+        val id = onUi { s.createPlaylist("Sorted", listOf(a.id)) }
+        try {
+            assertEquals(listOf(b.id), onUi { s.inNoPlaylist }.map { it.id }) // added somewhere: it leaves the page at once
+            onUi { s.toggleLike(b.id) }
+            assertEquals(emptyList<String>(), onUi { s.inNoPlaylist }.map { it.id }) // Liked Songs counts as a playlist
+        } finally {
+            onUi { s.deletePlaylist(id); s.toggleLike(b.id) }
+        }
+    }
+
     @Test fun aSpotifyEntryShownAsYourSongCountsAsItInTheHeartAndThePicker() {
         val s = onUi { AppState(CoroutineScope(ui)) }
         val mine = t("file:/tmp/onda-test/tides.mp3", "Tides", "Lumen Trio")

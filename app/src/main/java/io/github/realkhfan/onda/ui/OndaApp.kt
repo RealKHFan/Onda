@@ -175,6 +175,7 @@ import io.github.realkhfan.onda.core.Match
 import io.github.realkhfan.onda.core.Smart
 import io.github.realkhfan.onda.player.SleepTimer
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.History
@@ -262,6 +263,7 @@ private data object SpotifyDetailsRoute : Route
 private data object StatsRoute : Route
 private data object HistoryRoute : Route
 private data object SmartRoute : Route
+private data object NoPlaylistRoute : Route
 private data class MixRoute(val kind: Discovery.Kind) : Route
 private data class ArtistMixRoute(val name: String) : Route
 private data object RadarRoute : Route
@@ -370,6 +372,8 @@ fun OndaApp(player: PlayerState?) {
     }
     // A list's entry → the song of yours it shows as (a Spotify import's catalog song you have the file of).
     val ownOf: (String) -> String? = remember(remoteSongs, localFor) { { e: String -> remoteSongs[e]?.let(localFor)?.id } }
+    // Library → Not in a playlist: your songs no playlist or Liked Songs holds (live: one you add somewhere leaves it).
+    val noPlaylist = remember(tracks, playlists, liked, ownOf) { Smart.inNoPlaylist(tracks, playlists.map { it.trackIds } + listOf(liked), ownOf) }
     val playlistArt: (PlaylistStore.Playlist) -> String? =
         { pl -> pl.cover?.let { "file://$it" } ?: pl.trackIds.firstNotNullOfOrNull { byId[it]?.artUri ?: remoteSongs[it]?.cover } }
     // Pinned first (newest pin on top), then the order you picked, like the desktop's sidebar.
@@ -879,6 +883,14 @@ fun OndaApp(player: PlayerState?) {
                             onBack = { pop() }, onOpenAlbum = { list, title, artist, art -> push(TracksRoute(title, "Album · $artist", art, list, "Album")) },
                             pc = linkedPc?.name)
                         HistoryRoute -> HistoryScreen(plays, { byId[it] }, player, onMenu = { menuFor = MenuFor(it, null, false) }) { pop() }
+                        NoPlaylistRoute -> TrackListScreen(
+                            title = "Not in a playlist", subtitle = "${songCount(noPlaylist.size)} · in none of your playlists or Liked Songs", art = null,
+                            tracks = noPlaylist, kind = "Playlist", sourceId = null, player = player, tile = Icons.Rounded.Inbox,
+                            emptyText = "Every song of yours is in a playlist or Liked Songs.",
+                            onBack = { pop() }, onMenu = { menuFor = MenuFor(it, null, false) }, onQueue = ::queue,
+                            onDownload = downloadAll(noPlaylist.filterNot { it.id.startsWith(Server.PREFIX) }),
+                            onAddTo = { addSongs(it) }, onEdit = { editMany = it },
+                        )
                         SmartRoute -> {
                             val now = remember { System.currentTimeMillis() }
                             val lists = remember(tracks, plays, liked) { Smart.Kind.entries.associateWith { Smart.list(it, tracks, plays, liked, byId::get, now) } }
@@ -1079,6 +1091,7 @@ fun OndaApp(player: PlayerState?) {
                                 savedAlbums = savedAlbums, followed = followed,
                                 serverPlaylists = serverPlaylists,
                                 onOpenSmart = { push(SmartRoute) },
+                                noPlaylistCount = noPlaylist.size, onOpenNoPlaylist = { push(NoPlaylistRoute) },
                                 onOpenServerPlaylist = { sp ->
                                     val list = sp.songIds.mapNotNull { byId[Server.PREFIX + it] }
                                     push(TracksRoute(sp.name, "Playlist · Music server · ${songCount(list.size)}", list.firstNotNullOfOrNull { it.artUri }, list, "Playlist"))
@@ -1534,6 +1547,8 @@ internal fun LibraryScreen(
     onOpenLiked: () -> Unit,
     onOpenWant: () -> Unit,
     onOpenSmart: () -> Unit,
+    noPlaylistCount: Int = 0,
+    onOpenNoPlaylist: () -> Unit = {},
     protonCount: Int = 0,
     protonFromServer: Boolean = false,
     onOpenProton: () -> Unit = {},
@@ -1643,6 +1658,9 @@ internal fun LibraryScreen(
                             }
                         }
                         item { GroupRow("Smart playlists", "Most played, On repeat, Never played, Forgotten favourites", onOpenSmart) { IconTile(Icons.Rounded.AutoAwesome, 52.dp, CardBg, Accent) } }
+                        if (noPlaylistCount > 0) item {
+                            GroupRow("Not in a playlist", "${songCount(noPlaylistCount)} in none of your playlists", onOpenNoPlaylist) { IconTile(Icons.Rounded.Inbox, 52.dp, CardBg, Accent) }
+                        }
                         if (playlists.size > 1) item {
                             Box(Modifier.padding(start = 4.dp)) {
                                 TextButton(onClick = { ordering = true }) {

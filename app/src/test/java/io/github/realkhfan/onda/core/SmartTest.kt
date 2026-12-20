@@ -87,6 +87,15 @@ class SuggestTest {
         assertEquals(1, Smart.duplicates(listOf(t("a", "BAIXO (2)", 151), t("b", "BAIXO", 151))).size) // a file's second copy
     }
 
+    @Test fun songsInNoPlaylistAreTheOnesNoListHolds() {
+        fun t(id: String) = Track(id, id, id, "A", "B", "A", 0, 0, "M", null)
+        val lib = listOf(t("d"), t("c"), t("b"), t("a"))
+        // a in a playlist, b liked, c only as a Spotify import's catalog entry shown as your file: d is left.
+        val got = Smart.inNoPlaylist(lib, listOf(listOf("a", "deezer:7"), listOf("b"))) { if (it == "deezer:7") "c" else null }
+        assertEquals(listOf("d"), got.map { it.id })
+        assertEquals(listOf("a", "b", "c", "d"), Smart.inNoPlaylist(lib, emptyList()) { null }.map { it.id }) // A–Z
+    }
+
     @Test fun possibleDuplicatesAreTheOnesWrittenAnotherWay() {
         fun t(id: String, title: String, sec: Int, artist: String = "DJ Samir") = Track(id, id, title, artist, "B", artist, 0, sec * 1000L, "M", null)
         fun ids(g: List<List<Track>>) = g.map { l -> l.map { it.id }.sorted() }

@@ -1,4 +1,6 @@
 """Onda Server 0.1.14: each song says its file's version, and a stream never promises another size than the file it sends."""
+import hashlib
+import json
 import os
 import re
 import sys
@@ -9,6 +11,10 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from test_more import Base  # noqa: E402
 from test_server import until  # noqa: E402
+
+
+def uid_of_fake(rel):
+    return "vol~" + hashlib.sha1(rel.encode()).hexdigest()[:16]  # the stand-in's id for a file it never renamed
 
 
 class FileVersionTest(Base):
@@ -78,14 +84,29 @@ class FileVersionTest(Base):
         self.assertFalse(lib._needs_file(plain), "not downloaded again at every pass for the same failure")
         self.assertIn("Couldn't write the missing details into", " ".join(p["what"] for p in self.hub.problems.items))
 
-    def test_checking_now_reads_names_fresh_and_keeps_the_keys(self):
-        self.read_library()
-        base = os.path.join(self.hub.session("tim").base, "proton")
-        os.makedirs(base, exist_ok=True)
-        for f in ("cache-entities.sqlite", "cache-entities.sqlite-wal", "cache-crypto.sqlite"):
-            open(os.path.join(base, f), "w").close()
-        self.sub("startScan", "tim", "secret pass")
-        self.assertEqual(sorted(os.listdir(base)), ["cache-crypto.sqlite"] + sorted(n for n in os.listdir(base) if n.startswith("fake")))
+    def test_checking_now_shows_a_rename_made_elsewhere_and_keeps_the_tools_names(self):
+        os.environ["ONDA_FAKE_NAME_CACHE"] = "1"  # the stand-in lists from the names it kept, like Proton's tool
+        try:
+            self.read_library()
+            lib = self.hub.library("tim")
+            # Renamed in Proton's own app: the file keeps its id, Proton's tool here only hears of it from Drive's events.
+            ids = {"Music/Plain - Renamed.mp3": uid_of_fake("Music/Plain - No Cover.mp3")}
+            os.rename(os.path.join(self.drive, "Music/Plain - No Cover.mp3"), os.path.join(self.drive, "Music/Plain - Renamed.mp3"))
+            json.dump(ids, open(os.path.join(self.tmp, "uids.json"), "w"))
+            paths = lambda: sorted(s["path"] for s in lib.list())  # noqa: E731
+            lib.scan()  # one look (the automatic one) shows what the tool kept
+            self.assertIn("/my-files/Music/Plain - No Cover.mp3", paths())
+            os.rename(os.path.join(self.drive, "Music/Plain - Renamed.mp3"), os.path.join(self.drive, "Music/Plain - Again.mp3"))
+            ids["Music/Plain - Again.mp3"] = ids.pop("Music/Plain - Renamed.mp3")
+            json.dump(ids, open(os.path.join(self.tmp, "uids.json"), "w"))
+            real = os.path.join(self.hub.session("tim").base, "proton", "cache-entities.sqlite")
+            open(real, "w").close()
+            self.sub("startScan", "tim", "secret pass")  # you asked: the new name now, not one look later
+            until(lambda: "/my-files/Music/Plain - Again.mp3" in paths() and not self.hub.scanning("tim"), 30)
+            self.assertNotIn("/my-files/Music/Plain - No Cover.mp3", paths())
+            self.assertTrue(os.path.exists(real), "the tool's names are kept: reading them all again takes minutes")
+        finally:
+            os.environ.pop("ONDA_FAKE_NAME_CACHE", None)
 
     def test_only_a_path_that_reads_as_a_pattern_is_changed(self):
         from onda_server.proton import literal_path

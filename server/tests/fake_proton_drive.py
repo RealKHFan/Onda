@@ -53,6 +53,28 @@ def node(path, name):
     return o
 
 
+# With ONDA_FAKE_NAME_CACHE, like the real tool: names it has seen are kept (its entities cache) and listed from there; a rename made
+# elsewhere reaches it through Drive's events, which it takes in while a list runs (here: after printing, the late case). Its own
+# renames it knows at once.
+NAMES = os.path.join(os.path.dirname(SESSION), "fake-names.json")
+
+
+def kept_names():
+    if not os.environ.get("ONDA_FAKE_NAME_CACHE"):
+        return None
+    try:
+        with open(NAMES) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_names(names):
+    if names is not None:
+        with open(NAMES, "w") as f:
+            json.dump(names, f)
+
+
 def main(args):
     args = [a for a in args if a not in ("--json", "-j")]
     if args[:2] == ["auth", "login"]:
@@ -79,7 +101,12 @@ def main(args):
         path = local(rest[0])
         if not os.path.isdir(path):
             fail(f"Node not found: {rest[0]}")
-        print("[" + ",".join(json.dumps(node(path, n)) for n in sorted(os.listdir(path))) + "]")
+        names = kept_names()
+        nodes = [node(path, n) for n in sorted(os.listdir(path))]
+        shown = [dict(o, name={"ok": True, "value": names.get(o["uid"], o["name"]["value"])}) if names is not None else o for o in nodes]
+        print("[" + ",".join(json.dumps(o) for o in shown) + "]")
+        if names is not None:
+            keep_names({**names, **{o["uid"]: o["name"]["value"] for o in nodes}})  # the events arrive: next list has them
     elif cmd == "download":
         src, dest = local(rest[0]), rest[1]
         if not os.path.isfile(src):
@@ -124,6 +151,10 @@ def main(args):
         os.rename(src, target)
         with open(UIDS, "w") as f:
             json.dump(ids, f)
+        names = kept_names()
+        if names is not None:
+            names[ids[new]] = rest[1]
+            keep_names(names)
         with open(os.path.join(os.path.dirname(ROOT), "renames.log"), "a") as log:
             log.write(f"{rest[0]} -> {rest[1]}\n")
     elif cmd == "create-folder":

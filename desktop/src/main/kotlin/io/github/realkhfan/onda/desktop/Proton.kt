@@ -93,19 +93,8 @@ object Proton {
         }
     }
 
-    fun list(cli: File, path: String): List<Node> = parseList(run(cli, 120, "filesystem", "list", path))
-
-    /**
-     * Where Proton's tool keeps what it knows of each file (its "entities" cache), as the tool works it out on Linux. The tool
-     * takes a file's name from there when it has one, so a file renamed elsewhere (by Onda Server) kept its old name in lists.
-     */
-    fun toolCache(env: Map<String, String> = System.getenv(), home: String = System.getProperty("user.home")): File =
-        env["PROTON_DRIVE_CACHE_DIR"]?.let(::File) ?: File(env["XDG_CACHE_HOME"] ?: "$home/.cache", "proton-drive-cli")
-
-    /** Makes the tool read every file's details again (only its cache of them: the sign-in and keys stay). */
-    fun forgetNames(dir: File = toolCache()) {
-        listOf("cache-entities.sqlite", "cache-entities.sqlite-wal", "cache-entities.sqlite-shm").forEach { File(dir, it).delete() }
-    }
+    // Long: from the names it kept the tool lists in seconds, but its first look (or one Drive asks to redo) reads every name again.
+    fun list(cli: File, path: String): List<Node> = parseList(run(cli, 600, "filesystem", "list", path))
 
     /** Renames a song's file in Drive in place (it keeps its id); a name differing only in case goes through a temporary one. */
     fun rename(cli: File, s: Song, name: String): Song {
@@ -132,8 +121,14 @@ object Proton {
 
     fun isAudio(name: String) = name.substringAfterLast('.', "").lowercase() in AUDIO
 
-    /** Every song below [folders] (folders inside folders too), by name; a folder that can't be read is skipped. */
-    fun scan(cli: File, folders: List<String>, limit: Int = 50_000): List<Song> {
+    /**
+     * Every song below [folders] (folders inside folders too), by name; a folder that can't be read is skipped. Proton's tool lists
+     * from the names it kept and takes in Drive's changes (renames made elsewhere) while it lists, so a rename can show one look
+     * late; [twice] (you asked) looks once just for that, then for real. Never by dropping its names: reading them all again
+     * takes minutes.
+     */
+    fun scan(cli: File, folders: List<String>, limit: Int = 50_000, twice: Boolean = false): List<Song> {
+        if (twice) scan(cli, folders, limit)
         val out = ArrayList<Song>()
         fun walk(root: String, path: String, depth: Int) {
             if (depth > 12 || out.size >= limit) return

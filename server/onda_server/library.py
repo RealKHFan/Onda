@@ -184,8 +184,12 @@ class Library:
         s.update(tags.from_names(rel))
         return s
 
-    def scan(self):
-        """Walks the chosen folders (by name only, nothing is downloaded) and updates the list."""
+    def scan(self, twice=False):
+        """
+        Walks the chosen folders (by name only, nothing is downloaded) and updates the list. Proton's tool lists from the names it
+        kept and takes in Drive's changes (renames made elsewhere) while it lists, so a rename can show one look late; [twice]
+        (you asked) looks once just for that, then for real. Never by dropping its names: reading them all again takes minutes.
+        """
         session = self.hub.session(self.owner)
         folders = self.hub.store.settings(self.owner)["folders"]
         found, images, lrcs = {}, {}, {}
@@ -215,6 +219,10 @@ class Library:
             try:
                 for f in folders:
                     walk(f, f, 0)
+                if twice:
+                    found.clear(); images.clear(); lrcs.clear()  # noqa: E702
+                    for f in folders:
+                        walk(f, f, 0)
                 adopted = self._from_drive() if not self.songs and found else {}
                 with self._lock:
                     old = self.songs
