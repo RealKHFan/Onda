@@ -2392,10 +2392,11 @@ private fun QueuePanel(player: Player, recent: List<Player.Item>, onClear: () ->
         // What played before, to go back to (it plays now; the queue after it stays).
         if (recent.isNotEmpty()) {
             item { Section("Recently played") }
-            items(recent) { r -> QueueRow(r, false, Modifier.alpha(0.6f)) { player.playNext(r); player.next() } }
+            items(recent) { r -> QueueRow(player.describe(r), false, Modifier.alpha(0.6f)) { player.playNext(r); player.next() } }
         }
         if (player.queue.size > 1) item { TextButton(onClick = onSave, modifier = Modifier.padding(start = 8.dp)) { Text("Save queue as playlist", color = Accent) } }
-        player.current?.let { c -> item { Section("Now playing") }; item { QueueRow(c, true, onClick = {}) } }
+        // As the songs are now (your edits, your covers), not as they were when queued.
+        player.shown?.let { c -> item { Section("Now playing") }; item { QueueRow(c, true, onClick = {}) } }
         if (upcoming.isNotEmpty()) item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Section("Next")
@@ -2405,7 +2406,7 @@ private fun QueuePanel(player: Player, recent: List<Player.Item>, onClear: () ->
         }
         items(upcoming.size) { k ->
             val (i, it) = upcoming[k]
-            QueueRow(it, false, Modifier.reorderRow(reorder, k, upcoming.size), onRemove = { player.removeAt(i) },
+            QueueRow(player.describe(it), false, Modifier.reorderRow(reorder, k, upcoming.size), onRemove = { player.removeAt(i) },
                 handle = { DragHandle(reorder, k, upcoming.size, it.title) { from, to -> player.moveUpcoming(from, to) } }) { player.jumpTo(i) }
         }
     }

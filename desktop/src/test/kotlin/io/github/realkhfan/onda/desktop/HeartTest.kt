@@ -61,6 +61,26 @@ class HeartTest {
         }
     }
 
+    /** User reports: an edit made while a song plays didn't show until it was written into the file; the queue had no own covers. */
+    @Test fun anEditWhileItPlaysShowsAtOnceAlsoInTheQueue() = runComposeUiTest {
+        val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
+        state.local = listOf(song)
+        state.start() // follows edits live, as the app does
+        val player = playing(state)
+        player.describe = state::describe
+        setContent { OndaDesktop(state, player) }
+        waitForIdle()
+        onNodeWithContentDescription("Queue").performClick(); waitForIdle()
+        try {
+            io.github.realkhfan.onda.data.Overrides.edit(song, "Edited While Playing", song.artist, song.album, "https://covers.example/live.jpg")
+            waitUntil(timeoutMillis = 5_000) { player.shown?.title == "Edited While Playing" }
+            assertEquals("https://covers.example/live.jpg", player.shown?.art)
+            waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("Edited While Playing").fetchSemanticsNodes().size >= 2 } // the player bar and the queue's Now playing
+        } finally {
+            io.github.realkhfan.onda.data.Overrides.restore(song.id)
+        }
+    }
+
     @Test fun thePlayerBarsHeartOpensThePicker() = runComposeUiTest {
         val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
         state.local = listOf(song)

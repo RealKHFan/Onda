@@ -365,9 +365,9 @@ object Link {
 
     private fun playerState(): JSONObject {
         val p = player ?: return JSONObject().put("has", false)
-        val cur = p.current ?: return JSONObject().put("has", false).put("volume", p.volume)
+        val cur = p.shown ?: return JSONObject().put("has", false).put("volume", p.volume) // with your edits, as shown here
         // What's next too, for the phone's queue screen while it's the remote.
-        val next = JSONArray(p.upcoming().take(50).map { (_, i) ->
+        val next = JSONArray(p.upcoming().take(50).map { (_, q) -> p.describe(q) }.map { i ->
             JSONObject().put("key", i.id).put("title", i.title).put("artist", i.artist).put("album", i.album).put("art", i.art?.takeIf { it.startsWith("http") }).put("dur", i.durationMs)
         })
         return JSONObject().put("has", true).put("playing", p.playing).put("key", cur.id).put("title", cur.title).put("artist", cur.artist).put("album", cur.album)
