@@ -158,4 +158,54 @@ class LinkSyncPictureTest {
         assertEquals("content://3", LinkSync.Library(listOf(own, server, file), listOf(own, server, file), emptyMap()).id(glass))
         assertEquals("proton:v~3", LinkSync.Library(listOf(own), listOf(own), emptyMap()).id(glass))
     }
+
+    private fun own(id: String, title: String, artist: String, file: String = "", uri: String = id) =
+        Track(id, uri, title, artist, "A", artist, 1, 200_000, "M", null, file)
+
+    /** Versions of a title are different songs in lists: by the loose name the merge kept one and the others dropped out. */
+    @Test fun versionsOfATitleAllStayInAList() {
+        fun s(t: String, a: String = "Limp Bizkit") = LinkSync.Song(null, t, a)
+        val pc = listOf(s("Rollin' (Air Raid Vehicle)"), s("Rollin' (Urban Assault Vehicle)"), s("THE AUTOTREM 1.0 (Sped Up)", "DJ RICK 013"))
+        val phone = listOf(s("Rollin' (Air Raid Vehicle)"), s("THE AUTOTREM 1.0 (Slowed + Reverb)", "DJ RICK 013"))
+        val base = listOf(s("Rollin' (Air Raid Vehicle)"))
+        fun snap(songs: List<LinkSync.Song>) = LinkSync.Snapshot(listOf(LinkSync.Playlist("p", "P", "", songs)), emptyList(), songs, emptyList(), emptyList())
+        val merged = LinkSync.merge(snap(base), snap(phone), snap(pc))
+        val titles = setOf("Rollin' (Air Raid Vehicle)", "Rollin' (Urban Assault Vehicle)", "THE AUTOTREM 1.0 (Sped Up)", "THE AUTOTREM 1.0 (Slowed + Reverb)")
+        assertEquals(titles, merged.playlists.single().songs.map { it.title }.toSet())
+        assertEquals(titles, merged.liked.map { it.title }.toSet())
+        // Case and spaces don't make another song.
+        assertEquals(LinkSync.exactOf("Limp Bizkit", "Rollin'  (Air Raid Vehicle) "), LinkSync.exactOf("limp bizkit", "rollin' (air raid vehicle)"))
+    }
+
+    /** A name lands on that very version; written another way (credits) it still finds the song, never another version. */
+    @Test fun aSongFindsItsOwnVersion() {
+        val slowed = own("f1", "• Princess Mushroom • (Slowed)", "VDYCD")
+        val ultra = own("f2", "• Princess Mushroom • (Ultra Slowed)", "VDYCD")
+        val feat = own("f3", "Glass", "Dunes")
+        val lib = LinkSync.Library(listOf(slowed, ultra, feat), listOf(slowed, ultra, feat), emptyMap())
+        assertEquals("f2", lib.id(LinkSync.Song(null, "• Princess Mushroom • (Ultra Slowed)", "VDYCD")))
+        assertEquals("f1", lib.id(LinkSync.Song(null, "• princess mushroom • (slowed)", "vdycd")))
+        assertEquals("f3", lib.id(LinkSync.Song(null, "Glass (feat. Somebody)", "Dunes")))
+        val only = LinkSync.Library(listOf(slowed), listOf(slowed), emptyMap())
+        assertTrue(LinkSync.isMissing(only.id(LinkSync.Song(null, "• Princess Mushroom • (Ultra Slowed)", "VDYCD")))) // not the slowed one
+        assertEquals(mapOf("~song:VDYCD\u001F• Princess Mushroom • (Slowed)" to "f1"),
+            LinkSync.heal(listOf("~song:VDYCD\u001F• Princess Mushroom • (Slowed)", "~song:VDYCD\u001F• Princess Mushroom • (Ultra Slowed)"), listOf(slowed)))
+    }
+
+    /** Two copies of one song (a file and its Drive copy): the copy the other device named comes back, by server id or file name. */
+    @Test fun theCopyNamedComesBack() {
+        val file = own("content://9", "Run It", "TTS Rav", file = "TTS Rav - Run It.mp3")
+        val drive = own("srv:s9", "Run It", "TTS Rav", uri = "http://pi:4747/rest/stream?id=s9")
+        val other = own("content://8", "Run It", "TTS Rav", file = "Run It (copy).mp3")
+        val lib = LinkSync.Library(listOf(other, file, drive), listOf(other, file, drive), emptyMap())
+        assertEquals("srv:s9", lib.id(lib.song("srv:s9")!!))
+        assertEquals("content://9", lib.id(LinkSync.Song(null, "Run It", "TTS Rav", ref = "#tts rav - run it")))
+        assertEquals("srv:s9", lib.song("srv:s9")!!.ref)
+        assertEquals("#tts rav - run it", lib.song("content://9")!!.ref)
+        // A server id naming another song isn't trusted: the name decides.
+        assertEquals("content://8", lib.id(LinkSync.Song(null, "Run It", "TTS Rav", ref = "srv:nope")))
+        // The hint travels.
+        val snap = LinkSync.Snapshot(emptyList(), emptyList(), listOf(LinkSync.Song(null, "Run It", "TTS Rav", ref = "srv:s9")), emptyList(), emptyList())
+        assertEquals("srv:s9", LinkSync.fromJson(LinkSync.toJson(snap)).liked.single().ref)
+    }
 }

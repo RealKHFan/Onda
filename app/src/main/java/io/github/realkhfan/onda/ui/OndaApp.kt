@@ -1382,7 +1382,7 @@ fun OndaApp(player: PlayerState?) {
  */
 internal fun likeIdFor(id: String?, title: String, artist: String, remote: Boolean, byId: Map<String, Track>, library: List<Track>, every: List<Track>): String? {
     if (id == null || id in byId || !remote) return id
-    return LinkSync.Library(library, every, emptyMap()).local(LinkSync.idOf(artist, title)) ?: (LinkSync.Library.PLACEHOLDER + artist + '\u001F' + title)
+    return LinkSync.Library(library, every, emptyMap()).local(artist, title) ?: (LinkSync.Library.PLACEHOLDER + artist + '\u001F' + title)
 }
 
 private fun currentRemote(p: PlayerState): RemoteTrack? = p.currentId?.let { remoteOf(it, p.title, p.artist, p.album, p.artUri) }

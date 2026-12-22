@@ -98,7 +98,9 @@ object Smart {
     fun inNoPlaylist(library: List<Track>, lists: List<List<String>>, ownOf: (String) -> String?): List<Track> {
         val held = HashSet<String>()
         for (l in lists) for (e in l) { held += e; ownOf(e)?.let(held::add) }
-        return library.filter { it.id !in held }.sortedBy { it.title.lowercase() }
+        // Another copy of the exact same song (your file and its Drive copy) is in a list: so is the song, as lists sync it.
+        val heldSongs = library.filter { it.id in held }.mapTo(HashSet()) { LinkSync.exactOf(it.artist, it.title) }
+        return library.filter { it.id !in held && LinkSync.exactOf(it.artist, it.title) !in heldSongs }.sortedBy { it.title.lowercase() }
     }
 
     private val braces = Regex("""\{[^\}]*\}""") // Android's regex (ICU) refuses a bare "}"; Java's doesn't
@@ -118,7 +120,8 @@ object Smart {
     private val stronger = Regex("""\b(super|ultra|extra|hyper|very)\s+(slowed|sped|speed|reverb)""", RegexOption.IGNORE_CASE)
 
     /** Which song this is, for [duplicates]: artist, title, bracket note and version words (the length is checked apart). */
-    fun songKey(t: Track): String = Match.norm(t.artist) + "|" + Match.norm(t.title) + "|" + note(t.title) + "|" + MetaMatch.versionOf(t.title).sorted()
+    fun songKey(t: Track): String = songKey(t.artist, t.title)
+    fun songKey(artist: String, title: String): String = Match.norm(artist) + "|" + Match.norm(title) + "|" + note(title) + "|" + MetaMatch.versionOf(title).sorted()
 
     private val brackets = Regex("""[(\[]([^)\]]*)[)\]]""")
     private val credit = Regex("""^\s*(feat|ft|featuring|with|prod)\b""", RegexOption.IGNORE_CASE)

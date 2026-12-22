@@ -94,6 +94,10 @@ class SuggestTest {
         val got = Smart.inNoPlaylist(lib, listOf(listOf("a", "deezer:7"), listOf("b"))) { if (it == "deezer:7") "c" else null }
         assertEquals(listOf("d"), got.map { it.id })
         assertEquals(listOf("a", "b", "c", "d"), Smart.inNoPlaylist(lib, emptyList()) { null }.map { it.id }) // A–Z
+        // Your file is in a list: its Drive copy (the same song) isn't "not in a playlist".
+        val file = Track("f", "f", "Somnus", "Yoko Shimomura", "X", "Y", 0, 0, "M", null)
+        val drive = Track("srv:s", "http://s", "Somnus", "Yoko Shimomura", "X", "Y", 0, 0, "S", null)
+        assertEquals(emptyList<String>(), Smart.inNoPlaylist(listOf(file, drive), listOf(listOf("f"))) { null }.map { it.id })
     }
 
     @Test fun possibleDuplicatesAreTheOnesWrittenAnotherWay() {

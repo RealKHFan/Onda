@@ -1,5 +1,6 @@
 package io.github.realkhfan.onda.desktop
 
+import io.github.realkhfan.onda.core.LinkSync
 import io.github.realkhfan.onda.core.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -242,6 +243,29 @@ class FeaturesTest {
             assertTrue(key in onUi { AppState(CoroutineScope(ui)) }.notSame, "kept for the next start")
         } finally {
             onUi { s.setNotSame(key, false) }
+        }
+    }
+
+    /** User report: versions of a title (and two copies of one song) dropped out of a playlist after a sync with the phone. */
+    @Test fun versionsStayInAPlaylistThroughASync() {
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        val air = t("file:/tmp/onda-test/rollin-air.mp3", "Rollin' (Air Raid Vehicle)", "Limp Bizkit")
+        val urban = t("file:/tmp/onda-test/rollin-urban.mp3", "Rollin' (Urban Assault Vehicle)", "Limp Bizkit")
+        val sped = t("file:/tmp/onda-test/autotrem-sped.mp3", "THE AUTOTREM 1.0 (Sped Up)", "DJ RICK 013")
+        val slowed = t("file:/tmp/onda-test/autotrem-slowed.mp3", "THE AUTOTREM 1.0 (Slowed + Reverb)", "DJ RICK 013")
+        onUi { s.local = listOf(air, urban, sped, slowed) }
+        val id = onUi { s.createPlaylist("Versions", listOf(air.id, urban.id, sped.id, slowed.id)) }
+        try {
+            val known = HashMap<String, LinkSync.Song>()
+            val mine = onUi { s.linkSnapshot(emptyMap(), known) }
+            // Through the wire and the phone's merge (base = the last agreed state, the phone unchanged), then back.
+            val wire = LinkSync.fromJson(LinkSync.toJson(mine))
+            val merged = LinkSync.merge(wire, wire, wire)
+            onUi { s.applyLink(merged, known) }
+            assertEquals(listOf(air.id, urban.id, sped.id, slowed.id), onUi { s.collection.playlists.first { it.id == id }.trackIds })
+            assertEquals(emptyList<String>(), onUi { s.inNoPlaylist }.map { it.id })
+        } finally {
+            onUi { s.deletePlaylist(id) }
         }
     }
 

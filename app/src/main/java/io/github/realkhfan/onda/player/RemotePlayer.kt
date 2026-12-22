@@ -84,7 +84,7 @@ class RemotePlayer(looper: Looper, private val scope: CoroutineScope) : SimpleBa
         val items = listOf(st) + (st.optJSONArray("next")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.orEmpty())
         val playlist = items.mapIndexed { i, o ->
             val key = o.optString("key")
-            val mine = if (Source.of(key) != null) null else own[LinkSync.idOf(o.optString("artist"), o.optString("title"))]
+            val mine = if (Source.of(key) != null) null else ownFor(own, o.optString("artist"), o.optString("title"))
             val meta = MediaMetadata.Builder().setTitle(mine?.title ?: o.optString("title")).setArtist(mine?.artist ?: o.optString("artist"))
                 .setAlbumTitle(mine?.album ?: o.optString("album"))
                 .setArtworkUri((mine?.artUri ?: o.optString("art").takeIf { it.startsWith("http") })?.let(Uri::parse)).build()
@@ -165,12 +165,21 @@ class RemotePlayer(looper: Looper, private val scope: CoroutineScope) : SimpleBa
         fun exoRepeat(pc: Int) = when (pc) { 1 -> REPEAT_MODE_ALL; 2 -> REPEAT_MODE_ONE; else -> REPEAT_MODE_OFF }
         fun pcRepeat(exo: Int) = when (exo) { REPEAT_MODE_ALL -> 1; REPEAT_MODE_ONE -> 2; else -> 0 }
 
-        /** Your songs by artist and title, as synced lists find them: a file here before the same song on your server. */
+        /**
+         * Your songs by artist and title, as synced lists find them: a file here before the same song on your server; by the exact
+         * name, and by the same song written another way (never another version: "X (Slowed)" isn't "X").
+         */
         fun ownIndex(library: List<Track>, every: List<Track>): Map<String, Track> {
             val out = HashMap<String, Track>()
-            for (t in (library + every).sortedBy { if (it.uri.startsWith("http")) 1 else 0 }) out.putIfAbsent(LinkSync.idOf(t.artist, t.title), t)
+            for (t in (library + every).sortedBy { if (it.uri.startsWith("http")) 1 else 0 }) {
+                out.putIfAbsent(LinkSync.exactOf(t.artist, t.title), t)
+                out.putIfAbsent(io.github.realkhfan.onda.core.Smart.songKey(t.artist, t.title), t)
+            }
             return out
         }
+
+        fun ownFor(own: Map<String, Track>, artist: String, title: String): Track? =
+            own[LinkSync.exactOf(artist, title)] ?: own[io.github.realkhfan.onda.core.Smart.songKey(artist, title)]
 
         /** Player items as songs the PC can find (catalog songs by key, yours by artist and title). */
         fun queueOf(items: List<MediaItem>, positionMs: Long): LinkSync.Queue {
