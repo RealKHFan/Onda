@@ -18,6 +18,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -124,6 +125,8 @@ fun main(args: Array<String>) {
                 e.isCtrlPressed && (e.key == Key.Minus || e.key == Key.NumPadSubtract) -> state.setZoom(state.settings.zoom - 0.1f)
                 e.isCtrlPressed && (e.key == Key.Zero || e.key == Key.NumPad0) -> state.setZoom(1f)
                 e.key == Key.Spacebar -> player.toggle()
+                e.isAltPressed && e.key == Key.DirectionLeft -> state.navRequest = "back" // like a browser
+                e.isAltPressed && e.key == Key.DirectionRight -> state.navRequest = "forward"
                 e.isCtrlPressed && e.key == Key.DirectionRight -> player.next()
                 e.isCtrlPressed && e.key == Key.DirectionLeft -> player.previous()
                 e.key == Key.DirectionRight -> player.seek(player.positionMs + 5000)

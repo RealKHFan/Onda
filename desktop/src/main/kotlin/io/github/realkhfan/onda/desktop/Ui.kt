@@ -133,6 +133,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -291,22 +295,25 @@ private sealed interface View {
 
 private enum class Panel { NONE, QUEUE, LYRICS }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun OndaDesktop(state: AppState, player: Player?) {
     MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Raised, onPrimary = Color.Black)) {
       CompositionLocalProvider(LocalContextMenuRepresentation provides OndaMenus) {
-        val stack = remember { mutableStateListOf<View>(View.Home) }
-        // Each page keeps its scroll while others are open on top of it; a page that's closed starts fresh next time.
+        // Every page you can step back or forward to keeps its scroll; one no step reaches any more starts fresh next time.
         val pages = rememberSaveableStateHolder()
+        val history = remember { History<View>(View.Home).apply { forget = pages::removeState } }
         var lyricsBig by remember { mutableStateOf(false) }
         // Going to another page shrinks full-screen lyrics back to the side panel, so the page shows.
-        fun go(v: View) { lyricsBig = false; stack.indices.forEach { pages.removeState("page$it") }; stack.clear(); stack.add(v) }
-        fun push(v: View) { lyricsBig = false; stack.add(v) }
+        fun go(v: View) { lyricsBig = false; history.go(v) }
+        fun push(v: View) { lyricsBig = false; history.push(v) }
         fun pop() {
             if (lyricsBig) { lyricsBig = false; return } // Back leaves full-screen lyrics first
-            if (stack.size > 1) { pages.removeState("page${stack.lastIndex}"); stack.removeAt(stack.lastIndex) }
+            history.back()
         }
-        val back: (() -> Unit)? = if (stack.size > 1) ({ pop() }) else null
+        fun forward() { lyricsBig = false; history.forward() }
+        // The page's own back arrow: on pages opened from another one (the mouse and keys go back from anywhere).
+        val back: (() -> Unit)? = history.current.let { c -> if (history.canBack && c.view != c.root) ({ pop() }) else null }
         var quick by remember { mutableStateOf(false) } // Ctrl+K
         var shortcuts by remember { mutableStateOf(false) } // F1
         LaunchedEffect(state.navRequest) {
@@ -316,6 +323,7 @@ fun OndaDesktop(state: AppState, player: Player?) {
                 "quick" -> quick = true
                 "keys" -> shortcuts = true
                 "back" -> pop()
+                "forward" -> forward()
             }
             state.navRequest = null
         }
@@ -362,14 +370,21 @@ fun OndaDesktop(state: AppState, player: Player?) {
                 }
             }
         }
-        Column(Modifier.fillMaxSize().background(Bg).dragAndDropTarget(shouldStartDragAndDrop = { true }, target = drop)) {
+        Column(Modifier.fillMaxSize().background(Bg).dragAndDropTarget(shouldStartDragAndDrop = { true }, target = drop)
+            .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { e -> // the mouse's back / forward side buttons
+                when (e.button) {
+                    PointerButton.Back -> { pop(); e.changes.forEach { it.consume() } }
+                    PointerButton.Forward -> { forward(); e.changes.forEach { it.consume() } }
+                    else -> {}
+                }
+            }) {
             Row(Modifier.weight(1f)) {
-                Sidebar(state, stack.first(), ::go, ctx.dialog, ctx.undoable) { naming = Naming.New() }
+                Sidebar(state, history.current.root, ::go, ctx.dialog, ctx.undoable) { naming = Naming.New() }
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     if (player == null) Note("Onda needs GStreamer to play music. On Bazzite it's already there; on other systems install gstreamer1 and its plugins.")
                     if (player != null && panel == Panel.LYRICS && lyricsBig) {
                         LyricsFull(state, player, onCollapse = { lyricsBig = false }) { panel = Panel.NONE; lyricsBig = false }
-                    } else pages.SaveableStateProvider("page${stack.lastIndex}") { when (val v = stack.last()) {
+                    } else pages.SaveableStateProvider(history.current.key) { when (val v = history.current.view) {
                         View.Home -> HomePage(ctx, ::push)
                         View.Songs -> Songs(ctx)
                         View.Albums -> Albums(state, { a -> push(View.LocalList(a.title, "Album · ${a.artist}", a.artUri, a.tracks)) }) { push(View.CatalogAlbum(it)) }
@@ -1980,7 +1995,7 @@ private fun SettingsPage(ctx: Ctx) {
     val scope = rememberCoroutineScope()
     var typedFolder by remember { mutableStateOf("") }
     var folderNote by remember { mutableStateOf<String?>(null) }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 24.dp).testTag("settings-list"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Header("Settings", "Onda for Linux ${System.getProperty("jpackage.app-version") ?: "(debug build)"} · no account, no tracking") }
         item { Section("Profile picture") }
         item {

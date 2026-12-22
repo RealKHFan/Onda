@@ -508,8 +508,11 @@ fun OndaApp(player: PlayerState?) {
     fun downloadAll(list: List<Track>, free: List<RemoteTrack> = emptyList()): (() -> Unit)? =
         (list.mapNotNull { Downloads.forTrack(it, serverCfg) } + free.mapNotNull { Downloads.forRemote(it) })
             .takeIf { it.isNotEmpty() }?.let { items -> { download(items) } }
+    val queueNote = remember { QueueNote() }
     fun queue(t: Track) {
-        player?.addToQueue(t.toMediaItem()); toast("Added to queue")
+        player?.addToQueue(t.toMediaItem())
+        // A whole list goes in one song at a time: one message once they're all in, not one per song.
+        if (queueNote.add()) scope.launch { toast(queueNote.take()) }
     }
     fun albumRoute(a: Album) = TracksRoute(a.title, "Album · ${a.artist}", a.artUri, a.tracks, "Album")
     fun artistRoute(a: ArtistGroup) =
@@ -2785,4 +2788,13 @@ private fun openAppInfo(ctx: Context) {
 private fun copyText(ctx: Context, label: String, text: String) {
     ctx.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
     if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(ctx, "$label copied", android.widget.Toast.LENGTH_SHORT).show()
+}
+
+/** Songs added to the queue together (a whole list, a selection) give one message, not one per song. */
+internal class QueueNote {
+    private var count = 0
+    /** Counts one; true for the first of a run (show the message once the run is over). */
+    fun add(): Boolean = count++ == 0
+    /** The message for the run, and starts a new one. */
+    fun take(): String = (if (count == 1) "Added to queue" else "Added $count songs to the queue").also { count = 0 }
 }

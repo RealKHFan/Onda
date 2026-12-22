@@ -1,0 +1,80 @@
+package io.github.realkhfan.onda.desktop
+
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.runComposeUiTest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.asCoroutineDispatcher
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.Executors
+
+@OptIn(ExperimentalTestApi::class)
+class NavigationTest {
+    private fun state() = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
+
+    /** User report: opening "Rename files from tags" from Settings and going back put Settings at the top again. */
+    @Test fun settingsKeepsItsPlaceWhenYouComeBack() = runComposeUiTest {
+        val s = state()
+        setContent { OndaDesktop(s, null) }
+        waitForIdle()
+        s.navRequest = "settings"; waitForIdle()
+        val button = hasText("Rename files from tags", substring = true)
+        onNodeWithTag("settings-list").performScrollToNode(button)
+        waitForIdle()
+        fun scrolled() = onNodeWithTag("settings-list").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        val before = scrolled()
+        assertTrue(before > 0f)
+        onNode(button).performClick(); waitForIdle()
+        onNodeWithTag("settings-list").assertDoesNotExist()
+        s.navRequest = "back"; waitForIdle()
+        assertEquals(before, scrolled())
+        onNode(button).assertIsDisplayed()
+        // Forward goes to the page again; back once more, still in place.
+        s.navRequest = "forward"; waitForIdle()
+        onNodeWithTag("settings-list").assertDoesNotExist()
+        s.navRequest = "back"; waitForIdle()
+        assertEquals(before, scrolled())
+    }
+
+    /** The mouse's back button goes back from sidebar pages too (Settings → Search → back → Settings). */
+    @Test fun sidebarPagesAreInTheHistory() = runComposeUiTest {
+        val s = state()
+        setContent { OndaDesktop(s, null) }
+        waitForIdle()
+        s.navRequest = "settings"; waitForIdle()
+        s.navRequest = "search"; waitForIdle()
+        onNodeWithTag("settings-list").assertDoesNotExist()
+        s.navRequest = "back"; waitForIdle()
+        onNodeWithTag("settings-list").assertExists()
+    }
+
+    @Test fun historyGoesBackAndForthFiveStepsEachWay() {
+        val forgotten = mutableListOf<String>()
+        val h = History("home").apply { forget = { forgotten += it } }
+        h.go("settings"); h.push("rename"); h.go("search")
+        assertEquals(listOf("home", "settings", "rename", "search"), h.pages.map { it.view })
+        assertEquals("settings", h.pages[2].root) // the sidebar shows Settings while on its sub-page
+        h.go("search") // the same page again: nothing new
+        assertEquals(4, h.pages.size)
+        assertTrue(h.back()); assertEquals("rename", h.current.view)
+        assertTrue(h.forward()); assertEquals("search", h.current.view)
+        assertFalse(h.forward())
+        h.back(); h.push("x") // going somewhere new drops what was ahead
+        assertFalse(h.canForward)
+        assertEquals(listOf("page3"), forgotten) // its saved state goes too
+        repeat(10) { h.push("p$it") }
+        assertEquals(6, h.pages.size) // the page shown and five back
+        repeat(10) { h.back() }
+        assertEquals(1, h.pages.size)
+        assertEquals(5, h.ahead.size) // five forward
+        assertEquals(setOf<String>(), forgotten.groupingBy { it }.eachCount().filter { it.value > 1 }.keys) // each key forgotten once
+    }
+}
