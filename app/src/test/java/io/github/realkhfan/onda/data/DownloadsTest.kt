@@ -49,4 +49,30 @@ class DownloadsTest {
         assertEquals("mp3", FileNames.extFrom(null, "audio/mpeg"))
         assertEquals("mp3", FileNames.extFrom("inline", null))
     }
+
+    @Test fun aSongIsCopiedWholeOrNotAtAll() {
+        val song = ByteArray(200_000) { it.toByte() }
+        val out = java.io.ByteArrayOutputStream()
+        assertEquals(200_000L, Downloads.copyWhole(song.inputStream(), out, 200_000))
+        assertTrue(out.toByteArray().contentEquals(song))
+        assertEquals(200_000L, Downloads.copyWhole(song.inputStream(), java.io.ByteArrayOutputStream(), -1)) // length not said
+        val cut = runCatching { Downloads.copyWhole(song.inputStream(), java.io.ByteArrayOutputStream(), 400_000) }.exceptionOrNull()
+        assertTrue(cut?.message.orEmpty(), cut?.message.orEmpty().startsWith("cut off at 0.2 MB of 0.4 MB"))
+        var clock = 0L
+        val slow = runCatching { Downloads.copyWhole(song.inputStream(), java.io.ByteArrayOutputStream(), 200_000, 60_000) { clock += 30_000; clock } }
+            .exceptionOrNull()
+        assertEquals("still not done after 1 min", slow?.message)
+    }
+
+    @Test fun noConnectionAtAllIsToldApartFromASlowAnswer() {
+        assertTrue(Downloads.unreachable(java.net.ConnectException("Connection refused")))
+        assertTrue(Downloads.unreachable(java.net.NoRouteToHostException()))
+        assertTrue(Downloads.unreachable(java.net.UnknownHostException("pi")))
+        assertTrue(Downloads.unreachable(java.net.SocketTimeoutException("failed to connect to /10.0.0.2 (port 4747) after 15000ms")))
+        assertTrue(Downloads.unreachable(java.net.SocketTimeoutException("connect timed out")))
+        assertFalse(Downloads.unreachable(java.net.SocketTimeoutException("Read timed out")))
+        assertFalse(Downloads.unreachable(java.io.IOException("HTTP 503")))
+        assertEquals("your music server", Downloads.from(Downloads.Item("t", "a", "http://x", null, offline = "s1")))
+        assertEquals("a free catalog", Downloads.from(Downloads.Item("t", "a", "https://free", "mp3")))
+    }
 }

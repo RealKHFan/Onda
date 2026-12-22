@@ -52,12 +52,57 @@ object Downloads {
 
     data class State(
         val running: Boolean = false, val done: Int = 0, val total: Int = 0, val failed: Int = 0, val current: String? = null,
-        /** Stopped without a connection; the rest continues the next time Onda opens. */
+        /** Stopped without a connection, or the server out of reach ([why]); the rest continues the next time Onda opens. */
         val paused: Boolean = false,
+        val why: String? = null,
+        /** The songs that failed this run, with why ("Title: reason"). */
+        val failures: List<String> = emptyList(),
     )
 
     /** A failure that retrying can't fix (not audio, no usable name, the file is gone). */
     private class Permanent(message: String) : IOException(message)
+
+    /** The place it comes from didn't answer at all (off, away from home without a VPN): waiting beats trying every song. */
+    internal class Unreachable(cause: IOException) : IOException("couldn't reach it (${cause.message ?: cause.javaClass.simpleName})", cause)
+
+    /** No connection could be made (as opposed to a slow answer once connected). */
+    internal fun unreachable(e: IOException): Boolean = e is java.net.ConnectException || e is java.net.NoRouteToHostException ||
+        e is java.net.UnknownHostException || (e is java.net.SocketTimeoutException && e.message.orEmpty().contains("connect", ignoreCase = true))
+
+    /** The wait before trying a song again grows by this each time (shorter in tests). */
+    internal var retryMs = 5_000L
+
+    /** Longest one song may take; a download that only trickles in no longer runs for ever. */
+    internal const val SONG_DEADLINE_MS = 10 * 60_000L
+
+    /**
+     * Copies a whole song: stops when it takes longer than [deadlineMs], and refuses one that ended before its [expected] length
+     * (a stream cut off midway was kept as if it were the song, and then didn't play).
+     */
+    internal fun copyWhole(input: java.io.InputStream, out: java.io.OutputStream, expected: Long, deadlineMs: Long = SONG_DEADLINE_MS,
+                           now: () -> Long = System::currentTimeMillis): Long {
+        val until = now() + deadlineMs
+        val buf = ByteArray(64 * 1024)
+        var got = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            got += n
+            if (now() > until) throw IOException("still not done after ${deadlineMs / 60_000} min")
+        }
+        if (expected > 0 && got != expected) throw IOException("cut off at ${mb(got)} of ${mb(expected)}")
+        return got
+    }
+
+    private fun mb(b: Long) = "%.1f MB".format(java.util.Locale.ROOT, b / 1_048_576.0)
+
+    /** Where a song comes from, in words. */
+    internal fun from(item: Item): String = when {
+        item.url.startsWith(io.github.realkhfan.onda.player.LinkDataSource.SCHEME + ":") -> "your PC"
+        item.offline != null || item.replaces?.startsWith(Server.PREFIX) == true -> "your music server"
+        else -> "a free catalog"
+    }
 
     const val FOLDER = "Onda downloads"
     private const val CHANNEL = "downloads"
@@ -142,6 +187,7 @@ object Downloads {
                 val dir = downloadDir(ctx, tree)
                 Triple(tree, dir, names(ctx, tree, dir))
             }
+            var unreached = 0 // tries in a row that couldn't connect at all
             outer@ while (queue.isNotEmpty()) {
                 val item = queue.first()
                 _state.value = _state.value.copy(current = item.title)
@@ -156,19 +202,27 @@ object Downloads {
                             savedFiles = true
                             if (saved != null && item.replaces != null) moved[item.replaces] = saved
                         }
+                        unreached = 0
                         break
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         if (e !is Permanent && !online(ctx)) {
-                            _state.value = _state.value.copy(paused = true) // keep it and everything after it
+                            pause(ctx, "no connection") // keep it and everything after it
+                            break@outer
+                        }
+                        if (e is Unreachable && ++unreached >= 2) {
+                            pause(ctx, "${from(item).replaceFirstChar { it.uppercase() }} can't be reached")
                             break@outer
                         }
                         if (e is Permanent || ++attempt >= 3) {
-                            _state.value = _state.value.copy(failed = _state.value.failed + 1)
+                            val why = e.message ?: e.javaClass.simpleName
+                            _state.value = _state.value.let { it.copy(failed = it.failed + 1, failures = it.failures + "${item.title}: $why") }
+                            Watchdog.event(ctx, "Download failed: “${item.title}” by ${item.artist} from ${from(item)}, " +
+                                "after ${maxOf(attempt, 1)} ${if (attempt > 1) "tries" else "try"} · $why")
                             break
                         }
-                        delay(attempt * 5_000L) // a short hiccup: try again
+                        delay(attempt * retryMs) // a short hiccup: try again
                     }
                 }
                 queue.removeFirst()
@@ -194,6 +248,18 @@ object Downloads {
         PlaylistStore.migrateIds(moved)
         Overrides.migrateIds(moved)
         PlayLog.migrateIds(moved)
+    }
+
+    private fun pause(ctx: Context, why: String) {
+        _state.value = _state.value.copy(paused = true, why = why)
+        Watchdog.event(ctx, "Downloads paused: $why, ${_state.value.total - _state.value.done} left (they go on the next time Onda opens)")
+    }
+
+    /** The answer's status code; no connection at all is [Unreachable]. */
+    private fun codeOf(conn: HttpURLConnection): Int = try {
+        conn.responseCode
+    } catch (e: IOException) {
+        throw if (unreachable(e)) Unreachable(e) else e
     }
 
     /** "Onda downloads" in [tree], created the first time. */
@@ -227,10 +293,10 @@ object Downloads {
         if (item.url.startsWith(io.github.realkhfan.onda.player.LinkDataSource.SCHEME + ":")) return saveFromPc(ctx, tree, dir, item, existing)
         val conn = URL(item.url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
-        conn.readTimeout = 30_000
+        conn.readTimeout = 90_000 // a Drive song the server first fetches from Proton can take a while to start
         conn.setRequestProperty("User-Agent", "Onda")
         try {
-            val code = conn.responseCode
+            val code = codeOf(conn)
             if (code in 400..499) throw Permanent("HTTP $code") // gone or not allowed: retrying won't help
             if (code !in 200..299) throw IOException("HTTP $code")
             val type = conn.contentType.orEmpty()
@@ -243,7 +309,7 @@ object Downloads {
             val doc = DocumentsContract.createDocument(ctx.contentResolver, dir, mime, name) ?: throw IOException("Can't create file")
             try {
                 (ctx.contentResolver.openOutputStream(doc) ?: throw IOException("Can't write")).use { out ->
-                    conn.inputStream.use { it.copyTo(out, 64 * 1024) }
+                    conn.inputStream.use { copyWhole(it, out, conn.contentLengthLong) }
                 }
             } catch (e: Exception) {
                 runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, doc) } // no half-written songs
@@ -263,15 +329,15 @@ object Downloads {
         val part = File(f.path + ".part")
         val conn = URL(item.url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
-        conn.readTimeout = 30_000
+        conn.readTimeout = 90_000
         conn.setRequestProperty("User-Agent", "Onda")
         try {
-            val code = conn.responseCode
+            val code = codeOf(conn)
             if (code in 400..499) throw Permanent("HTTP $code")
             if (code !in 200..299) throw IOException("HTTP $code")
             val type = conn.contentType.orEmpty()
             if ("json" in type || "xml" in type || type.startsWith("text/")) throw Permanent("Not audio: $type") // a refusal, never a song
-            part.outputStream().use { out -> conn.inputStream.use { it.copyTo(out, 64 * 1024) } }
+            part.outputStream().use { out -> conn.inputStream.use { copyWhole(it, out, conn.contentLengthLong) } }
             if (!part.renameTo(f)) throw IOException("Can't keep the file")
             Offline.added(id, f, Subsonic.revOf(item.url))
         } catch (e: Exception) {
@@ -316,7 +382,7 @@ object Downloads {
         val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val b = Notification.Builder(ctx, CHANNEL).setSmallIcon(R.drawable.ic_stat_onda).setContentIntent(open)
         if (s.paused) {
-            return b.setContentTitle("Downloads paused: no connection")
+            return b.setContentTitle("Downloads paused: ${s.why ?: "no connection"}")
                 .setContentText("${s.total - s.done} left. They continue the next time you open Onda.").setAutoCancel(true).build()
         }
         return if (progress) {
@@ -325,7 +391,11 @@ object Downloads {
         } else {
             val ok = s.done - s.failed
             b.setContentTitle(if (s.failed == 0) "Downloaded $ok songs" else "Downloaded $ok songs, ${s.failed} failed")
-                .setContentText(if (intoFolder) "They're in your library, in “$FOLDER”." else "They play without a connection.").setAutoCancel(true).build()
+                .setContentText(when {
+                    s.failed > 0 -> "Failed: " + s.failures.joinToString(", ") { it.substringBefore(": ") } + ". Why: Settings → Downloads."
+                    intoFolder -> "They're in your library, in “$FOLDER”."
+                    else -> "They play without a connection."
+                }).setAutoCancel(true).build()
         }
     }
 

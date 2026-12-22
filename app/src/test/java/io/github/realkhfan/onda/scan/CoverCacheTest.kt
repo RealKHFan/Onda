@@ -66,6 +66,7 @@ class CoverCacheTest {
     @Test fun theLastFreezeCanBeSavedWithEveryThread() {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         val am = shadowOf(ctx.getSystemService(ActivityManager::class.java))
+        io.github.realkhfan.onda.data.Watchdog.clear() // notes another test left
         assertNull(ExitReports.last(ctx))
         val now = System.currentTimeMillis()
         am.addApplicationExitInfo(ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder()

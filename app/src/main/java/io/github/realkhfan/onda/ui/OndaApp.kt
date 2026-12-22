@@ -2179,6 +2179,9 @@ internal fun SettingsScreen(
                 LinearProgressIndicator(progress = { dl.done.toFloat() / dl.total.coerceAtLeast(1) },
                     modifier = Modifier.fillMaxWidth(), color = Accent, trackColor = Raised)
             }
+            if (dl.paused) Text("Paused: ${dl.why ?: "no connection"}. The rest goes on the next time Onda opens.", color = TextMain, fontSize = 13.sp)
+            if (dl.failures.isNotEmpty()) Text("Didn't download (${dl.failures.size}): " + dl.failures.joinToString("; "),
+                color = TextDim, fontSize = 12.sp, maxLines = 6, overflow = TextOverflow.Ellipsis)
             Row(Modifier.fillMaxWidth().clickable { mobileDl = !mobileDl; Prefs.setMobileDownloads(ctx, mobileDl) },
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
