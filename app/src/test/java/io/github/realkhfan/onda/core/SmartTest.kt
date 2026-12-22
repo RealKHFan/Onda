@@ -100,6 +100,13 @@ class SuggestTest {
         assertEquals(emptyList<String>(), Smart.inNoPlaylist(listOf(file, drive), listOf(listOf("f"))) { null }.map { it.id })
     }
 
+    @Test fun heldSongsAreTheOnesAListHolds() {
+        fun t(id: String, title: String) = Track(id, id, title, "A", "B", "A", 0, 0, "M", null)
+        val lib = listOf(t("f", "Somnus"), t("srv:s", "Somnus"), t("g", "Other"), t("h", "Third"))
+        // "f" in a list (so its Drive copy too), "h" only as a catalog entry shown as it.
+        assertEquals(setOf("f", "srv:s", "h", "deezer:1"), Smart.held(lib, listOf(listOf("f"), listOf("deezer:1"))) { if (it == "deezer:1") "h" else null })
+    }
+
     @Test fun possibleDuplicatesAreTheOnesWrittenAnotherWay() {
         fun t(id: String, title: String, sec: Int, artist: String = "DJ Samir") = Track(id, id, title, artist, "B", artist, 0, sec * 1000L, "M", null)
         fun ids(g: List<List<Track>>) = g.map { l -> l.map { it.id }.sorted() }

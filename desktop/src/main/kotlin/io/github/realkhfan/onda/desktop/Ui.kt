@@ -915,10 +915,15 @@ private fun TrackRow(
             trailing = {
                 val catalog = if (s.isPreviewRow(t)) s.catalogSong(t.id) else null
                 if (catalog != null) WantButton(s, catalog)
-                // The heart of a liked song adds where Settings says, else opens Add to playlist (Liked Songs first), like Spotify's.
-                else if (s.isLiked(t.id)) Tip("Add to playlist") {
-                    IconButton(onClick = { ctx.dialog(Naming.AddTo(listOf(t.id), true, fromHeart = true)) }) {
-                        Icon(Icons.Rounded.Favorite, "In Liked Songs, add to playlist", tint = Accent)
+                // Like Spotify's: ⊕ for a song in no playlist, a filled ✓ once one holds it (Liked Songs too); both open Add to playlist
+                // with the heart's places from Settings ticked.
+                else if (!missing && !t.id.startsWith(LinkSync.Library.PLACEHOLDER)) {
+                    val inOne = t.id in s.held
+                    Tip(if (inOne) "In a playlist · change" else "Add to playlist") {
+                        IconButton(onClick = { ctx.dialog(Naming.AddTo(listOf(t.id), true, fromHeart = true)) }) {
+                            if (inOne) Icon(Icons.Rounded.CheckCircle, "In a playlist, change playlists", tint = Accent)
+                            else Icon(Icons.Rounded.AddCircleOutline, "Add to playlist", tint = TextDim)
+                        }
                     }
                 }
             }) {

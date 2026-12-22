@@ -337,9 +337,11 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     /** Your songs no playlist or Liked Songs holds (a saved catalog song shown as your file counts as it), A–Z; live. */
-    val inNoPlaylist by derivedStateOf {
-        io.github.realkhfan.onda.core.Smart.inNoPlaylist(library, collection.playlists.map { it.trackIds } + listOf(collection.liked)) { trackFor(it)?.id }
+    /** Your songs a playlist or Liked Songs holds (the rows' ✓); [inNoPlaylist] is the rest. */
+    val held by derivedStateOf {
+        io.github.realkhfan.onda.core.Smart.held(library, collection.playlists.map { it.trackIds } + listOf(collection.liked)) { trackFor(it)?.id }
     }
+    val inNoPlaylist by derivedStateOf { library.filter { it.id !in held }.sortedBy { it.title.lowercase() } }
 
     fun smart(kind: Smart): List<Track> {
         val counts = playCounts

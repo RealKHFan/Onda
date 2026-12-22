@@ -96,11 +96,20 @@ object Smart {
      * shows as (a Spotify import's catalog song you have the file of), so it counts as held, as the heart and Add to playlist see it.
      */
     fun inNoPlaylist(library: List<Track>, lists: List<List<String>>, ownOf: (String) -> String?): List<Track> {
+        val held = held(library, lists, ownOf)
+        return library.filter { it.id !in held }.sortedBy { it.title.lowercase() }
+    }
+
+    /**
+     * Your songs that a list holds (the rows' ✓): an entry itself, the song of yours an entry shows as ([ownOf]), and another
+     * copy of the exact same song (your file and its Drive copy), as lists sync it.
+     */
+    fun held(library: List<Track>, lists: List<List<String>>, ownOf: (String) -> String?): Set<String> {
         val held = HashSet<String>()
         for (l in lists) for (e in l) { held += e; ownOf(e)?.let(held::add) }
-        // Another copy of the exact same song (your file and its Drive copy) is in a list: so is the song, as lists sync it.
         val heldSongs = library.filter { it.id in held }.mapTo(HashSet()) { LinkSync.exactOf(it.artist, it.title) }
-        return library.filter { it.id !in held && LinkSync.exactOf(it.artist, it.title) !in heldSongs }.sortedBy { it.title.lowercase() }
+        library.forEach { if (LinkSync.exactOf(it.artist, it.title) in heldSongs) held += it.id }
+        return held
     }
 
     private val braces = Regex("""\{[^\}]*\}""") // Android's regex (ICU) refuses a bare "}"; Java's doesn't

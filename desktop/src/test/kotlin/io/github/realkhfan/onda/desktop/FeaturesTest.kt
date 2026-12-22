@@ -269,6 +269,20 @@ class FeaturesTest {
         }
     }
 
+    @Test fun heldIsWhatTheRowsTickShows() {
+        val s = onUi { AppState(CoroutineScope(ui)) }
+        val a = t("file:/tmp/onda-test/held-a.mp3", "Held", "Velvet Hours")
+        val b = t("file:/tmp/onda-test/held-b.mp3", "Loose", "Velvet Hours")
+        onUi { s.local = listOf(a, b) }
+        val id = onUi { s.createPlaylist("Held list", listOf(a.id)) }
+        try {
+            assertTrue(onUi { a.id in s.held })
+            assertFalse(onUi { b.id in s.held })
+        } finally {
+            onUi { s.deletePlaylist(id) }
+        }
+    }
+
     @Test fun notInAPlaylistFollowsYourLists() {
         val s = onUi { AppState(CoroutineScope(ui)) }
         val a = t("file:/tmp/onda-test/np-a.mp3", "Alpha", "Velvet Hours")

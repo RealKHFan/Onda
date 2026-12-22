@@ -175,6 +175,7 @@ import io.github.realkhfan.onda.core.Match
 import io.github.realkhfan.onda.core.Smart
 import io.github.realkhfan.onda.player.SleepTimer
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
@@ -373,7 +374,8 @@ fun OndaApp(player: PlayerState?) {
     // A list's entry → the song of yours it shows as (a Spotify import's catalog song you have the file of).
     val ownOf: (String) -> String? = remember(remoteSongs, localFor) { { e: String -> remoteSongs[e]?.let(localFor)?.id } }
     // Library → Not in a playlist: your songs no playlist or Liked Songs holds (live: one you add somewhere leaves it).
-    val noPlaylist = remember(tracks, playlists, liked, ownOf) { Smart.inNoPlaylist(tracks, playlists.map { it.trackIds } + listOf(liked), ownOf) }
+    val heldIds = remember(tracks, playlists, liked, ownOf) { Smart.held(tracks, playlists.map { it.trackIds } + listOf(liked), ownOf) }
+    val noPlaylist = remember(tracks, heldIds) { tracks.filter { it.id !in heldIds }.sortedBy { it.title.lowercase() } }
     val playlistArt: (PlaylistStore.Playlist) -> String? =
         { pl -> pl.cover?.let { "file://$it" } ?: pl.trackIds.firstNotNullOfOrNull { byId[it]?.artUri ?: remoteSongs[it]?.cover } }
     // Pinned first (newest pin on top), then the order you picked, like the desktop's sidebar.
@@ -743,6 +745,7 @@ fun OndaApp(player: PlayerState?) {
                 )
             },
         ) {
+          androidx.compose.runtime.CompositionLocalProvider(LocalHeld provides Held(heldIds, ::heart)) {
             Scaffold(
                 containerColor = Bg,
                 bottomBar = {
@@ -1120,6 +1123,7 @@ fun OndaApp(player: PlayerState?) {
                     }
                 }
             }
+          }
         }
 
         val p = player
@@ -2522,10 +2526,22 @@ internal fun SwipeTrackRow(
                     Text(if (missing) "${t.artist} · not on this phone" else t.artist, color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            // Like Spotify's: ⊕ for a song in no playlist, a filled ✓ once one holds it; both open Add to playlist.
+            LocalHeld.current?.takeIf { !missing && !LinkSync.isMissing(t.id) }?.let { h ->
+                val inOne = t.id in h.ids
+                IconButton(onClick = { h.open(t.id) }) {
+                    if (inOne) Icon(Icons.Rounded.CheckCircle, "In a playlist, change playlists for ${t.title}", tint = Accent)
+                    else Icon(Icons.Rounded.AddCircleOutline, "Add ${t.title} to a playlist", tint = TextDim)
+                }
+            }
             IconButton(onClick = onMenu) { Icon(Icons.Rounded.MoreVert, "More options for ${t.title}", tint = TextDim) }
         }
     }
 }
+
+/** Your songs a playlist or Liked Songs holds, and what the rows' ⊕ / ✓ does (Add to playlist, like the heart). */
+internal class Held(val ids: Set<String>, val open: (String) -> Unit)
+internal val LocalHeld = androidx.compose.runtime.staticCompositionLocalOf<Held?> { null }
 
 /**
  * A sideways swipe on a row in a scrolling list: it starts only once the finger has clearly gone sideways (twice the touch slop,
