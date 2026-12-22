@@ -133,6 +133,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerButton
@@ -370,6 +375,7 @@ fun OndaDesktop(state: AppState, player: Player?) {
                 }
             }
         }
+        Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(Bg).dragAndDropTarget(shouldStartDragAndDrop = { true }, target = drop)
             .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { e -> // the mouse's back / forward side buttons
                 when (e.button) {
@@ -462,13 +468,10 @@ fun OndaDesktop(state: AppState, player: Player?) {
             }
             if (quick) QuickSearch(ctx) { quick = false }
             if (shortcuts) ShortcutsDialog { shortcuts = false }
-            toast?.let { m ->
-                Row(Modifier.fillMaxWidth().background(Color(0xFF2E2E38)).padding(24.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(m, color = TextMain, modifier = Modifier.weight(1f).padding(vertical = 6.dp))
-                    undo?.let { u -> TextButton(onClick = { u(); toast = null; undo = null }) { Text("Undo", color = Accent, fontWeight = FontWeight.Bold) } }
-                }
-            }
             PlayerBar(ctx, panel) { panel = if (panel == it) Panel.NONE else it }
+        }
+        // Messages float at the top, over the page, like a browser's: they no longer push the window up.
+        TopNote(toast, undo) { undo?.invoke(); toast = null; undo = null }
         }
         naming?.let { n -> NamingDialog(ctx, n) { naming = null } }
       }
@@ -476,6 +479,22 @@ fun OndaDesktop(state: AppState, player: Player?) {
 }
 
 /* ---------- Shared bits ---------- */
+
+/** A short message at the very top of the window, over the page (with Undo when it can be undone); it fades in and out. */
+@Composable
+private fun BoxScope.TopNote(text: String?, undo: (() -> Unit)?, onUndo: () -> Unit) {
+    var last by remember { mutableStateOf("") }
+    var canUndo by remember { mutableStateOf(false) }
+    if (text != null) { last = text; canUndo = undo != null }
+    AnimatedVisibility(text != null, Modifier.align(Alignment.TopCenter).padding(top = 14.dp).testTag("top-note"), enter = fadeIn(), exit = fadeOut()) {
+        Surface(Modifier.widthIn(max = 620.dp), shape = RoundedCornerShape(12.dp), color = Color(0xFF2E2E38), shadowElevation = 12.dp) {
+            Row(Modifier.padding(start = 18.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(last, color = TextMain, modifier = Modifier.padding(vertical = 10.dp).weight(1f, fill = false))
+                if (canUndo) TextButton(onClick = onUndo) { Text("Undo", color = Accent, fontWeight = FontWeight.Bold) }
+            }
+        }
+    }
+}
 
 /** What rows and pages need: state, player, navigation and dialogs. */
 private class Ctx(
@@ -1201,7 +1220,9 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
             // A playlist shows its cover (yours, or its first songs'), like the phone's library; the pin follows its name.
             val art = v is View.Playlist
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(if (on) Raised else Color.Transparent)
-                .clickable { go(v) }.padding(horizontal = if (art) 6.dp else 10.dp, vertical = if (big) 10.dp else if (art) 4.dp else 7.dp),
+                .clickable { go(v) }.padding(horizontal = if (compact) 0.dp else if (art) 6.dp else 10.dp, vertical = if (big) 10.dp else if (art) 4.dp else 7.dp),
+                // Small sidebar: every icon and cover on one centre line (icons of other sizes didn't line up).
+                horizontalArrangement = if (compact) Arrangement.Center else Arrangement.Start,
                 verticalAlignment = Alignment.CenterVertically) {
                 if (art) Art(cover, 36) else Box {
                     Icon(icon, null, tint = if (on) Accent else TextDim, modifier = Modifier.size(if (big) 24.dp else 20.dp))
@@ -1228,7 +1249,7 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
             Spacer(Modifier.width(10.dp))
             Text("Onda", color = TextMain, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.weight(1f))
             Tip("Smaller sidebar (Ctrl+B)") { IconButton(onClick = { state.setCompact(true) }, Modifier.size(32.dp)) { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "Smaller sidebar", tint = TextDim) } }
-        } else Column(Modifier.padding(bottom = 12.dp)) {
+        } else Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Tip("Settings") { IconButton(onClick = { go(View.Settings) }, Modifier.size(36.dp).clip(CircleShape)) {
                 ProfilePic(state.settings.picture, 36.dp, highlighted = top == View.Settings) } }
             Tip("Wider sidebar (Ctrl+B)") { IconButton(onClick = { state.setCompact(false) }, Modifier.size(36.dp)) { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Wider sidebar", tint = TextDim) } }
@@ -1252,8 +1273,13 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
                     }
                 }
             }
-            Tip("New playlist") { IconButton(onClick = newPlaylist, Modifier.size(32.dp)) { Icon(Icons.Rounded.Add, "New playlist", tint = TextDim) } }
-            Tip("New folder") { IconButton(onClick = { dialog(Naming.NewFolder()) }, Modifier.size(32.dp)) { Icon(Icons.Rounded.CreateNewFolder, "New folder", tint = TextDim) } }
+            if (!compact) {
+                Tip("New playlist") { IconButton(onClick = newPlaylist, Modifier.size(32.dp)) { Icon(Icons.Rounded.Add, "New playlist", tint = TextDim) } }
+                Tip("New folder") { IconButton(onClick = { dialog(Naming.NewFolder()) }, Modifier.size(32.dp)) { Icon(Icons.Rounded.CreateNewFolder, "New folder", tint = TextDim) } }
+            } else Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { // one under the other, on the icons' line
+                Tip("New playlist") { IconButton(onClick = newPlaylist, Modifier.size(36.dp).testTag("side-new-playlist")) { Icon(Icons.Rounded.Add, "New playlist", tint = TextDim) } }
+                Tip("New folder") { IconButton(onClick = { dialog(Naming.NewFolder()) }, Modifier.size(36.dp).testTag("side-new-folder")) { Icon(Icons.Rounded.CreateNewFolder, "New folder", tint = TextDim) } }
+            }
         }
         val sideScroll = rememberScrollState()
         val scroller = rememberDragScroller(sideScroll) // a dragged playlist scrolls the sidebar at its edges

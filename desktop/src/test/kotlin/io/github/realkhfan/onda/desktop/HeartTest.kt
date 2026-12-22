@@ -3,8 +3,10 @@ package io.github.realkhfan.onda.desktop
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import io.github.realkhfan.onda.core.Track
@@ -78,6 +80,28 @@ class HeartTest {
             waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("Edited While Playing").fetchSemanticsNodes().size >= 2 } // the player bar and the queue's Now playing
         } finally {
             io.github.realkhfan.onda.data.Overrides.restore(song.id)
+        }
+    }
+
+    /** User report: the "Added to …" message pushed the whole window up. It floats at the top now; nothing moves. */
+    @Test fun messagesFloatAtTheTopWithoutMovingAnything() = runComposeUiTest {
+        val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
+        state.local = listOf(song)
+        val player = playing(state)
+        setContent { OndaDesktop(state, player) }
+        waitForIdle()
+        val queue = onNodeWithContentDescription("Queue")
+        val before = queue.fetchSemanticsNode().boundsInRoot
+        val gym = state.createPlaylist("Floating note list")
+        try {
+            onNodeWithContentDescription("Add to playlist").performClick(); waitForIdle()
+            onAllNodesWithText("Floating note list").onLast().performClick() // its row in the picker
+            onNodeWithText("Done").performClick(); waitForIdle()
+            onNodeWithTag("top-note").assertExists()
+            assertTrue(onNodeWithTag("top-note").fetchSemanticsNode().boundsInRoot.top < 60f) // at the very top
+            assertEquals(before, queue.fetchSemanticsNode().boundsInRoot) // the player bar didn't move
+        } finally {
+            state.deletePlaylist(gym)
         }
     }
 

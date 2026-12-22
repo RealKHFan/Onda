@@ -56,6 +56,24 @@ class NavigationTest {
         onNodeWithTag("settings-list").assertExists()
     }
 
+    /** User screenshot: in the small sidebar (Ctrl+B), New playlist and New folder sat side by side, off the icons' line. */
+    @Test fun theSmallSidebarLinesUp() = runComposeUiTest {
+        val s = state()
+        val was = s.settings.compact
+        s.setCompact(true)
+        try {
+            setContent { OndaDesktop(s, null) }
+            waitForIdle()
+            fun centre(n: androidx.compose.ui.test.SemanticsNodeInteraction) = n.fetchSemanticsNode().boundsInRoot.center.x
+            val line = centre(onNode(androidx.compose.ui.test.hasContentDescription("Wider sidebar")))
+            assertEquals(line, centre(onNodeWithTag("side-new-playlist")), 1f)
+            assertEquals(line, centre(onNodeWithTag("side-new-folder")), 1f)
+            assertTrue(onNodeWithTag("side-new-folder").fetchSemanticsNode().boundsInRoot.top >= onNodeWithTag("side-new-playlist").fetchSemanticsNode().boundsInRoot.bottom)
+        } finally {
+            s.setCompact(was)
+        }
+    }
+
     @Test fun historyGoesBackAndForthFiveStepsEachWay() {
         val forgotten = mutableListOf<String>()
         val h = History("home").apply { forget = { forgotten += it } }
