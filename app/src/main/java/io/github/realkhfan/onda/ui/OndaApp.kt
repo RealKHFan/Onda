@@ -568,10 +568,9 @@ fun OndaApp(player: PlayerState?) {
         PlaylistStore.addToPlaylist(pl.id, list.map { it.id })
         toast(if (list.size == 1) "Added to ${pl.name}" else "Added ${songCount(list.size)} to ${pl.name}")
     }
-    /** The heart: straight into the places chosen in Settings, else Add to playlist (nothing chosen, or it's in all of them). */
+    /** The heart: Add to playlist, with the places chosen in Settings already ticked (Done adds it there). */
     fun heart(id: String) {
-        PlaylistStore.heart(id, Prefs.heartTo(ctx), ownOf)?.let { (note, undo) -> undoable(note, undo) }
-            ?: run { adding = AddRequest(listOf(id), canLike = true) { pl -> PlaylistStore.addToPlaylist(pl.id, listOf(id)) } }
+        adding = AddRequest(listOf(id), canLike = true, preTick = Prefs.heartTo(ctx)) { pl -> PlaylistStore.addToPlaylist(pl.id, listOf(id)) }
     }
     fun addSongs(list: List<Track>) {
         adding = AddRequest(list.map { it.id }, canLike = list.none { LinkSync.isMissing(it.id) }) { pl -> PlaylistStore.addToPlaylist(pl.id, list.map { it.id }) }
@@ -1294,7 +1293,7 @@ fun OndaApp(player: PlayerState?) {
             onDone = { picks -> applyPicks(req, picks); adding = null },
             // A new playlist: what you ticked so far is done first, then the new one gets the songs.
             onCreate = { picks -> applyPicks(req, picks); pendingAdd = req.add; adding = null; showCreate = true },
-            ownOf = ownOf,
+            ownOf = ownOf, preTick = req.preTick,
         )
     }
 
@@ -2645,7 +2644,8 @@ private fun MenuRow(label: String, icon: ImageVector, onClick: () -> Unit) {
 internal class OfflineSwitch(val on: Boolean, val kept: Int, val total: Int, val set: (Boolean) -> Unit)
 
 /** "Add to playlist" for song [ids]: [add] puts them in a playlist; [canLike]: they're your own songs, so Liked Songs is offered. */
-private class AddRequest(val ids: List<String>, val canLike: Boolean, val add: (PlaylistStore.Playlist) -> Unit)
+/** [preTick]: the heart's places from Settings, ticked from the start. */
+private class AddRequest(val ids: List<String>, val canLike: Boolean, val preTick: List<String> = emptyList(), val add: (PlaylistStore.Playlist) -> Unit)
 
 /** What changed in the picker: playlists to add to and to take the songs out of; [like]: true/false to like or unlike, null unchanged. */
 internal data class PlaylistPicks(val add: List<PlaylistStore.Playlist>, val remove: List<PlaylistStore.Playlist>, val like: Boolean?) {
@@ -2675,11 +2675,14 @@ internal fun AddToPlaylistSheet(
     onCreate: (PlaylistPicks) -> Unit,
     /** A list's entry → the song of yours it shows as (a Spotify import's catalog song you have), so those count as in it. */
     ownOf: (String) -> String? = { null },
+    /** The heart's places from Settings (playlist ids and "liked"): ticked from the start, added on Done. */
+    preTick: List<String> = emptyList(),
 ) {
     val had = remember(playlists, ids) { playlists.filter { pl -> ids.isNotEmpty() && ids.all { PlaylistStore.holds(pl.trackIds, it, ownOf) } }.map { it.id }.toSet() }
     val wasLiked = liked != null && ids.isNotEmpty() && ids.all { PlaylistStore.holds(liked.toList(), it, ownOf) }
-    var ticked by remember(had) { mutableStateOf(had) }
-    var like by remember(wasLiked) { mutableStateOf(wasLiked) }
+    val start = remember(had, wasLiked) { HeartTo.ticks(had, wasLiked, preTick, { id -> playlists.any { it.id == id } }, liked != null) }
+    var ticked by remember(start) { mutableStateOf(start.first) }
+    var like by remember(start) { mutableStateOf(start.second) }
     var query by remember { mutableStateOf("") }
     fun picks() = PlaylistPicks(playlists.filter { it.id in ticked && it.id !in had }, playlists.filter { it.id in had && it.id !in ticked },
         like.takeIf { liked != null && it != wasLiked })

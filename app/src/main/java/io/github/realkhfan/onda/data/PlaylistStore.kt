@@ -214,20 +214,6 @@ object PlaylistStore {
         write()
     }
 
-    /**
-     * The heart ([HeartTo]): adds [id] to the places [chosen] in Settings that don't have it yet. Returns the note to show and
-     * its Undo, or null when Add to playlist should open (nothing chosen, or the song is in all of them already).
-     */
-    fun heart(id: String, chosen: List<String>, ownOf: (String) -> String? = { null }): Pair<String, () -> Unit>? {
-        val pls = playlists.value.associateBy { it.id }
-        val add = HeartTo.missing(chosen, pls::containsKey) { pid -> holds(if (pid == HeartTo.LIKED) liked.value else pls.getValue(pid).trackIds, id, ownOf) }
-        if (add.isEmpty()) return null
-        add.forEach { pid -> if (pid == HeartTo.LIKED) toggleLike(id) else addToPlaylist(pid, listOf(id)) }
-        return "Added to ${add.joinToString(", ") { if (it == HeartTo.LIKED) "Liked Songs" else pls.getValue(it).name }}" to {
-            add.forEach { pid -> if (pid != HeartTo.LIKED) removeFromPlaylist(pid, id) else if (id in liked.value) toggleLike(id) }
-        }
-    }
-
     /** The heart is filled: liked, or in a playlist the heart adds to. */
     fun hearted(id: String, chosen: List<String>, ownOf: (String) -> String? = { null }) =
         holds(liked.value, id, ownOf) || chosen.any { pid -> playlists.value.any { it.id == pid && holds(it.trackIds, id, ownOf) } }

@@ -1511,20 +1511,6 @@ class AppState(private val scope: CoroutineScope) {
     fun toggleLike(id: String) = change(withRemote(id, collection.copy(liked = if (isLiked(id)) collection.liked - id else listOf(id) + collection.liked)))
     val likedTracks: List<Track> get() = collection.liked.mapNotNull(::listed)
 
-    /**
-     * The heart ([HeartTo]): adds the song where Settings says; returns the note and its Undo, or null when Add to playlist should
-     * open (nothing chosen, or the song is in all of them already).
-     */
-    fun heart(id: String): Pair<String, () -> Unit>? {
-        val pls = collection.playlists.associateBy { it.id }
-        val add = HeartTo.missing(settings.heartTo, pls::containsKey) { pid -> holds(if (pid == HeartTo.LIKED) collection.liked else pls.getValue(pid).trackIds, id) }
-        if (add.isEmpty()) return null
-        add.forEach { pid -> if (pid == HeartTo.LIKED) toggleLike(id) else addToPlaylist(pid, id) }
-        return "Added to ${add.joinToString(", ") { if (it == HeartTo.LIKED) "Liked Songs" else pls.getValue(it).name }}" to {
-            add.forEach { pid -> if (pid != HeartTo.LIKED) removeFromPlaylist(pid, id) else if (isLiked(id)) toggleLike(id) }
-        }
-    }
-
     /** The heart is filled: liked, or in a playlist the heart adds to. */
     fun hearted(id: String) = holds(collection.liked, id) || settings.heartTo.any { pid -> collection.playlists.any { it.id == pid && holds(it.trackIds, id) } }
 

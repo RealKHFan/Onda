@@ -100,11 +100,11 @@ class HeartTest {
         assertNull(state.pickFor)
     }
 
-    /** Settings → Heart button: the heart adds straight to the chosen places (Undo there), and opens the picker once it's in all. */
-    @Test fun theHeartAddsWhereSettingsSays() = runComposeUiTest {
+    /** Settings → Heart button: the heart opens the picker with the chosen places ticked; nothing is added until Done. */
+    @Test fun theHeartOpensThePickerWithTheChosenPlacesTicked() = runComposeUiTest {
         val state = AppState(CoroutineScope(Executors.newSingleThreadExecutor().asCoroutineDispatcher()))
         state.local = listOf(song)
-        if (state.isLiked(song.id)) state.toggleLike(song.id)
+        if (!state.isLiked(song.id)) state.toggleLike(song.id) // liked from its menu first (the user's case)
         val gym = state.createPlaylist("Gym")
         val before = state.settings.heartTo
         try {
@@ -113,18 +113,12 @@ class HeartTest {
             assertEquals("liked,$gym", state.sharedSettings()["heartTo"]) // and synced with the phone
             val player = playing(state)
             setContent { OndaDesktop(state, player) }
-            onNodeWithContentDescription("Add to playlist").performClick()
-            assertTrue(state.isLiked(song.id))
-            assertEquals(listOf(song.id), state.playlistTracks(gym).map { it.id })
-            onNodeWithText("+ New playlist").assertDoesNotExist() // no picker
-            onNodeWithText("Added to Liked Songs, Gym").assertIsDisplayed()
-            onNodeWithText("Undo").performClick()
-            assertFalse(state.isLiked(song.id))
-            assertEquals(emptyList<String>(), state.playlistTracks(gym).map { it.id })
-            // In all of them already: the heart opens the picker, to take it out or add more.
-            onNodeWithContentDescription("Add to playlist").performClick()
             onNodeWithContentDescription("In Liked Songs, add to playlist").performClick()
-            onNodeWithText("+ New playlist").assertIsDisplayed()
+            onNodeWithText("+ New playlist").assertIsDisplayed() // the picker, every time
+            assertEquals(emptyList<String>(), state.playlistTracks(gym).map { it.id }) // nothing added behind your back
+            onNodeWithText("Done").performClick()
+            assertTrue(state.isLiked(song.id))
+            assertEquals(listOf(song.id), state.playlistTracks(gym).map { it.id }) // Gym was ticked: Done added it
         } finally {
             state.setHeartTo(before)
             state.deletePlaylist(gym)
@@ -143,9 +137,6 @@ class HeartTest {
             assertFalse(state.hearted(song.id))
             state.setHeartTo(listOf(gym))
             assertTrue(state.hearted(song.id))
-            assertNull(state.heart(song.id)) // in all of them: the picker
-            state.deletePlaylist(gym)
-            assertNull(state.heart(song.id)) // the chosen playlist is gone: the picker, never nothing
         } finally {
             state.setHeartTo(before)
             state.deletePlaylist(gym)

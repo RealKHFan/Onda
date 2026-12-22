@@ -43,6 +43,21 @@ class PlaylistPickerTest {
         assertEquals("Added to 2 playlists · Removed from Road trip · Saved to Liked Songs", p.note(1))
     }
 
+    /** The heart: the places chosen in Settings start ticked, and Done adds the song there. */
+    @Test fun theHeartsPlacesStartTicked() {
+        var done: PlaylistPicks? = null
+        rule.setContent {
+            AddToPlaylistSheet(listOf(road, gym, calm), { null }, listOf("s9"), liked = emptySet(), onDismiss = {}, onDone = { done = it }, onCreate = {},
+                preTick = listOf("liked", gym.id))
+        }
+        rule.onNodeWithText("Gym").assertIsOn()
+        rule.onNodeWithText("Road trip").assertIsOff()
+        rule.onNodeWithText("Done").performClick()
+        val p = done!!
+        assertEquals(listOf("Gym"), p.add.map { it.name })
+        assertEquals(true, p.like)
+    }
+
     @Test fun findAPlaylistAndCatalogSongsHaveNoLikedSongs() {
         rule.setContent {
             AddToPlaylistSheet(listOf(road, gym, calm), { null }, listOf("dz:1"), liked = null, onDismiss = {}, onDone = {}, onCreate = {})

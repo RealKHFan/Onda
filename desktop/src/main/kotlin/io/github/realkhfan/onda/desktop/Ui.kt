@@ -329,7 +329,7 @@ fun OndaDesktop(state: AppState, player: Player?) {
         }
         var panel by remember { mutableStateOf(Panel.NONE) }
         var naming by remember { mutableStateOf<Naming?>(null) }
-        LaunchedEffect(state.pickFor) { state.pickFor?.let { naming = Naming.AddTo(it, true); state.pickFor = null } }
+        LaunchedEffect(state.pickFor) { state.pickFor?.let { naming = Naming.AddTo(it, true, fromHeart = true); state.pickFor = null } } // the mini player's heart
         val scope = rememberCoroutineScope()
         var toast by remember { mutableStateOf<String?>(null) }
         var undo by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -583,7 +583,8 @@ private sealed interface Naming {
     data class Delete(val id: String, val name: String) : Naming
     data class Edit(val t: Track) : Naming
     /** "Add to playlist" for song [ids]; [canLike]: they're your own songs, so Liked Songs is offered. */
-    data class AddTo(val ids: List<String>, val canLike: Boolean) : Naming
+    /** [fromHeart]: the heart's places from Settings start ticked. */
+    data class AddTo(val ids: List<String>, val canLike: Boolean, val fromHeart: Boolean = false) : Naming
     data class Info(val t: Track) : Naming
     data class EditPlaylist(val id: String) : Naming
     /** The same artist or album for every song of a list (an album, an artist). */
@@ -600,8 +601,11 @@ private fun PlaylistPicker(ctx: Ctx, n: Naming.AddTo, close: () -> Unit) {
     val playlists = state.collection.playlists
     val had = remember(n) { playlists.filter { pl -> n.ids.all { state.holds(pl.trackIds, it) } }.map { it.id }.toSet() }
     val wasLiked = remember(n) { n.canLike && n.ids.all { state.holds(state.collection.liked, it) } }
-    var ticked by remember(n) { mutableStateOf(had) }
-    var like by remember(n) { mutableStateOf(wasLiked) }
+    val start = remember(n) {
+        io.github.realkhfan.onda.core.HeartTo.ticks(had, wasLiked, if (n.fromHeart) state.settings.heartTo else emptyList(), { id -> playlists.any { it.id == id } }, n.canLike)
+    }
+    var ticked by remember(n) { mutableStateOf(start.first) }
+    var like by remember(n) { mutableStateOf(start.second) }
     var query by remember { mutableStateOf("") }
     fun apply() {
         val add = playlists.filter { it.id in ticked && it.id !in had }
@@ -913,7 +917,7 @@ private fun TrackRow(
                 if (catalog != null) WantButton(s, catalog)
                 // The heart of a liked song adds where Settings says, else opens Add to playlist (Liked Songs first), like Spotify's.
                 else if (s.isLiked(t.id)) Tip("Add to playlist") {
-                    IconButton(onClick = { s.heart(t.id)?.let { (note, undo) -> ctx.undoable(note, undo) } ?: ctx.dialog(Naming.AddTo(listOf(t.id), true)) }) {
+                    IconButton(onClick = { ctx.dialog(Naming.AddTo(listOf(t.id), true, fromHeart = true)) }) {
                         Icon(Icons.Rounded.Favorite, "In Liked Songs, add to playlist", tint = Accent)
                     }
                 }
@@ -2692,7 +2696,7 @@ private fun rememberSmoothPosition(player: Player, phone: Boolean = false): Muta
  * first row); a catalog song (a preview) goes to Want to listen.
  */
 @Composable
-private fun SaveButton(state: AppState, id: String, undoable: (String, () -> Unit) -> Unit = { _, _ -> }, pick: (Naming.AddTo) -> Unit) {
+private fun SaveButton(state: AppState, id: String, pick: (Naming.AddTo) -> Unit) {
     val r = state.catalogSong(id)
     val saved = if (r != null) state.isWanted(r) else state.hearted(id)
     val label = when {
@@ -2702,10 +2706,10 @@ private fun SaveButton(state: AppState, id: String, undoable: (String, () -> Uni
         else -> "Add to playlist"
     }
     Tip(if (r == null) "Add to playlist" else label) {
-        // The heart adds where Settings says, else opens Add to playlist (Liked Songs first), like Spotify's.
+        // The heart opens Add to playlist (Liked Songs first), like Spotify's, with the places chosen in Settings ticked.
         IconButton(onClick = {
             if (r != null) state.toggleWant(r)
-            else state.heart(id)?.let { (note, undo) -> undoable(note, undo) } ?: pick(Naming.AddTo(listOf(id), true))
+            else pick(Naming.AddTo(listOf(id), true, fromHeart = true))
         }) {
             Icon(
                 when { r != null && saved -> Icons.Rounded.Bookmark; r != null -> Icons.Rounded.BookmarkBorder; saved -> Icons.Rounded.Favorite; else -> Icons.Rounded.FavoriteBorder },
@@ -2829,7 +2833,7 @@ private fun PlayerBar(ctx: Ctx, panel: Panel, toggle: (Panel) -> Unit) {
                     player.error?.let { Text(it, color = ErrorRed, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         ?: Text(qualityOf(state, cur).orEmpty(), color = Accent.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1) // keeps its line: nothing jumps when it arrives
                 }
-                if (state.canSave(cur.id)) SaveButton(state, cur.id, ctx.undoable, ctx.dialog)
+                if (state.canSave(cur.id)) SaveButton(state, cur.id, ctx.dialog)
             } }
         }
         Column(Modifier.weight(1.3f), horizontalAlignment = Alignment.CenterHorizontally) {

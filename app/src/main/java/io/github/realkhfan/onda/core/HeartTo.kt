@@ -12,16 +12,17 @@ object HeartTo {
     fun text(ids: List<String>): String = ids.distinct().joinToString(",")
 
     /**
-     * Where the heart still adds the song: the chosen places that still exist ([exists] gets playlist ids) and don't have it yet
-     * ([has]). Empty: open Add to playlist (nothing chosen, or it's in all of them already, so you can take it out there).
+     * The heart opens Add to playlist with these ticked: where the song already is ([had], [wasLiked]), plus the places chosen in
+     * Settings that still exist ([exists] gets playlist ids). Done saves; nothing is added without you seeing it (before, a song
+     * liked from its menu went into a chosen playlist silently).
      */
-    fun missing(chosen: List<String>, exists: (String) -> Boolean, has: (String) -> Boolean): List<String> =
-        chosen.filter { it == LIKED || exists(it) }.filterNot(has)
+    fun ticks(had: Set<String>, wasLiked: Boolean, chosen: List<String>, exists: (String) -> Boolean, canLike: Boolean): Pair<Set<String>, Boolean> =
+        (had + chosen.filter { it != LIKED && exists(it) }) to (wasLiked || (canLike && LIKED in chosen))
 
     /** Settings' line for the choice ([name] gets playlist ids; null: deleted). */
     fun describe(chosen: List<String>, name: (String) -> String?): String {
         val names = chosen.mapNotNull { if (it == LIKED) "Liked Songs" else name(it) }
-        return if (names.isEmpty()) "Opens Add to playlist, so you pick each time." else "Adds the song to ${names.joinToString(", ")}. " +
-            "Tap it again on a song that's already there to change its playlists."
+        return if (names.isEmpty()) "Opens Add to playlist, so you pick each time." else "Opens Add to playlist with ${names.joinToString(", ")} " +
+            "already ticked: Done adds it there."
     }
 }
