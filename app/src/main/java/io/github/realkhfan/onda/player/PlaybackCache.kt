@@ -33,6 +33,14 @@ object PlaybackCache {
         runCatching { mark.writeText("1") }
     }
 
+    /** The whole song at [url] is kept here (it plays without the server). */
+    fun whole(context: Context, url: String): Boolean = runCatching {
+        val c = get(context)
+        val key = key(url)
+        val length = androidx.media3.datasource.cache.ContentMetadata.getContentLength(c.getContentMetadata(key))
+        length > 0 && c.isCached(key, 0, length)
+    }.getOrDefault(false)
+
     fun clear(context: Context) {
         val c = get(context)
         c.keys.toList().forEach { runCatching { c.removeResource(it) } }

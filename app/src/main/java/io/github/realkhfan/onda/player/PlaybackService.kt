@@ -21,6 +21,9 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.common.PlaybackException
 import io.github.realkhfan.onda.data.Watchdog
+import io.github.realkhfan.onda.data.Server
+import io.github.realkhfan.onda.data.Subsonic
+import io.github.realkhfan.onda.data.Http
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -50,6 +53,7 @@ class PlaybackService : MediaLibraryService() {
         // Previews queued as "dzpreview:<id>" get a fresh link right before they load.
         // Streams (http/https) go through the playback cache; your files are read directly.
         PlaybackCache.clearOldOnce(this)
+        Reach.whole = { PlaybackCache.whole(this, it) }
         val cached = CacheDataSource.Factory()
             .setCache(PlaybackCache.get(this))
             .setUpstreamDataSourceFactory(DefaultHttpDataSource.Factory())
@@ -335,10 +339,49 @@ class PlaybackService : MediaLibraryService() {
      * happened goes into the freeze and crash report.
      */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    /** The server didn't answer at all: try it again every minute, and on a new network, until it does. */
+    private var watching: kotlinx.coroutines.Job? = null
+    private fun watchServer() {
+        if (watching?.isActive == true) return
+        watching = scope.launch {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            val changed = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { changed.trySend(Unit) }
+            }
+            runCatching { cm.registerDefaultNetworkCallback(callback) }
+            try {
+                while (Reach.away.value) {
+                    kotlinx.coroutines.withTimeoutOrNull(60_000) { changed.receive() }
+                    val cfg = Server.config.value ?: run { Reach.back(); break }
+                    val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 5_000)) }.isSuccess
+                    }
+                    if (ok) Reach.back()
+                }
+            } finally {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
     private fun recover(player: ExoPlayer, e: PlaybackException) {
         val item = player.currentMediaItem ?: return
         val uri = item.localConfiguration?.uri?.toString().orEmpty()
         Effects.attach(player.audioSessionId)
+        if (item.mediaId.startsWith(Server.PREFIX) && uri.startsWith("http") &&
+            (e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED || e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
+            // No answer at all (off, or away from home without a VPN): on to what's on this phone, no retry of each Drive song.
+            Reach.lost()
+            watchServer()
+            val next = Reach.nextPlayable(player.mediaItemCount, player.currentMediaItemIndex) { i ->
+                player.getMediaItemAt(i).let { Reach.playable(it.mediaId, it.localConfiguration?.uri?.toString().orEmpty()) }
+            }
+            Watchdog.event(this, "Playback stopped: ${e.errorCodeName} in \"${item.mediaMetadata.title}\" · Onda Server can't be reached · " +
+                if (next >= 0) "on to the next song on this phone" else "nothing on this phone to play next")
+            if (next >= 0) { player.seekTo(next, 0); player.prepare() }
+            return
+        }
         val now = System.currentTimeMillis()
         val retry = uri.startsWith("http") && (retried[item.mediaId] ?: 0L) < now - 10 * 60_000L
         val skip = !retry && ++failedInRow <= 3 && player.hasNextMediaItem()

@@ -461,6 +461,7 @@ fun OndaApp(player: PlayerState?) {
     fun toast(msg: String) {
         scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(msg) }
     }
+    LaunchedEffect(Unit) { io.github.realkhfan.onda.player.Reach.notices.collect { toast(it) } } // "Onda Server can't be reached…", once
     /** A message with Undo, like the desktop's. */
     fun undoable(msg: String, undo: () -> Unit) {
         scope.launch {
@@ -1775,8 +1776,10 @@ internal fun TrackListScreen(
         Smart.sorted(tracks, sort, counts, MusicLibrary.addedAt.value).filter { f.isEmpty() || Match.norm("${it.title} ${it.artist} ${it.album}").contains(f) }
     }
     val picked = shown.filter { it.id in selected }
-    // Songs only on your PC (after a sync) are listed greyed out but never played or queued.
-    val playable = remember(shown) { shown.filterNot { LinkSync.isMissing(it.id) } }
+    // Songs only on your PC (after a sync), and Drive songs while Onda Server is away (unless they're on the phone), are listed
+    // greyed out but never played.
+    val away by io.github.realkhfan.onda.player.Reach.away.collectAsState()
+    val playable = remember(shown, away) { shown.filter(io.github.realkhfan.onda.player.Reach::playable) }
     val pickedHere = picked.filterNot { LinkSync.isMissing(it.id) }
     Column(Modifier.fillMaxSize()) {
         if (selected.isNotEmpty()) {
@@ -1860,7 +1863,7 @@ internal fun TrackListScreen(
                 val selecting = selected.isNotEmpty()
                 val toggle = { selected = if (t.id in selected) selected - t.id else selected + t.id }
                 val row = @Composable {
-                    val missing = LinkSync.isMissing(t.id)
+                    val missing = LinkSync.isMissing(t.id) || (away && !io.github.realkhfan.onda.player.Reach.playable(t))
                     SwipeTrackRow(
                         t, player?.currentId == t.id, onQueue = { onQueue(t) }, onMenu = { onMenu(t) },
                         selected = t.id in selected, onLongClick = toggle, missing = missing, onAddTo = onAddTo?.let { add -> { add(listOf(t)) } },

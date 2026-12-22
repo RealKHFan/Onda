@@ -225,7 +225,13 @@ class PlayerState(val controller: MediaController) {
         items: List<MediaItem>, start: Int, kind: String, label: String,
         id: String? = null, shuffled: Boolean = shuffle, keepOrder: Boolean = false,
     ) {
-        if (items.isEmpty()) return
+        // Songs that can't play now (only on the PC, a Drive song while the server is away) never go into the queue.
+        val (playable, at) = Reach.pick(items, start) { Reach.playable(it.mediaId, it.localConfiguration?.uri?.toString().orEmpty()) }
+            ?: run { if (items.isNotEmpty()) Reach.say(if (Reach.away.value) Reach.AWAY_NOTE else "Nothing here can play on this phone"); return }
+        playOk(playable, at, kind, label, id, shuffled, keepOrder)
+    }
+
+    private fun playOk(items: List<MediaItem>, start: Int, kind: String, label: String, id: String?, shuffled: Boolean, keepOrder: Boolean) {
         sourceKind = kind; sourceLabel = label; sourceId = id
         LastSession.source = LastSession.Source(kind, label, id)
         if (Remote.on.value) { // plays on the PC, with the PC's own shuffle

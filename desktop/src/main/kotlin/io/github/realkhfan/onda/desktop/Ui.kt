@@ -548,8 +548,9 @@ private class Ctx(
     }
     /** Songs that can't play here (only on your phone, or on Proton Drive while it's out of reach) are skipped. */
     fun play(list: List<Track>, i: Int) {
-        val here = list.filterNot(state::unplayable)
-        if (here.isNotEmpty()) player?.play(here.map(state::item), here.indexOf(list.getOrNull(i)).coerceAtLeast(0))
+        val (here, at) = io.github.realkhfan.onda.core.Queues.pick(list, i) { !state.unplayable(it) }
+            ?: run { if (list.isNotEmpty()) toast("Nothing here can play on this PC right now."); return }
+        player?.play(here.map(state::item), at)
     }
     fun playRemote(list: List<RemoteTrack>, i: Int) {
         val items = list.mapNotNull(state::item)
