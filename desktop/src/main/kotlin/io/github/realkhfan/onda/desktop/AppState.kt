@@ -956,6 +956,7 @@ class AppState(private val scope: CoroutineScope) {
             val (drive, files) = rest.partition { it.id.startsWith(Navidrome.PREFIX) }
             val raw = local.associateBy { it.id } // own tags, before the rescan gives the files their new ids
             val r = withContext(Dispatchers.IO) { Renames.apply(files) }
+            renaming = renaming?.let { it.copy(finished = it.finished + r.moved.keys) }
             Overrides.knowNames(files.filter { it.id in r.moved }.mapNotNull { p -> raw[p.id]?.let { LinkSync.nameOf(it, p.to, at(p)) } }.toMap())
             if (files.isNotEmpty()) { rescanNow(); migrateIds(r.moved) }
             progress(files.size)
@@ -977,8 +978,11 @@ class AppState(private val scope: CoroutineScope) {
                 if (ok) sent += p
                 progress(1, onServer = if (later) sent.size else 0)
             }
+            val sentIds = sent.map { it.id }
             val stuck = if (later && sent.isNotEmpty() && cfg != null)
-                waitForQueue(cfg, { it.renaming }) { n -> renaming = renaming?.copy(onServer = n) } else null
+                waitForQueue(cfg, { it.renaming }, onScan = { st ->
+                    renaming = renaming?.let { it.copy(finished = it.finished + Subsonic.finished(sentIds, st.renamingIds, Navidrome.PREFIX)) }
+                }) { n -> renaming = renaming?.copy(onServer = n) } else null
             val listed = drive.isEmpty() || syncAndWait()
             val left = renaming?.onServer ?: 0
             // Which Drive files have their new name, as the server's list shows them now; those still queued there aren't failures.
@@ -1003,7 +1007,7 @@ class AppState(private val scope: CoroutineScope) {
      * "Rename files" or "Write your edits into the files" while it runs: [done] of [total] handled here; Onda Server still has [onServer]
      * to do. The page shows it when you come back.
      */
-    data class Progress(val done: Int, val total: Int, val onServer: Int = 0)
+    data class Progress(val done: Int, val total: Int, val onServer: Int = 0, val finished: Set<String> = emptySet())
     var renaming by mutableStateOf<Progress?>(null); private set
     /** What the last "Rename files" did, for the page when you come back; [renameNote]: what Onda Server still does. */
     var renamed by mutableStateOf<Renames.Result?>(null)
@@ -1024,7 +1028,8 @@ class AppState(private val scope: CoroutineScope) {
      * Asks Onda Server how many of a queue are left ([left]) until none are, telling [onLeft] each count; gives up after [maxMs]. Returns
      * the server's problem when the queue stood still for a minute with one (Proton signed out: it carries on once connected again).
      */
-    private suspend fun waitForQueue(cfg: Subsonic.Config, left: (Subsonic.Scan) -> Int, maxMs: Long = 12 * 3_600_000L, onLeft: (Int) -> Unit): String? {
+    private suspend fun waitForQueue(cfg: Subsonic.Config, left: (Subsonic.Scan) -> Int, maxMs: Long = 12 * 3_600_000L,
+                                     onScan: (Subsonic.Scan) -> Unit = {}, onLeft: (Int) -> Unit): String? {
         var waited = 0L
         var before = -1
         var still = 0L
@@ -1032,6 +1037,7 @@ class AppState(private val scope: CoroutineScope) {
             delay(serverPollMs); waited += serverPollMs
             val st = serverStatus(cfg) ?: continue // out of reach for a moment: it carries on there
             val n = left(st)
+            onScan(st)
             onLeft(n)
             if (n == 0) return null
             still = if (st.problem != null && n == before) still + serverPollMs else 0
@@ -1207,7 +1213,7 @@ class AppState(private val scope: CoroutineScope) {
                     true
                 }
                 if (ok) here++ else failed += c.from.title
-                writing = writing?.let { it.copy(done = it.done + 1) }
+                writing = writing?.let { it.copy(done = it.done + 1, finished = if (ok) it.finished + c.from.id else it.finished) }
             }
             if (here > 0) rescanNow()
             val cfg = settings.server
@@ -1225,7 +1231,10 @@ class AppState(private val scope: CoroutineScope) {
                 if (ok) sent += c
                 writing = writing?.let { it.copy(done = it.done + 1, onServer = sent.size) }
             }
-            val stuck = if (sent.isNotEmpty() && cfg != null) waitForQueue(cfg, { it.writing }) { n -> writing = writing?.copy(onServer = n) } else null
+            val sentIds = sent.map { it.from.id }
+            val stuck = if (sent.isNotEmpty() && cfg != null) waitForQueue(cfg, { it.writing }, onScan = { st ->
+                writing = writing?.let { it.copy(finished = it.finished + Subsonic.finished(sentIds, st.writingIds, Navidrome.PREFIX)) }
+            }) { n -> writing = writing?.copy(onServer = n) } else null
             val listed = drive.isEmpty() || syncAndWait()
             val left = writing?.onServer ?: 0
             // What the server's list shows now: a file it couldn't write keeps its old details (and shows up again to try once more).

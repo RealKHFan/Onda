@@ -23,6 +23,8 @@ object RenameJob {
     data class State(
         val running: Boolean = false, val done: Int = 0, val total: Int = 0, val onServer: Int = 0,
         val message: String? = null, val undo: List<FileNames.Rename> = emptyList(),
+        /** The files renamed so far: they leave the list as they're done. */
+        val finished: Set<String> = emptySet(),
     )
 
     private val _state = MutableStateFlow(State())
@@ -56,7 +58,7 @@ object RenameJob {
             val (drive, files) = changes.partition { it.id.startsWith(Server.PREFIX) }
             val here = Renamer.apply(app, files)
             if (here.renamed > 0) MusicLibrary.rescanSoon(app)
-            _state.update { it.copy(done = files.size) }
+            _state.update { it.copy(done = files.size, finished = files.filter { it.from !in here.failed }.mapTo(HashSet()) { it.id }) }
             val later = Server.canRenameLater()
             val sent = ArrayList<FileNames.Rename>()
             if (later && Server.canSendLists()) { // 0.1.7: a few lists instead of a request per file
@@ -67,8 +69,11 @@ object RenameJob {
                 if (Server.rename(c.id, c.to, later)) sent += c
                 _state.update { it.copy(done = it.done + 1, onServer = if (later) sent.size else 0) }
             }
+            val ids = sent.map { it.id }
             val problem = if (later && sent.isNotEmpty())
-                Server.waitForQueue(pollMs, waitForServerMs, { it.renaming }) { n -> _state.update { it.copy(onServer = n) } } else null
+                Server.waitForQueue(pollMs, waitForServerMs, { it.renaming }, { st ->
+                    _state.update { it.copy(finished = it.finished + Subsonic.finished(ids, st.renamingIds, Server.PREFIX)) }
+                }) { n -> _state.update { it.copy(onServer = n) } } else null
             if (drive.isNotEmpty()) Server.syncAndWait()
             val listed = Server.problem.value == null
             // Which Drive files have their new name, as the server's list shows them now.

@@ -47,6 +47,8 @@ class ServerScanTest {
         Server.disconnect(ctx)
         theNewestServerWritesInTheBackground()
         Server.disconnect(ctx)
+        eachDoneSongLeavesTheList()
+        Server.disconnect(ctx)
         listsGoAsAFewRequestsWithTheirCovers()
         Server.disconnect(ctx)
         driveSongsBringLoudnessLyricsAndWhatTheyAre()
@@ -237,6 +239,45 @@ class ServerScanTest {
             waitFor("seen") { WriteJob.state.value.running }
             waitFor("done there") { !WriteJob.state.value.running }
             assertEquals("Onda Server has written your edits into your Drive files.", WriteJob.state.value.message)
+        }
+    }
+
+    /** 0.1.17 (backlog 27): the server names the songs still queued, so each one written or renamed leaves the list at once. */
+    private fun eachDoneSongLeavesTheList() {
+        MockOndaServer("0.1.17").use { s ->
+            val queue = java.util.concurrent.CopyOnWriteArrayList<String>()
+            s.answer = { method, q ->
+                when (method) {
+                    "ondaWriteTags", "ondaRename" -> org.json.JSONArray(q.getValue("items")).let { a ->
+                        (0 until a.length()).forEach { queue += a.getJSONObject(it).getString("id") }
+                        s.ok(""","scanStatus":{"ondaWriting":${queue.size},"ondaRenaming":${queue.size}},"ondaRefused":[]""")
+                    }
+                    // One done each time it's asked, the first in line first.
+                    "getScanStatus" -> {
+                        if (queue.isNotEmpty()) queue.removeAt(0)
+                        val ids = queue.joinToString(",") { "\"$it\"" }
+                        s.ok(""","scanStatus":{"scanning":false,"count":3,"ondaWriting":${queue.size},"ondaRenaming":${queue.size},""" +
+                            """"ondaWritingIds":[$ids],"ondaRenamingIds":[$ids]}""")
+                    }
+                    else -> null
+                }
+            }
+            connect(s)
+            fun t(id: String) = io.github.realkhfan.onda.core.Track(id, "", "Song $id", "Dunes", "Sand", "Dunes", 0, 0, "", null)
+            WriteJob.pollMs = 100
+            val seen = java.util.concurrent.CopyOnWriteArrayList<Set<String>>()
+            WriteJob.start(listOf("a", "b", "c").map { io.github.realkhfan.onda.core.SpotifyImport.Details(t("srv:$it"), "New $it", "Dunes", "Sand") })
+            waitFor("written one by one") {
+                WriteJob.state.value.let { st -> if (st.running && (seen.isEmpty() || seen.last() != st.finished)) seen += st.finished; !st.running }
+            }
+            assertTrue("seen: $seen", seen.contains(setOf("srv:a")) && seen.contains(setOf("srv:a", "srv:b")))
+            queue.clear(); seen.clear()
+            RenameJob.pollMs = 100
+            RenameJob.start(ctx, listOf("a", "b").map { io.github.realkhfan.onda.core.FileNames.Rename("srv:$it", "0$it.mp3", "Dunes - $it.mp3") }, undoing = false)
+            waitFor("renamed one by one") {
+                RenameJob.state.value.let { st -> if (st.running && (seen.isEmpty() || seen.last() != st.finished)) seen += st.finished; !st.running }
+            }
+            assertTrue("seen: $seen", seen.contains(setOf("srv:a")))
         }
     }
 

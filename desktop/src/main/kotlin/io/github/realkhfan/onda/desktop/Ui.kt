@@ -4206,6 +4206,8 @@ private fun RenamePage(ctx: Ctx, back: (() -> Unit)?) {
                     running != null -> {
                         Text(
                             when {
+                                running.finished.isNotEmpty() && running.onServer > 0 ->
+                                    "${running.finished.size} renamed, Onda Server renames ${running.onServer} more in your Drive (a few seconds each). It carries on when you close Onda."
                                 running.done < running.total -> "Renaming ${running.done} of ${running.total}… You can go elsewhere: it carries on."
                                 running.onServer > 0 -> "Onda Server renames ${running.onServer} more in your Drive (a few seconds each). It carries on when you close Onda."
                                 else -> "Finishing…"
@@ -4230,7 +4232,8 @@ private fun RenamePage(ctx: Ctx, back: (() -> Unit)?) {
                 }
             }
         }
-        if (result == null && !busy) items(plan, key = { it.id }) { r ->
+        // While it runs, each file leaves the list once it's renamed.
+        if (result == null) items(if (running != null) plan.filterNot { it.id in running.finished } else plan, key = { it.id }) { r ->
             Column(Modifier.padding(24.dp, 6.dp)) {
                 if (r.id.startsWith(Navidrome.PREFIX) || r.id.startsWith(Proton.PREFIX)) Text("Proton Drive", color = Accent, fontSize = 11.sp)
                 Text(r.from, color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -4481,6 +4484,8 @@ private fun WriteTagsPage(ctx: Ctx, back: (() -> Unit)?) {
                     running != null -> {
                         Text(
                             when {
+                                running.finished.isNotEmpty() && running.onServer > 0 ->
+                                    "${running.finished.size} written, Onda Server writes ${running.onServer} more in your Drive. It carries on when you close Onda."
                                 running.done < running.total -> "Writing ${running.done} of ${running.total}… You can go elsewhere: it carries on."
                                 running.onServer > 0 -> "Onda Server writes ${running.onServer} more in your Drive (each is downloaded and uploaded " +
                                     "again, so hundreds take hours). It carries on when you close Onda."
@@ -4509,8 +4514,9 @@ private fun WriteTagsPage(ctx: Ctx, back: (() -> Unit)?) {
                 }
             }
         }
-        if (done == null && !busy) items(plan, key = { it.from.id }) { d ->
-            DetailsRow(d, d.from.id in selected, true) { selected = if (it) selected + d.from.id else selected - d.from.id }
+        // While it runs, each song leaves the list once it's written.
+        if (done == null) items(if (running != null) plan.filterNot { it.from.id in running.finished } else plan, key = { it.from.id }) { d ->
+            DetailsRow(d, d.from.id in selected, !busy) { selected = if (it) selected + d.from.id else selected - d.from.id }
         }
     }
 }

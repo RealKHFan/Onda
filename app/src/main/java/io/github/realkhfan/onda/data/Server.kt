@@ -307,7 +307,7 @@ object Server {
      * [maxMs]. Returns the server's problem when the queue stood still for a minute with one (Proton signed out: it carries on once
      * connected again).
      */
-    suspend fun waitForQueue(pollMs: Long, maxMs: Long, left: (Subsonic.Scan) -> Int, onLeft: (Int) -> Unit): String? {
+    suspend fun waitForQueue(pollMs: Long, maxMs: Long, left: (Subsonic.Scan) -> Int, onScan: (Subsonic.Scan) -> Unit = {}, onLeft: (Int) -> Unit): String? {
         var waited = 0L
         var before = -1
         var still = 0L
@@ -315,6 +315,7 @@ object Server {
             kotlinx.coroutines.delay(pollMs); waited += pollMs
             val st = status() ?: continue // out of reach for a moment: it carries on there
             val n = left(st)
+            onScan(st)
             onLeft(n)
             if (n == 0) return null
             still = if (st.problem != null && n == before) still + pollMs else 0

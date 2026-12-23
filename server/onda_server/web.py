@@ -315,6 +315,7 @@ def make_handler(store, hub):
                 return self._sub_ok(scanStatus={"scanning": hub.scanning(user), "count": stats["songs"], "ondaIndexing": stats["indexing"],
                                                 "ondaWithDetails": stats["withDetails"], "ondaProblem": stats["problem"],
                                                 "ondaWriting": stats["writing"], "ondaRenaming": stats["renaming"],
+                                                "ondaWritingIds": stats["writingIds"], "ondaRenamingIds": stats["renamingIds"],
                                                 "ondaRenameFailed": stats["renameFailed"], "ondaWriteFailed": stats["writeFailed"],
                                                 "ondaIdentifying": stats["identifying"], "ondaIdentifyFailed": stats["identifyFailed"],
                                                 "ondaIdentifyProblem": stats["identifyProblem"], "ondaMeasured": stats["measured"],

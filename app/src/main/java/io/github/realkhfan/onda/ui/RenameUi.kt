@@ -109,8 +109,10 @@ internal fun RenameScreen(
                 Text("All file names already match their tags.", color = TextDim, modifier = Modifier.padding(vertical = 16.dp))
             }
         }
+        // While it runs, each file leaves the list once it's renamed.
+        val shown = remember(plan, job.finished, busy) { if (busy) plan.filterNot { it.id in job.finished } else plan }
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
-            items(plan, key = { it.id }) { r ->
+            items(shown, key = { it.id }) { r ->
                 val on = r.id in selected
                 Row(
                     Modifier.fillMaxWidth().clickable { selected = if (on) selected - r.id else selected + r.id }.padding(8.dp, 6.dp),
@@ -286,8 +288,10 @@ internal fun WriteTagsScreen(plan: List<SpotifyImport.Details>, canWrite: Boolea
             }
             if (plan.isEmpty() && !busy) Text("Your Proton Drive files already say what Onda shows.", color = TextDim, modifier = Modifier.padding(vertical = 16.dp))
         }
+        // While it runs, each song leaves the list once it's written.
+        val shown = remember(plan, job.finished, busy) { if (busy) plan.filterNot { it.from.id in job.finished } else plan }
         LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp)) {
-            items(plan, key = { it.from.id }) { d ->
+            items(shown, key = { it.from.id }) { d ->
                 DetailsRow(d, d.from.id in selected, canWrite && !busy) { selected = if (it) selected + d.from.id else selected - d.from.id }
             }
         }
@@ -408,11 +412,14 @@ internal fun writeProgress(s: WriteJob.State): String = when {
     s.onServer > 0 -> "Onda Server writes ${s.onServer} more ${if (s.onServer == 1) "file" else "files"} (each is downloaded and uploaded again, so " +
         "hundreds take hours). It carries on when you leave or close Onda."
     else -> "Finishing…"
-}
+} + done(s.finished.size)
+
+/** " 12 done: they left the list." */
+private fun done(n: Int) = if (n == 0) "" else " $n done: they left the list."
 
 /** What "Rename files" is doing right now, for the screen and Settings. */
 internal fun renameProgress(s: RenameJob.State): String = when {
     s.done < s.total -> "Renaming ${s.done} of ${s.total}… You can leave this screen: it carries on."
     s.onServer > 0 -> "Onda Server renames ${s.onServer} more in your Drive (a few seconds each). It carries on when you leave or close Onda."
     else -> "Finishing…"
-}
+} + done(s.finished.size)

@@ -15,8 +15,9 @@ import kotlinx.coroutines.launch
  * files one after another (each is downloaded, changed and uploaded as a new revision), also when Onda is closed.
  */
 object WriteJob {
-    /** [sent] of [total] handed to the server; [onServer]: files it still has to write. */
-    data class State(val running: Boolean = false, val sent: Int = 0, val total: Int = 0, val onServer: Int = 0, val message: String? = null)
+    /** [sent] of [total] handed to the server; [onServer]: files it still has to write; [finished]: the songs written (they leave the list). */
+    data class State(val running: Boolean = false, val sent: Int = 0, val total: Int = 0, val onServer: Int = 0, val message: String? = null,
+                     val finished: Set<String> = emptySet())
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -40,7 +41,8 @@ object WriteJob {
                 if (Server.writeTags(d.from.id, d.title, d.artist, d.album)) sent += d
                 _state.update { it.copy(sent = it.sent + 1, onServer = sent.size) }
             }
-            val problem = if (sent.isEmpty()) null else wait()
+            val ids = sent.map { it.from.id }
+            val problem = if (sent.isEmpty()) null else wait { st -> _state.update { it.copy(finished = Subsonic.finished(ids, st.writingIds, Server.PREFIX)) } }
             Server.syncAndWait()
             finish(Server.problem.value == null, plan.size, sent, problem)
         }
@@ -60,7 +62,8 @@ object WriteJob {
         }
     }
 
-    private suspend fun wait() = Server.waitForQueue(pollMs, waitForServerMs, { it.writing }) { n -> _state.update { it.copy(onServer = n) } }
+    private suspend fun wait(onScan: (Subsonic.Scan) -> Unit = {}) =
+        Server.waitForQueue(pollMs, waitForServerMs, { it.writing }, onScan) { n -> _state.update { it.copy(onServer = n) } }
 
     private fun finish(listed: Boolean, total: Int, sent: List<SpotifyImport.Details>, problem: String?) {
         // What the server's list shows now: a file it couldn't write keeps its old details (and shows up again to try once more).

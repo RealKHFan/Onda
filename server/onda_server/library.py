@@ -113,6 +113,8 @@ class Library:
         return {"songs": len(songs), "withDetails": sum(1 for s in songs if s.get("tagged") == s["rev"]), "scanned": self.scanned,
                 "scanning": self.scanning, "indexing": self.indexing, "problem": self.problem, "writing": sum(1 for s in songs if s.get("want")),
                 "renaming": sum(1 for s in songs if s.get("renameTo")), "renameFailed": self.rename_failed, "writeFailed": self.write_failed,
+                # 0.1.17: which ones are still queued, so the apps show each one leave as it's done
+                "writingIds": [s["id"] for s in songs if s.get("want")], "renamingIds": [s["id"] for s in songs if s.get("renameTo")],
                 "identifying": sum(1 for s in songs if s.get("identify")), "identifyFailed": self.identify_failed,
                 "identifyProblem": self.identify_problem, "acoustidKey": bool(self.hub.store.settings(self.owner).get("acoustidKey")),
                 "measured": sum(1 for s in songs if "gain" in s)}

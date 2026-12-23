@@ -69,11 +69,14 @@ class OndaServerToolsTest {
                 "getScanStatus" -> if (queue.isNotEmpty()) {
                     val (id, name) = queue.removeAt(0)
                     if ("(edit)" in name) failedInQueue++ else names[id] = name // a name taken meanwhile
-                    ok(""","scanStatus":{"scanning":false,"count":4,"ondaRenaming":${queue.size},"ondaRenameFailed":$failedInQueue}""")
+                    // 0.1.17 also names the ones still queued.
+                    val left = queue.joinToString(",") { "\"${it.first}\"" }
+                    ok(""","scanStatus":{"scanning":false,"count":4,"ondaRenaming":${queue.size},"ondaRenameFailed":$failedInQueue,"ondaRenamingIds":[$left]}""")
                 } else if (writes.isNotEmpty()) {
                     val (id, d) = writes.removeAt(0)
                     if (id.isNotEmpty()) details[id] = d
-                    ok(""","scanStatus":{"scanning":false,"count":4,"ondaWriting":${writes.size}}""")
+                    val left = writes.joinToString(",") { "\"${it.first}\"" }
+                    ok(""","scanStatus":{"scanning":false,"count":4,"ondaWriting":${writes.size},"ondaWritingIds":[$left]}""")
                 } else (statusCalls.incrementAndGet() >= 3).let { done -> scanned = done; ok(""","scanStatus":{"scanning":${!done},"count":${if (done) 4 else 3}}""") }
                 "ondaRename" -> if (q.containsKey("items")) {
                     lists += "ondaRename"
@@ -153,8 +156,14 @@ class OndaServerToolsTest {
             )
             val job = CoroutineScope(ui).async { s.renameFiles(later) }
             var sawServerWorking = false
-            waitFor("renamed on the server") { sawServerWorking = sawServerWorking || (s.renaming?.onServer ?: 0) > 0; job.isCompleted }
+            var sawOneLeave = false // backlog 27: the first one done leaves the list while the second is still queued
+            waitFor("renamed on the server") {
+                sawServerWorking = sawServerWorking || (s.renaming?.onServer ?: 0) > 0
+                sawOneLeave = sawOneLeave || s.renaming?.finished == setOf("srv:s2")
+                job.isCompleted
+            }
             assertTrue(sawServerWorking)
+            assertTrue(sawOneLeave)
             val r2 = runBlocking { job.await() }
             assertEquals(listOf("s2:Dunes - Glass (live).mp3 (queued)", "s4:Arrival - Late (edit).mp3 (queued)"), renamed.toList())
             assertEquals(listOf("srv:s2"), r2.undo.map { it.id }) // only what the list shows renamed

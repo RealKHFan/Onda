@@ -620,6 +620,22 @@ class WriteQueueTest(Base):
         self.assertEqual({"One (Live)", "Tagged (Edit)", "No Cover (Demo)"} - set(self.songs()), set())
         self.assertEqual(self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaWriteFailed"], 0)
 
+    def test_the_status_names_the_songs_still_to_write(self):
+        """0.1.17 (backlog 27): the apps tick each song off as it's written, not only the count."""
+        self.read_library()
+        lib = self.hub.library("tim")
+        songs = self.songs()
+        one, two = songs["Song One"]["id"], songs["Tagged Title"]["id"]
+        with lib._renames:  # holds the writing pass, so both are still queued when asked
+            self.sub("ondaWriteTags", "tim", "secret pass", id=one, title="One (Live)")
+            until(lambda: lib.indexing)
+            self.sub("ondaWriteTags", "tim", "secret pass", id=two, title="Tagged (Edit)")
+            st = self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]
+            self.assertEqual(set(st["ondaWritingIds"]), {one, two})
+            self.assertEqual(st["ondaRenamingIds"], [])
+        until(lambda: lib.stats()["writing"] == 0 and not lib.indexing, 60)
+        self.assertEqual(self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaWritingIds"], [])
+
     def test_a_file_that_cant_be_written_is_counted_and_not_tried_forever(self):
         self.read_library()
         lib = self.hub.library("tim")
@@ -689,6 +705,7 @@ class RenameQueueTest(Base):
         until(lambda: self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaRenaming"] == 0)
         st = self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]
         self.assertEqual(st["ondaRenameFailed"], 1)
+        self.assertEqual(st["ondaRenamingIds"], [])  # 0.1.17: none left by name either
         names = sorted(os.listdir(os.path.join(self.drive, "Music")))
         self.assertIn("band - Tagged.mp3", names)
         self.assertIn("Plain - No Cover.mp3", names, "a taken name leaves the file as it was")

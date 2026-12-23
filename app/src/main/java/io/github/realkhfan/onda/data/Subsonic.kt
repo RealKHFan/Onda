@@ -56,14 +56,22 @@ object Subsonic {
     data class Scan(val scanning: Boolean, val count: Int, val indexing: Boolean, val withDetails: Int, val problem: String?, val writing: Int = 0,
                     val renaming: Int = 0, val renameFailed: Int = 0, val writeFailed: Int = 0,
                     val identifying: Int = 0, val identifyFailed: Int = 0, val identifyProblem: String? = null, val acoustidKey: Boolean? = null,
-                    val problemAt: Long = 0)
+                    val problemAt: Long = 0,
+                    /** The songs (server ids) still to write / rename; null: a server before 0.1.17, which only counts them. */
+                    val writingIds: Set<String>? = null, val renamingIds: Set<String>? = null)
 
     fun parseScan(r: JSONObject): Scan = r.optJSONObject("scanStatus").let { o ->
+        fun ids(k: String) = o?.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() }
         Scan(o?.optBoolean("scanning") == true, o?.optInt("count") ?: 0, o?.optBoolean("ondaIndexing") == true, o?.optInt("ondaWithDetails") ?: 0,
             o?.str("ondaProblem"), o?.optInt("ondaWriting") ?: 0, o?.optInt("ondaRenaming") ?: 0, o?.optInt("ondaRenameFailed") ?: 0,
             o?.optInt("ondaWriteFailed") ?: 0, o?.optInt("ondaIdentifying") ?: 0, o?.optInt("ondaIdentifyFailed") ?: 0, o?.str("ondaIdentifyProblem"),
-            o?.takeIf { it.has("ondaAcoustidKey") }?.optBoolean("ondaAcoustidKey"), o?.optLong("ondaProblemAt") ?: 0)
+            o?.takeIf { it.has("ondaAcoustidKey") }?.optBoolean("ondaAcoustidKey"), o?.optLong("ondaProblemAt") ?: 0,
+            ids("ondaWritingIds"), ids("ondaRenamingIds"))
     }
+
+    /** Of the songs handed to the server ([sent], app ids with [prefix]), those it's done with: no longer queued there. */
+    fun finished(sent: Collection<String>, queued: Set<String>?, prefix: String): Set<String> =
+        if (queued == null) emptySet() else sent.filterTo(HashSet()) { it.removePrefix(prefix) !in queued }
 
     /**
      * Something Onda Server ran into (the Server problems page): [at] (ms), [where] it happened, whose library ([user]; null: the
