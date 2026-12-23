@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import io.github.realkhfan.onda.core.Track
@@ -31,9 +32,16 @@ class ListPolishTest {
         s.local = songs
         setContent { OndaDesktop(s, null) }
         waitForIdle()
-        runOnIdle { s.createPlaylist("Polish list", songs.map { it.id }); if (!s.isLiked(songs[0].id)) s.toggleLike(songs[0].id) }
+        // The test store keeps playlists between runs: earlier ones go, so this one's sidebar entry is in view.
+        val name = "Polish list"
+        val id = runOnIdle {
+            s.collection.playlists.filter { it.name.startsWith(name) }.forEach { s.deletePlaylist(it.id) }
+            s.setCompact(false)
+            if (!s.isLiked(songs[0].id)) s.toggleLike(songs[0].id)
+            s.createPlaylist(name, songs.map { it.id })
+        }
         waitForIdle()
-        onAllNodesWithText("Polish list").onFirst().performClick(); waitForIdle()
+        onAllNodesWithText(name).onFirst().performScrollTo().performClick(); waitForIdle()
         // The draggable rows end in a handle: the header leaves room for it, so each heading sits over its column.
         val head = onNodeWithText("Plays", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
         val zero = onAllNodesWithText("0", useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInRoot.left }
@@ -45,6 +53,7 @@ class ListPolishTest {
         // A liked song's row has a heart, the others a ✓ (they're in this playlist).
         assertEquals(1, onAllNodesWithContentDescription("In Liked Songs, change playlists").fetchSemanticsNodes().size)
         assertEquals(2, onAllNodesWithContentDescription("In a playlist, change playlists").fetchSemanticsNodes().size)
+        runOnIdle { s.deletePlaylist(id); s.toggleLike(songs[0].id) }
     }
 
     @Test fun theSearchOpensInTheHeaderWithoutMovingTheList() = runDesktopComposeUiTest(1600, 900) {

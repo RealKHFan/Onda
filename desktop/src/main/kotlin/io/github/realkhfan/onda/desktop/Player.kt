@@ -285,7 +285,10 @@ class Player(private val scope: CoroutineScope, audioSink: String? = null) {
     fun changeVolume(v: Double) { volume = v.coerceIn(0.0, 1.0); applyVolume() }
 
     // Ears hear loudness logarithmically: like KDE's and GNOME's sliders, the slider is cubic (10% ≈ -60 dB, 50% ≈ -18 dB).
-    private fun applyVolume() { bin.volume = volume * volume * volume * (current?.let(gain) ?: 1.0) * fade() * crossOut }
+    private fun applyVolume() {
+        if (closed) return // a stream start queued just before closing would reach a player that's gone (seen in the tests)
+        bin.volume = volume * volume * volume * (current?.let(gain) ?: 1.0) * fade() * crossOut
+    }
 
     /** The sleep timer fades out over its last 30 seconds instead of stopping mid-sound. */
     private fun fade(): Double {
@@ -405,6 +408,7 @@ class Player(private val scope: CoroutineScope, audioSink: String? = null) {
     private var started = false
 
     private fun streamStarted() {
+        if (closed) return
         if (!started) { started = true; return }
         if (gaplessNext >= 0) switchGapless()
     }

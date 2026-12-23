@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runComposeUiTest
 import io.github.realkhfan.onda.core.Track
 import kotlinx.coroutines.CoroutineScope
@@ -95,7 +96,9 @@ class HeartTest {
         val gym = state.createPlaylist("Floating note list")
         try {
             onNodeWithContentDescription("Add to playlist").performClick(); waitForIdle()
-            onAllNodesWithText("Floating note list").onLast().performClick() // its row in the picker
+            // Its row in the picker, scrolled to first: the test store keeps other tests' playlists, and a click outside the
+            // picker closes it.
+            onAllNodesWithText("Floating note list").onLast().performScrollTo().performClick()
             onNodeWithText("Done").performClick(); waitForIdle()
             onNodeWithTag("top-note").assertExists()
             assertTrue(onNodeWithTag("top-note").fetchSemanticsNode().boundsInRoot.top < 60f) // at the very top
