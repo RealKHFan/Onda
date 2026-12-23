@@ -46,6 +46,7 @@ class OndaServerToolsTest {
         val pictures = Collections.synchronizedList(ArrayList<Int>())
         val coversFrom = java.util.concurrent.ConcurrentHashMap<String, String>()
         val lists = Collections.synchronizedList(ArrayList<String>()) // methods that came as one list
+        val downloads = Collections.synchronizedList(ArrayList<String>())
         fun song(id: String, title: String, artist: String, path: String, owner: String, suffix: String = "mp3", kbps: Int = 320): String {
             val now = names[id]?.let { n -> path.substringBeforeLast('/', "").let { if (it.isEmpty()) n else "$it/$n" } } ?: path
             val (t, a, al) = details[id] ?: listOf(title, artist, "A")
@@ -113,6 +114,7 @@ class OndaServerToolsTest {
                     ok(""","scanStatus":{"ondaWriting":${writes.size}}""")
                 }
                 "startScan" -> if (version == "0.1.2") failed("startScan isn't supported by Onda Server.") else ok(""","scanStatus":{"scanning":true,"count":3}""")
+                "download" -> { downloads += q.getValue("id"); "sound of ${q["id"]}" } // the song's file (here: a few bytes)
                 else -> ok("")
             }.toByteArray()
             ex.sendResponseHeaders(200, body.size.toLong()); ex.responseBody.use { it.write(body) }
@@ -225,6 +227,15 @@ class OndaServerToolsTest {
             assertEquals("s4:${late.title}|${late.artist}|${late.album}|${"ab".repeat(32)}|$cover", written.single())
             assertEquals(emptyList<String>(), onUi { s.toWrite }.filter { it.from.id.startsWith("srv:") }.map { it.from.id }) // the file holds it now
             io.github.realkhfan.onda.data.Overrides.restore(late.id)
+            // User (23 Dec): "Get N songs from your PC" failed for Drive songs ("can't be reached or doesn't have it"): the PC
+            // now fetches the server's file for the phone, once, and keeps it.
+            SongCache.get("whole:srv:s2@")?.delete() // kept by an earlier run of this test
+            val before = downloads.size // earlier steps fetched files too
+            val f = s.serverFile("srv:s2")
+            assertEquals("sound of s2", f.readText())
+            assertEquals("sound of s2", s.serverFile("srv:s2").readText())
+            assertEquals(listOf("s2"), downloads.drop(before)) // fetched once, then kept
+            assertEquals("mp3", s.suffixOf("srv:s2"))
             val rn = onUi { s.driveFiles }.first { it.id == "srv:s1" }.fileName
             val rj = CoroutineScope(ui).async { s.renameFiles(listOf(FileNames.Rename("srv:s1", rn, "takayan - Bad example (2025).flac"))) }
             waitFor("renamed as a list") { rj.isCompleted }

@@ -2438,7 +2438,8 @@ private fun SettingsPage(ctx: Ctx) {
                 }
                 note?.let { Text(it, color = TextMain, fontSize = 13.sp) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(state.settings.backupDir?.let { "Daily backup: $it (newest 5 kept)" } ?: "Daily backup: off", color = TextMain, fontSize = 13.sp)
+                    Text(state.settings.backupDir?.let { "Daily backup: $it (newest 5 kept, as onda-backup-<date>.zip)" }
+                        ?: "Daily backup: off (none are made until you choose a folder)", color = TextMain, fontSize = 13.sp)
                     TextButton(onClick = {
                         scope.launch {
                             when (val r = FolderPicker.pick(state.settings.backupDir ?: System.getProperty("user.home"))) {

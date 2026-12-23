@@ -192,6 +192,18 @@ class LinkSyncPictureTest {
             LinkSync.heal(listOf("~song:VDYCD\u001F• Princess Mushroom • (Slowed)", "~song:VDYCD\u001F• Princess Mushroom • (Ultra Slowed)"), listOf(slowed)))
     }
 
+    /**
+     * User (23 Dec): "DREAM (Slowed)" by "PR1SVX, PR1SVX" stayed greyed on the phone (and "Not in a playlist" there), and Get from
+     * PC failed: the PC named the server's song with its artist written another way. Its server id is the same song.
+     */
+    @Test fun theServersIdFindsTheSongWhenItsArtistIsWrittenAnotherWay() {
+        val server = own("srv:d1", "DREAM (Slowed)", "PR1SVX")
+        val lib = LinkSync.Library(listOf(server), listOf(server), emptyMap())
+        assertEquals("srv:d1", lib.id(LinkSync.Song(null, "DREAM (Slowed)", "PR1SVX, PR1SVX", ref = "srv:d1")))
+        // Not when the id now is another song (another server, or the file changed).
+        assertTrue(LinkSync.isMissing(lib.id(LinkSync.Song(null, "Other Song", "PR1SVX", ref = "srv:d1"))))
+    }
+
     /** Two copies of one song (a file and its Drive copy): the copy the other device named comes back, by server id or file name. */
     @Test fun theCopyNamedComesBack() {
         val file = own("content://9", "Run It", "TTS Rav", file = "TTS Rav - Run It.mp3")

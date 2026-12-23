@@ -496,7 +496,10 @@ object LinkSync {
             s.key?.let { return it }
             val ref = s.ref
             val exact = byExact[s.exact]
-            val found = ref?.takeIf { !it.startsWith("#") }?.let { byId[it] }?.takeIf { exactOf(it.artist, it.title) == s.exact || idOf(it.artist, it.title) == s.id }
+            // A server's id is the same song on both devices even when its artist is written another way there ("PR1SVX, PR1SVX"):
+            // the title is enough of a check.
+            val found = ref?.takeIf { !it.startsWith("#") }?.let { byId[it] }
+                ?.takeIf { exactOf(it.artist, it.title) == s.exact || idOf(it.artist, it.title) == s.id || Match.norm(it.title) == Match.norm(s.title) }
                 ?: exact?.let { g -> ref?.takeIf { it.startsWith("#") }?.let { r -> g.firstOrNull { refOf(it) == r } } ?: g.first() }
                 ?: bySong[Smart.songKey(s.artist, s.title)]?.first()
             return found?.id?.also { learned[it] = s } ?: (PLACEHOLDER + s.artist + '\u001F' + s.title)

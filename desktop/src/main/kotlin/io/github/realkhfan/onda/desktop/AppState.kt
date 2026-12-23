@@ -820,9 +820,10 @@ class AppState(private val scope: CoroutineScope) {
         val c = collection
         val lib = LinkSync.Library(byId.values.toList(), rawTracks, c.remote.associateBy { it.key }, known)
         return LinkSync.Snapshot(
-            playlists = c.playlists.map { p -> LinkSync.Playlist(p.id, p.name, p.description, p.trackIds.mapNotNull(lib::song), p.cover?.let(::coverHash), p.folder) },
+            // This PC's own Drive copy of a song Onda Server has goes as the server's: the phone knows that one (by id), not this PC's.
+            playlists = c.playlists.map { p -> LinkSync.Playlist(p.id, p.name, p.description, p.trackIds.map { serverCopyOf[it] ?: it }.mapNotNull(lib::song), p.cover?.let(::coverHash), p.folder) },
             folders = c.folders.map { LinkSync.Folder(it.id, it.name) },
-            liked = c.liked.mapNotNull(lib::song),
+            liked = c.liked.map { serverCopyOf[it] ?: it }.mapNotNull(lib::song),
             want = c.want, catalog = c.remote, followed = c.followed, albums = c.albums,
             notInterested = c.hidden.filter { Source.of(it) != null }, blocked = c.blocked, ai = c.ai,
             plays = plays.map { it.copy(key = it.key.takeIf { k -> Source.of(k) != null }.orEmpty()) },
@@ -1747,6 +1748,38 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     /** A Proton song's file: kept from before, or downloaded now. Blocks: call it off the UI thread. */
+    /**
+     * A server song as a file, for the phone's "Get from your PC" of a song this PC has from Onda Server (the phone may know it by
+     * another name): fetched once into the song cache, whole files only.
+     */
+    fun serverFile(id: String): java.io.File {
+        val cfg = settings.server ?: throw IOException("No music server")
+        val sid = id.removePrefix(Navidrome.PREFIX)
+        val song = serverSongs.firstOrNull { it.id == sid } ?: throw IOException("Your music server doesn't list this song")
+        val key = "whole:" + id + "@" + (song.rev ?: "")
+        SongCache.get(key)?.let { return it }
+        SongCache.dir.mkdirs()
+        val part = java.io.File.createTempFile("link-", ".part", SongCache.dir)
+        try {
+            val conn = java.net.URI(Subsonic.downloadUrl(cfg, sid, song.rev)).toURL().openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 15_000; conn.readTimeout = 60_000
+            try {
+                if (conn.responseCode !in 200..299) throw IOException("Your music server answered ${conn.responseCode}")
+                part.outputStream().use { out -> conn.inputStream.use { it.copyTo(out, 64 * 1024) } }
+                val expected = conn.contentLengthLong
+                if (expected > 0 && part.length() != expected) throw IOException("Cut off at ${part.length()} of $expected bytes")
+            } finally { conn.disconnect() }
+            return SongCache.put(key, part)
+        } finally { part.delete() }
+    }
+
+    /** The kind of file a song is ("mp3"), for a copy that has no name of its own (a kept Drive or server song). */
+    fun suffixOf(id: String): String = when {
+        id.startsWith(Navidrome.PREFIX) -> serverSongs.firstOrNull { Navidrome.PREFIX + it.id == id }?.suffix.orEmpty()
+        id.startsWith(Proton.PREFIX) -> proton.songs.firstOrNull { Proton.PREFIX + it.uid == id }?.rel?.substringAfterLast('.', "").orEmpty().lowercase()
+        else -> ""
+    }
+
     fun protonFile(id: String): java.io.File {
         SongCache.get(id)?.let { return it }
         val song = proton.songs.firstOrNull { Proton.PREFIX + it.uid == id } ?: throw IOException("This song isn't in your Proton Drive folders any more.")

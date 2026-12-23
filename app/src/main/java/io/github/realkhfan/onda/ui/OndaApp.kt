@@ -496,19 +496,36 @@ fun OndaApp(player: PlayerState?) {
         val rev = serverSongs.associate { it.id to it.rev }
         return Offline.sync(ctx, ids, ids.mapNotNull { byId[it] }, serverCfg, { rev[it] }) { suffix[it].orEmpty() }
     }
-    /** The download switch of a list with Drive songs ([id]: the playlist's, or Offline.LIKED). */
-    fun offlineSwitch(id: String, ids: List<String>): OfflineSwitch? {
-        val drive = ids.filter { it.startsWith(Server.PREFIX) }.distinct().takeIf { it.isNotEmpty() } ?: return null
-        return OfflineSwitch(id in offlineLists, drive.count { it.removePrefix(Server.PREFIX) in offlineFiles }, drive.size) { on ->
-            Offline.set(ctx, id, on)
-            val why = syncOffline(Offline.lists.value)
-            toast(why ?: if (on) "Downloading ${songCount(drive.size)} to listen offline…" else "Removed from this phone")
-        }
-    }
     // Songs added to a list you keep here follow it; songs taken out (or a list turned off) leave the phone.
     LaunchedEffect(offlineLists, playlists, liked, serverTracks) { if (offlineLists.isNotEmpty() || offlineFiles.isNotEmpty()) syncOffline() }
     fun download(items: List<Downloads.Item>) {
         toast(Downloads.start(ctx, items) ?: "Downloading ${songCount(items.size)}…")
+    }
+    /**
+     * The download button of a list ([id]: the playlist's, or Offline.LIKED): it keeps the list's Drive songs here, and gets the ones
+     * only on your PC (greyed out, [shown]) into your music folder, so they're songs on this phone like any other.
+     */
+    fun offlineSwitch(id: String, ids: List<String>, shown: List<Track> = emptyList()): OfflineSwitch? {
+        val drive = ids.filter { it.startsWith(Server.PREFIX) }.distinct()
+        val fromPc = if (linkedPc != null) shown.mapNotNull(Downloads::forMissing).distinctBy { it.replaces } else emptyList()
+        if (drive.isEmpty() && fromPc.isEmpty()) return null
+        val on = id in offlineLists
+        return OfflineSwitch(on, drive.count { it.removePrefix(Server.PREFIX) in offlineFiles }, drive.size, fromPc.size) { want ->
+            if (!want) { // only the kept Drive copies go; songs got from the PC are your files now
+                Offline.set(ctx, id, false)
+                toast(syncOffline(Offline.lists.value) ?: "Removed from this phone")
+                return@OfflineSwitch
+            }
+            if (drive.isNotEmpty() && !on) {
+                Offline.set(ctx, id, true)
+                syncOffline(Offline.lists.value)?.let { toast(it); return@OfflineSwitch }
+            }
+            if (fromPc.isEmpty()) toast("Downloading ${songCount(drive.size)} to listen offline…")
+            else scope.launch {
+                if (Link.state() != null) download(fromPc)
+                else toast("Couldn't reach ${linkedPc?.name ?: "your PC"} for the ${songCount(fromPc.size)} only there. Open Onda on it, on the same Wi-Fi, and try again.")
+            }
+        }
     }
     /** The download button's action for a list, or null when nothing in it may be downloaded (your server's songs, free songs that allow it). */
     /** "Get N songs from your PC" for a list's greyed-out songs (when linked). */
@@ -755,7 +772,6 @@ fun OndaApp(player: PlayerState?) {
                     onSettings = { scope.launch { drawerState.close() }; push(SettingsRoute) },
                     onStats = { scope.launch { drawerState.close() }; push(StatsRoute) },
                     onHistory = { scope.launch { drawerState.close() }; push(HistoryRoute) },
-                    onDuplicates = { scope.launch { drawerState.close() }; push(DuplicatesRoute) },
                     problems = problemsNew,
                     onProblems = { scope.launch { drawerState.close() }; push(ProblemsRoute) },
                 )
@@ -922,7 +938,7 @@ fun OndaApp(player: PlayerState?) {
                             emptyText = "Songs you like show up here. Tap ♥ in the player and tick Liked Songs, or Add to Liked Songs in a song's ⋮ menu.",
                             onBack = { pop() }, onMenu = { menuFor = MenuFor(it, LIKED_ID, false) }, onQueue = ::queue,
                             onDownload = downloadAll(likedTracks.filterNot { it.id.startsWith(Server.PREFIX) }),
-                            offline = offlineSwitch(Offline.LIKED, liked),
+                            offline = offlineSwitch(Offline.LIKED, liked, likedShown),
                             more = getMissing(likedShown),
                             onAddTo = { addSongs(it) }, onEdit = { editMany = it },
                             // Your own order (Custom): drag to move, as in a playlist; the order syncs.
@@ -1028,7 +1044,7 @@ fun OndaApp(player: PlayerState?) {
                                     },
                                     // Drive songs: the download switch keeps them here; the button saves the rest as files.
                                     onDownload = downloadAll(owned.filterNot { LinkSync.isMissing(it.id) || it.id.startsWith(Server.PREFIX) }, previews),
-                                    offline = offlineSwitch(pl.id, pl.trackIds),
+                                    offline = offlineSwitch(pl.id, pl.trackIds, owned),
                                 )
                             }
                         }
@@ -1854,15 +1870,12 @@ internal fun TrackListScreen(
                                 enabled = playable.isNotEmpty(),
                             ) { Icon(Icons.Rounded.Shuffle, null); Text("Shuffle") }
                             offline?.let { o ->
-                                IconToggleButton(o.on, o.set, Modifier.semantics { contentDescription = if (o.on) "Kept on this phone: remove the downloads" else "Download to listen offline" }) {
-                                    Icon(if (o.on) Icons.Rounded.DownloadDone else Icons.Rounded.Download, null, tint = if (o.on) Accent else TextDim)
+                                IconToggleButton(o.done, o.set, Modifier.semantics { contentDescription = if (o.done) "Kept on this phone: remove the downloads" else "Download to this phone" }) {
+                                    Icon(if (o.done) Icons.Rounded.DownloadDone else Icons.Rounded.Download, null, tint = if (o.done) Accent else TextDim)
                                 }
                             }
                         }
-                        offline?.takeIf { it.on }?.let { o ->
-                            Text(if (o.kept >= o.total) "On this phone: plays without a connection" else "Downloading: ${o.kept} of ${o.total} on this phone",
-                                color = Accent, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                        }
+                        offline?.note?.let { line -> Text(line, color = Accent, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp)) }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -2166,7 +2179,7 @@ internal fun SettingsScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onRename, enabled = rename.enabled) { Text(rename.label) }
-                OutlinedButton(onClick = onDuplicates) { Text("Find duplicates") } // also in the side menu
+                OutlinedButton(onClick = onDuplicates) { Text("Find duplicates") }
             }
             if (onda) {
                 LaunchedEffect(Unit) { RenameJob.watch(); WriteJob.watch(); IdentifyJob.watch() } // what the server still does, also after Onda was closed
@@ -2325,6 +2338,9 @@ internal fun SettingsScreen(
                 TextButton(onClick = { pickBackupFolder.launch(null) }) { Text(if (backupTree == null) "Choose folder" else "Change", color = Accent) }
                 if (backupTree != null) TextButton(onClick = { Prefs.setBackupTree(ctx, null); backupTree = null }) { Text("Off", color = TextDim) }
             }
+            // User (23 Dec): "where do backups go? I cannot find them": say where, when the last one was, and that "off" means none.
+            Text(backupWhere(backupTree?.let(::prettyFolder), Prefs.lastBackup(ctx).takeIf { backupTree != null } ?: 0L),
+                color = TextDim, fontSize = 12.sp)
             backupNote?.let { Text(it, color = TextMain, fontSize = 13.sp) }
             CopySongsSetting()
             SectionLabel("Privacy", Modifier.padding(0.dp))
@@ -2415,11 +2431,21 @@ internal fun SettingsScreen(
     }
 }
 
+/** Where Onda's backups are: the chosen folder and the last one made there, or that none are made without one. */
+internal fun backupWhere(folder: String?, last: Long, now: Long = System.currentTimeMillis()): String {
+    if (folder == null) return "Onda makes no daily backups until you choose a folder. Back up now asks where to save one."
+    val where = "Saved as onda-backup-<date>.zip in $folder."
+    if (last <= 0) return "$where None there yet."
+    val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.ROOT)
+    val pattern = if (day.format(java.util.Date(last)) == day.format(java.util.Date(now))) "'today,' HH:mm" else "d MMM, HH:mm"
+    return "$where Last one: " + java.text.SimpleDateFormat(pattern, java.util.Locale.ENGLISH).format(java.util.Date(last)) + "."
+}
+
 /** "512 MB", "1 GB", "2 GB". */
 internal fun sizeLabel(mb: Int): String = if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
 
 @Composable
-private fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: () -> Unit, onDuplicates: () -> Unit, problems: Int? = null, onProblems: () -> Unit = {}) {
+internal fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: () -> Unit, problems: Int? = null, onProblems: () -> Unit = {}) {
     ModalDrawerSheet(modifier = Modifier.fillMaxWidth(0.55f), drawerContainerColor = CardBg) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2428,7 +2454,7 @@ private fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: 
                 Text("Onda", color = Accent, fontWeight = FontWeight.Bold, fontSize = 22.sp)
             }
             listOf(Triple("Settings", Icons.Rounded.Settings, onSettings), Triple("Your stats", Icons.Rounded.BarChart, onStats),
-                Triple("History", Icons.Rounded.History, onHistory), Triple("Duplicates", Icons.Rounded.ContentCopy, onDuplicates)).forEach { (label, icon, go) ->
+                Triple("History", Icons.Rounded.History, onHistory)).forEach { (label, icon, go) -> // Duplicates: Settings → Match metadata
                 Row(Modifier.fillMaxWidth().clickable(onClick = go).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(icon, null, tint = TextMain)
                     Spacer(Modifier.width(12.dp))
@@ -2706,7 +2732,18 @@ private fun MenuRow(label: String, icon: ImageVector, onClick: () -> Unit) {
 }
 
 /** A list's download switch: [on] when its Drive songs are kept here ([kept] of [total] already are). */
-internal class OfflineSwitch(val on: Boolean, val kept: Int, val total: Int, val set: (Boolean) -> Unit)
+internal class OfflineSwitch(val on: Boolean, val kept: Int, val total: Int, val missing: Int = 0, val set: (Boolean) -> Unit) {
+    /** All here: the Drive songs kept (when the list has any) and none left only on your PC. */
+    val done: Boolean get() = (on || total == 0) && missing == 0
+
+    /** The line under the buttons. */
+    val note: String? get() = when {
+        on && kept < total -> "Downloading: $kept of $total on this phone"
+        missing > 0 -> "${songCount(missing)} only on your PC: the download button gets them"
+        on -> "On this phone: plays without a connection"
+        else -> null
+    }
+}
 
 /** "Add to playlist" for song [ids]: [add] puts them in a playlist; [canLike]: they're your own songs, so Liked Songs is offered. */
 /** [preTick]: the heart's places from Settings, ticked from the start. */
