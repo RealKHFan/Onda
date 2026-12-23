@@ -26,7 +26,7 @@ class NavigationTest {
         setContent { OndaDesktop(s, null) }
         waitForIdle()
         s.navRequest = "settings"; waitForIdle()
-        val button = hasText("Rename files from tags", substring = true)
+        val button = hasText("Find duplicates") // always open (the tools with nothing to do are greyed out)
         onNodeWithTag("settings-list").performScrollToNode(button)
         waitForIdle()
         fun scrolled() = onNodeWithTag("settings-list").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
