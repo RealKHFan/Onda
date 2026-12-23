@@ -33,6 +33,11 @@ import androidx.compose.material.icons.rounded.TextDecrease
 import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -812,7 +817,7 @@ private fun Section(text: String) = Text(text, color = TextMain, fontWeight = Fo
 private fun SongRow(
     n: Int?, title: String, artist: String, album: String, durMs: Long, art: String?, playing: Boolean, of: Int = 0,
     note: String? = null, trailing: (@Composable () -> Unit)? = null, selected: Boolean = false, dim: Boolean = false,
-    onCtrlClick: (() -> Unit)? = null, onShiftClick: (() -> Unit)? = null, onClick: () -> Unit,
+    onCtrlClick: (() -> Unit)? = null, onShiftClick: (() -> Unit)? = null, columns: (@Composable () -> Unit)? = null, onClick: () -> Unit,
 ) {
     val hover = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
@@ -833,6 +838,7 @@ private fun SongRow(
             Text(listOfNotNull(note, artist).joinToString(" · "), color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(album, color = TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+        columns?.invoke()
         Text(if (durMs > 0) time(durMs) else "", color = TextDim, fontSize = 13.sp, modifier = Modifier.width(48.dp))
         Box(Modifier.width(48.dp)) { trailing?.invoke() }
     }
@@ -917,7 +923,7 @@ private fun missingMenu(ctx: Ctx, t: Track, inPlaylist: String?): List<ContextMe
 @Composable
 private fun TrackRow(
     ctx: Ctx, list: List<Track>, i: Int, numbered: Boolean, inPlaylist: String? = null,
-    selected: Set<String> = emptySet(), onSelect: ((Int, Boolean, Boolean) -> Unit)? = null,
+    selected: Set<String> = emptySet(), onSelect: ((Int, Boolean, Boolean) -> Unit)? = null, wide: Boolean = false,
 ) {
     val t = list[i]
     val s = ctx.state
@@ -934,6 +940,10 @@ private fun TrackRow(
                 else -> null
             }, selected = t.id in selected, dim = missing || off,
             onCtrlClick = onSelect?.let { f -> { f(i, true, false) } }, onShiftClick = onSelect?.let { f -> { f(i, false, true) } },
+            columns = if (!wide) null else ({
+                Text(addedOn(s.addedAt[t.id]), color = TextDim, fontSize = 13.sp, maxLines = 1, modifier = Modifier.width(110.dp))
+                Text((s.playCounts[t.id] ?: 0).takeIf { it > 0 }?.toString().orEmpty(), color = TextDim, fontSize = 13.sp, modifier = Modifier.width(56.dp))
+            }),
             trailing = {
                 val catalog = if (s.isPreviewRow(t)) s.catalogSong(t.id) else null
                 if (catalog != null) WantButton(s, catalog)
@@ -1548,18 +1558,6 @@ private fun Mosaic(arts: List<String?>, size: Int) {
 }
 
 /** How a song list is ordered; [CUSTOM] is the list's own order (a playlist's, an album's). */
-enum class Sort(val label: String) { CUSTOM("Custom order"), TITLE("Title"), ARTIST("Artist"), ALBUM("Album"), PLAYS("Most played"), ADDED("Recently added"), LENGTH("Length") }
-
-internal fun sorted(tracks: List<Track>, sort: Sort, plays: Map<String, Int>, added: Map<String, Long> = emptyMap()): List<Track> = when (sort) {
-    Sort.ADDED -> tracks.sortedByDescending { added[it.id] ?: 0 }
-    Sort.CUSTOM -> tracks
-    Sort.TITLE -> tracks.sortedBy { it.title.lowercase() }
-    Sort.ARTIST -> tracks.sortedWith(compareBy({ it.artist.lowercase() }, { it.album.lowercase() }, { it.trackNo }))
-    Sort.ALBUM -> tracks.sortedWith(compareBy({ it.album.lowercase() }, { it.trackNo }))
-    Sort.PLAYS -> tracks.sortedByDescending { plays[it.id] ?: 0 }
-    Sort.LENGTH -> tracks.sortedBy { it.durationMs }
-}
-
 /** Ctrl+click toggles a song, Shift+click selects from the last clicked one; ids, so a re-sort keeps the selection. */
 internal fun select(selected: Set<String>, list: List<Track>, anchor: Int, i: Int, ctrl: Boolean, shift: Boolean): Set<String> = when {
     ctrl -> if (list[i].id in selected) selected - list[i].id else selected + list[i].id
@@ -1567,6 +1565,7 @@ internal fun select(selected: Set<String>, list: List<Track>, anchor: Int, i: In
     else -> emptySet()
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun SongList(
     ctx: Ctx, title: String, subtitle: String, tracks: List<Track>, art: String? = null, back: (() -> Unit)? = null,
@@ -1580,7 +1579,7 @@ private fun SongList(
     val listState = rememberLazyListState()
     val scroller = rememberDragScroller(listState) // a dragged song scrolls the list at its edges
     val reorder = remember(scroller) { ReorderState(scroller) }
-    var sort by remember(title) { mutableStateOf(Sort.CUSTOM) }
+    var sort by remember(title) { mutableStateOf<Sorting>(emptyMap()) }
     var selected by remember(title) { mutableStateOf(emptySet<String>()) }
     var anchor by remember(title) { mutableIntStateOf(-1) }
     val shown = remember(tracks, sort, ctx.state.playCounts, filter, previewsLast) {
@@ -1595,6 +1594,8 @@ private fun SongList(
         if (!shift) anchor = i
     }
     val keys = remember(shown) { rowKeys(shown.map { it.id }) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val wide = maxWidth >= 820.dp // room for Date added and Plays
     LazyColumn(Modifier.fillMaxSize().dragScrollArea(scroller), state = listState) {
         item {
             val total = tracks.sumOf { it.durationMs } / 60_000
@@ -1614,14 +1615,6 @@ private fun SongList(
                     Icon(Icons.Rounded.Search, "Find in this list", tint = if (filter != null) Accent else TextDim)
                 }
                 Spacer(Modifier.width(8.dp))
-                var open by remember { mutableStateOf(false) }
-                Box {
-                    TextButton(onClick = { open = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, null, tint = TextDim); Spacer(Modifier.width(6.dp)); Text(sort.label, color = TextDim) }
-                    DropdownMenu(open, { open = false }, modifier = Modifier.background(Color(0xFF2E2E38))) {
-                        Sort.entries.forEach { o -> DropdownMenuItem({ Text(o.label, color = if (o == sort) Accent else TextMain) }, { sort = o; open = false }) }
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
                 if (tracks.size > 1) OutlinedButton(onClick = {
                     ctx.player?.let { p -> if (!p.shuffle) p.toggleShuffle() }
                     ctx.play(shown, shown.indices.random())
@@ -1638,12 +1631,13 @@ private fun SongList(
         }
         above?.invoke(this)
         if (tracks.isEmpty() && above == null) item { Note("Nothing here yet. Right-click a song to add it.") }
+        if (shown.isNotEmpty()) stickyHeader(key = "columns") { ColumnHeads(sort, shown.size, wide) { c -> sort = cycle(sort, c) } }
         // A song can be in a list twice (added twice, or two catalog versions that are the same song of yours): each row its own key.
         items(owned, key = { keys[it] }) { i ->
             // Dragging moves songs only in the list's own order.
-            if (onMove == null || sort != Sort.CUSTOM) TrackRow(ctx, shown, i, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect)
+            if (onMove == null || sort.isNotEmpty()) TrackRow(ctx, shown, i, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect, wide = wide)
             else Row(Modifier.reorderRow(reorder, i, owned), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { TrackRow(ctx, shown, i, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect) }
+                Box(Modifier.weight(1f)) { TrackRow(ctx, shown, i, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect, wide = wide) }
                 DragHandle(reorder, i, owned, shown[i].title, onMove)
             }
         }
@@ -1655,10 +1649,47 @@ private fun SongList(
                 }
             }
             items(shown.size - owned, key = { keys[owned + it] }) { k ->
-                TrackRow(ctx, shown, owned + k, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect)
+                TrackRow(ctx, shown, owned + k, numbered = true, inPlaylist = inPlaylist, selected = selected, onSelect = onSelect, wide = wide)
             }
         }
         below?.invoke(this)
+    }
+    }
+}
+
+/** The list's column names, lined up with [SongRow]; a click sorts by one (ascending → descending → off), several at once. */
+@Composable
+private fun ColumnHeads(on: Sorting, of: Int, wide: Boolean, onClick: (Col) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Bg)) {
+        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("#", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(maxOf(36, 10 * of.toString().length + 6).dp))
+            Spacer(Modifier.width(52.dp)) // the cover and its gap
+            Row(Modifier.weight(1.4f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ColumnHead(Col.TITLE, on[Col.TITLE], Modifier, onClick); ColumnHead(Col.ARTIST, on[Col.ARTIST], Modifier, onClick)
+            }
+            ColumnHead(Col.ALBUM, on[Col.ALBUM], Modifier.weight(1f).padding(horizontal = 12.dp), onClick)
+            if (wide) {
+                ColumnHead(Col.ADDED, on[Col.ADDED], Modifier.width(110.dp), onClick)
+                ColumnHead(Col.PLAYS, on[Col.PLAYS], Modifier.width(56.dp), onClick)
+            }
+            ColumnHead(Col.LENGTH, on[Col.LENGTH], Modifier.width(48.dp), onClick, icon = Icons.Rounded.Schedule)
+            Spacer(Modifier.width(48.dp))
+        }
+        Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(1.dp).background(Raised))
+    }
+}
+
+@Composable
+private fun ColumnHead(c: Col, up: Boolean?, modifier: Modifier, onClick: (Col) -> Unit, icon: androidx.compose.ui.graphics.vector.ImageVector? = null) {
+    val tint = if (up != null) Accent else TextDim
+    Box(modifier) {
+        Row(Modifier.clip(RoundedCornerShape(4.dp)).clickable { onClick(c) }
+            .semantics { stateDescription = when (up) { true -> "Ascending"; false -> "Descending"; null -> "Not sorted" } }
+            .padding(horizontal = 2.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) Icon(icon, c.label, tint = tint, modifier = Modifier.size(16.dp))
+            else Text(c.label, color = tint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (up != null) Icon(if (up) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward, null, tint = Accent, modifier = Modifier.size(14.dp))
+        }
     }
 }
 

@@ -34,10 +34,10 @@ class FeaturesTest {
 
     @Test fun sortsAndSelectsSongs() {
         val list = listOf(t("1", "b", "Zed", "Y", 2, 300), t("2", "a", "Amy", "X", 1, 100), t("3", "c", "Amy", "X", 2, 200))
-        assertEquals(listOf("2", "1", "3"), sorted(list, Sort.TITLE, emptyMap()).map { it.id })
-        assertEquals(listOf("2", "3", "1"), sorted(list, Sort.ARTIST, emptyMap()).map { it.id })
-        assertEquals(listOf("3", "1", "2"), sorted(list, Sort.PLAYS, mapOf("3" to 5, "1" to 2)).map { it.id })
-        assertEquals(list, sorted(list, Sort.CUSTOM, emptyMap()))
+        assertEquals(listOf("2", "1", "3"), sorted(list, mapOf(Col.TITLE to true), emptyMap()).map { it.id })
+        assertEquals(listOf("2", "3", "1"), sorted(list, mapOf(Col.ARTIST to true), emptyMap()).map { it.id })
+        assertEquals(listOf("3", "1", "2"), sorted(list, mapOf(Col.PLAYS to false), mapOf("3" to 5, "1" to 2)).map { it.id })
+        assertEquals(list, sorted(list, emptyMap(), emptyMap()))
         var sel = select(emptySet(), list, -1, 0, ctrl = true, shift = false)
         sel = select(sel, list, 0, 2, ctrl = false, shift = true)
         assertEquals(setOf("1", "2", "3"), sel)
@@ -175,7 +175,7 @@ class FeaturesTest {
     @Test fun albumLoudnessAndOutputsAndRecentlyAdded() {
         assertEquals(null, Loudness.albumGain(listOf("unknown-1", "unknown-2")))
         val list = listOf(t("a", "x", "A"), t("b", "y", "A"), t("c", "z", "A"))
-        assertEquals(listOf("b", "c", "a"), sorted(list, Sort.ADDED, emptyMap(), mapOf("a" to 1L, "b" to 3L, "c" to 2L)).map { it.id })
+        assertEquals(listOf("b", "c", "a"), sorted(list, mapOf(Col.ADDED to false), emptyMap(), mapOf("a" to 1L, "b" to 3L, "c" to 2L)).map { it.id })
         val sinks = Outputs.parse("""[{"index":1,"name":"alsa_output.usb-headset","description":"USB Headset"},{"index":2,"name":"alsa_output.hdmi","description":""}]""")
         assertEquals(listOf("USB Headset", "alsa_output.hdmi"), sinks.map { it.label })
         assertEquals("alsa_output.usb-headset", sinks[0].name)
