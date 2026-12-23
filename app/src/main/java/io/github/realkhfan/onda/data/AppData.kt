@@ -18,6 +18,7 @@ object AppData {
         PlaylistStore.load(c)
         Overrides.filePrefix = "file://" // the image loader takes your own cover pictures as file links
         Overrides.load(c.filesDir)
+        DriveLists.toJpeg = ::toJpeg
         Lrclib.init(c.cacheDir)
         Server.load(c)
         PlayLog.load(c)
@@ -42,4 +43,15 @@ object AppData {
         Overrides.apply(server + local, meta)
 
     fun serverTracks(): List<Track> = Server.toTracks(Server.songs.value, Server.config.value, Server.kbps.value)
+}
+
+/** A picture as a JPEG of at most 1600 px (see [DriveLists.toJpeg]); a GIF's first frame. */
+internal fun toJpeg(bytes: ByteArray): ByteArray? {
+    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+    if (o.outWidth <= 0) return null
+    o.inJustDecodeBounds = false
+    o.inSampleSize = Integer.highestOneBit((maxOf(o.outWidth, o.outHeight) / 1600).coerceAtLeast(1))
+    val b = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o) ?: return null
+    return java.io.ByteArrayOutputStream().also { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
 }

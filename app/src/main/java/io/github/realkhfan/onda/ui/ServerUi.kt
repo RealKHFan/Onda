@@ -128,7 +128,15 @@ internal fun ServerSection(onProblems: () -> Unit = {}) {
                         "Songs play in their original quality.",
                     color = TextDim, fontSize = 12.sp,
                 )
-                OutlinedButton(onClick = { runCatching { links.openUri(c.url) } }) { Text("Open the server page") }
+                val changed by io.github.realkhfan.onda.data.Prefs.changed.collectAsState() // your PC may change it with a sync
+                var page by remember(changed) { mutableStateOf(io.github.realkhfan.onda.data.Prefs.serverPage(ctx)) }
+                val address = Subsonic.pageUrl(page, c.url)
+                OutlinedButton(onClick = { address?.let { runCatching { links.openUri(it) } } }, enabled = address != null) { Text("Open the server page") }
+                OutlinedTextField(page, { page = it; io.github.realkhfan.onda.data.Prefs.setServerPage(ctx, it) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Server page address (optional)") }, placeholder = { Text(c.url) }, isError = address == null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                Text(if (address == null) "That isn't a web address." else "Only for the button above, when the page is at another address than Onda connects to. Your login never goes there.",
+                    color = if (address == null) ErrorRed else TextDim, fontSize = 12.sp)
             } else {
                 Text("Streaming quality", color = TextMain)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

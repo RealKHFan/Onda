@@ -12,6 +12,9 @@ object DriveLists {
     private const val CHUNK = 250
     private const val PICTURE_MAX = 10 * 1024 * 1024
 
+    /** Turns a picture music files can't hold (WebP, GIF, over 10 MB) into a JPEG; set by each app. */
+    @Volatile var toJpeg: ((ByteArray) -> ByteArray?)? = null
+
     /**
      * Sends [items] (each with an "id") to [method] in a few lists; returns the ids not taken (refused, or a list that couldn't go);
      * [why] hears each reason once.
@@ -65,19 +68,22 @@ object DriveLists {
         return Subsonic.unwrap(Http.post(Subsonic.url(cfg, "ondaPutCover"), bytes, if (png(bytes)) "image/png" else "image/jpeg", 60_000)).getString("ondaCover")
     }
 
-    /** The picture a cover edit points at (your own picture, or a link) as JPEG or PNG; null when it can't be had or is another kind. */
+    /** The picture a cover edit points at (your own picture, or a link) as JPEG or PNG; null when it can't be had. */
     fun picture(cover: String): ByteArray? = runCatching { load(cover) }.getOrNull()
 
     /** [picture], or fails with why not. */
     private fun load(cover: String): ByteArray {
-        val bytes = if (cover.startsWith(Overrides.OWN_COVER)) Overrides.coverFile(cover.removePrefix(Overrides.OWN_COVER))?.takeIf { it.isFile }?.readBytes()
+        val found = if (cover.startsWith(Overrides.OWN_COVER)) Overrides.coverFile(cover.removePrefix(Overrides.OWN_COVER))?.takeIf { it.isFile }?.readBytes()
             ?: throw java.io.IOException("your picture isn't on this device (sync it with the device you added it on)")
         else if (cover.startsWith("https://")) (Http.bytes(cover, PICTURE_MAX) ?: throw java.io.IOException("its picture can't be downloaded: $cover")) else throw java.io.IOException("it isn't a picture Onda can fetch")
+        // Your own picture may be a WebP or a GIF (or big): it goes into the file as a JPEG. Before, such a song was "not done" for good.
+        val bytes = if (found.size <= PICTURE_MAX && (png(found) || jpeg(found))) found else runCatching { toJpeg?.invoke(found) }.getOrNull() ?: found
         if (bytes.size > PICTURE_MAX) throw java.io.IOException("the picture is over 10 MB")
-        if (!png(bytes) && !(bytes.size > 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()))
+        if (!png(bytes) && !jpeg(bytes))
             throw java.io.IOException("only JPEG and PNG pictures can go into music files")
         return bytes
     }
 
+    private fun jpeg(b: ByteArray) = b.size > 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()
     private fun png(b: ByteArray) = b.size > 8 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()
 }

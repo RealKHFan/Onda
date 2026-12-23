@@ -301,6 +301,7 @@ private sealed interface View {
     data object NowPlaying : View
     data object History : View
     data object Duplicates : View
+    data object NoCover : View
     /** What went wrong on Onda Server (0.1.13), to check without going to the server. */
     data object ServerProblems : View
     /** null: your music folders. */
@@ -417,6 +418,7 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         View.NowPlaying -> NowPlayingPage(ctx, back)
                         View.History -> HistoryPage(ctx)
                         View.Duplicates -> DuplicatesPage(ctx, back)
+                        View.NoCover -> NoCoverPage(ctx, back)
                         View.ServerProblems -> ServerProblemsPage(ctx, back)
                         is View.Folder -> FolderPage(ctx, v.path, back)
                         is View.LibraryArtist -> LibraryArtistPage(ctx, v.name, back)
@@ -1049,8 +1051,8 @@ private fun ProtonSettings(ctx: Ctx) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { browsing = true }, enabled = state.protonSignedIn == true) { Text("Add a Drive folder") }
-                    OutlinedButton(onClick = { state.syncNow() }, enabled = !state.protonBusy && p.folders.isNotEmpty()) {
-                        Text(if (state.protonBusy) "Syncing…" else "Sync now")
+                    OutlinedButton(onClick = { state.syncNow() }, enabled = !state.driveSyncing && p.folders.isNotEmpty()) {
+                        Text(if (state.driveSyncing) "Syncing…" else "Sync now")
                     }
                     TextButton(onClick = { state.protonSignOut() }) { Text("Sign out", color = TextDim) }
                 }
@@ -1105,7 +1107,7 @@ private fun ProtonStatus(ctx: Ctx) {
     if (off) Tip(if (state.serverIsOnda) "Onda Server can't be reached right now" else state.protonProblem?.let { "Proton Drive can't be reached right now: $it" } ?: "Set up Proton Drive in Settings") {
         IconButton(onClick = { ctx.push(View.Settings) }) { Icon(Icons.Rounded.CloudOff, "Proton Drive is out of reach", tint = ErrorRed) }
     }
-    val busy = state.protonBusy || (state.serverIsOnda && (state.syncing || state.serverScanning))
+    val busy = state.driveSyncing
     // With Onda Server: it looks through your Drive now (not only at its next round), then its list is read again.
     Tip(if (busy) "Looking through Proton Drive…" else "Check Proton Drive for new songs") {
         IconButton(onClick = { if (state.canScanAndRename) state.scanServer() else state.syncNow() }, enabled = !busy) {
@@ -1582,6 +1584,23 @@ internal fun select(selected: Set<String>, list: List<Track>, anchor: Int, i: In
     else -> emptySet()
 }
 
+/** A list's search, in its header: the magnifier opens the box, Esc or the magnifier closes it ([filter] null: closed). */
+@Composable
+private fun FindIn(title: String, filter: String?, set: (String?) -> Unit) {
+    filter?.let { f ->
+        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+        TextBox(f, { set(it) }, placeholder = { Text("Find in $title") }, singleLine = true,
+            modifier = Modifier.width(260.dp).focusRequester(focus).testTag("list-search"),
+            onKey = { k -> if (k == Key.Escape) { set(null); true } else false })
+        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    }
+    Tip(if (filter == null) "Find in this list" else "Close the search") {
+        IconButton(onClick = { set(if (filter == null) "" else null) }) {
+            Icon(Icons.Rounded.Search, "Find in this list", tint = if (filter != null) Accent else TextDim)
+        }
+    }
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun SongList(
@@ -1623,20 +1642,7 @@ private fun SongList(
                 mosaic = if (mosaic) tracks.map { it.artUri } else null) {
                 actions()
                 // The search opens here, left of Add to the queue, instead of a box that pushes the list down.
-                if (filterable && tracks.size > 1) {
-                    filter?.let { f ->
-                        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-                        TextBox(f, { filter = it }, placeholder = { Text("Find in $title") }, singleLine = true,
-                            modifier = Modifier.width(260.dp).focusRequester(focus).testTag("list-search"),
-                            onKey = { k -> if (k == Key.Escape) { filter = null; true } else false })
-                        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-                    }
-                    Tip(if (filter == null) "Find in this list" else "Close the search") {
-                        IconButton(onClick = { filter = if (filter == null) "" else null }) {
-                            Icon(Icons.Rounded.Search, "Find in this list", tint = if (filter != null) Accent else TextDim)
-                        }
-                    }
-                }
+                if (filterable && tracks.size > 1) FindIn(title, filter) { filter = it }
                 if (tracks.isNotEmpty() && ctx.player != null) Tip("Add all to the queue") {
                     IconButton(onClick = {
                         val here = shown.filterNot(ctx.state::unplayable)
@@ -1656,7 +1662,7 @@ private fun SongList(
         }
         above?.invoke(this)
         if (tracks.isEmpty() && above == null) item { Note("Nothing here yet. Right-click a song to add it.") }
-        if (shown.isNotEmpty()) stickyHeader(key = "columns") { ColumnHeads(sort, shown.size, wide, handle = onMove != null && sort.isEmpty()) { c -> sort = cycle(sort, c) } }
+        if (shown.isNotEmpty()) stickyHeader(key = "columns") { ColumnHeads(sort, shown.size, wide, handle = onMove != null && sort.isEmpty(), onReset = { sort = emptyMap() }) { c -> sort = cycle(sort, c) } }
         // A song can be in a list twice (added twice, or two catalog versions that are the same song of yours): each row its own key.
         items(owned, key = { keys[it] }) { i ->
             // Dragging moves songs only in the list's own order.
@@ -1684,10 +1690,14 @@ private fun SongList(
 
 /** The list's column names, lined up with [SongRow]; a click sorts by one (ascending → descending → off), several at once. */
 @Composable
-private fun ColumnHeads(on: Sorting, of: Int, wide: Boolean, handle: Boolean = false, onClick: (Col) -> Unit) {
+private fun ColumnHeads(on: Sorting, of: Int, wide: Boolean, handle: Boolean = false, onReset: () -> Unit = {}, onClick: (Col) -> Unit) {
     Column(Modifier.fillMaxWidth().background(Bg)) {
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("#", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(maxOf(36, 10 * of.toString().length + 6).dp))
+            Box(Modifier.width(maxOf(36, 10 * of.toString().length + 6).dp)) {
+                // Back to the list's own order, whatever columns sort it.
+                Text("#", color = TextDim, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable(enabled = on.isNotEmpty(), onClickLabel = "Turn sorting off", onClick = onReset)
+                    .testTag("sort-off").padding(horizontal = 4.dp, vertical = 2.dp))
+            }
             Spacer(Modifier.width(52.dp)) // the cover and its gap
             Row(Modifier.weight(1.4f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ColumnHead(Col.TITLE, on[Col.TITLE], Modifier, onClick); ColumnHead(Col.ARTIST, on[Col.ARTIST], Modifier, onClick)
@@ -1749,16 +1759,23 @@ private fun Albums(state: AppState, onOpen: (Album) -> Unit, onOpenSaved: (Remot
             else -> all
         }
     }
+    var filter by remember { mutableStateOf<String?>(null) }
+    val words = Match.norm(filter.orEmpty())
+    fun fits(vararg s: String) = words.isEmpty() || Match.norm(s.joinToString(" ")).contains(words)
+    val shown = remember(albums, words) { albums.filter { fits(it.title, it.artist) } }
+    val saved = remember(state.collection.albums, words) { state.collection.albums.filter { fits(it.title, it.artist) } }
     Column {
-    Row(Modifier.padding(24.dp, 12.dp, 24.dp, 0.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Header("Albums", "${albums.size} in your library · ${state.collection.albums.size} saved") { FindIn("Albums", filter) { filter = it } }
+    if (shown.isEmpty() && saved.isEmpty() && words.isNotEmpty()) Note("No album here fits “${filter?.trim()}”.")
+    Row(Modifier.padding(24.dp, 0.dp, 24.dp, 0.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("Name", "Artist", "Recently added", "Most played").forEach { o ->
             if (o == by) Button(onClick = {}, contentPadding = PaddingValues(14.dp, 4.dp)) { Text(o, fontSize = 13.sp) }
             else OutlinedButton(onClick = { by = o }, contentPadding = PaddingValues(14.dp, 4.dp)) { Text(o, fontSize = 13.sp) }
         }
     }
     LazyVerticalGrid(GridCells.Adaptive(180.dp), Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        items(state.collection.albums) { a -> Card(a.cover, a.title, "Saved · ${a.artist}") { onOpenSaved(a) } }
-        items(albums) { a -> Card(a.artUri, a.title, a.artist) { onOpen(a) } }
+        items(saved) { a -> Card(a.cover, a.title, "Saved · ${a.artist}") { onOpenSaved(a) } }
+        items(shown) { a -> Card(a.artUri, a.title, a.artist) { onOpen(a) } }
     }
     }
 }
@@ -1774,25 +1791,30 @@ private fun Card(art: String?, title: String, subtitle: String, onClick: () -> U
 
 @Composable
 private fun Artists(state: AppState, onOpen: (ArtistGroup) -> Unit, onOpenFollowed: (RemoteArtist) -> Unit) {
-    val artists = remember(state.library) { Grouping.artists(state.library) }
+    val all = remember(state.library) { Grouping.artists(state.library) }
+    var filter by remember { mutableStateOf<String?>(null) }
+    val words = Match.norm(filter.orEmpty())
+    val artists = remember(all, words) { if (words.isEmpty()) all else all.filter { Match.norm(it.name).contains(words) } }
+    val followed = remember(state.collection.followed, words) { state.collection.followed.filter { words.isEmpty() || Match.norm(it.name).contains(words) } }
     LazyColumn(Modifier.fillMaxSize()) {
-        item { Header("Artists", "${artists.size} in your library · ${state.collection.followed.size} followed") }
-        if (state.collection.followed.isNotEmpty()) item { Section("Following") }
-        items(state.collection.followed) { a ->
+        item { Header("Artists", "${all.size} in your library · ${state.collection.followed.size} followed") { FindIn("Artists", filter) { filter = it } } }
+        if (artists.isEmpty() && followed.isEmpty() && words.isNotEmpty()) item { Note("No artist here fits “${filter?.trim()}”.") }
+        if (followed.isNotEmpty()) item { Section("Following") }
+        items(followed) { a ->
             Row(Modifier.fillMaxWidth().clickable { onOpenFollowed(a) }.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Art(a.picture, 48, round = true)
                 Spacer(Modifier.width(14.dp))
                 Column { Text(a.name, color = TextMain); Text("Following", color = Accent, fontSize = 12.sp) }
             }
         }
-        if (state.collection.followed.isNotEmpty() && artists.isNotEmpty()) item { Section("In your library") }
+        if (followed.isNotEmpty() && artists.isNotEmpty()) item { Section("In your library") }
         items(artists) { a ->
             Row(Modifier.fillMaxWidth().clickable { onOpen(a) }.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Art(state.artistPics[a.name.lowercase()]?.ifBlank { null } ?: a.artUri, 48, round = true)
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text(a.name, color = TextMain)
-                    Text("${a.tracks.size} songs", color = TextDim, fontSize = 12.sp)
+                    Text(if (a.tracks.size == 1) "1 song" else "${a.tracks.size} songs", color = TextDim, fontSize = 12.sp)
                 }
             }
         }
@@ -2047,6 +2069,9 @@ private fun CatalogAlbumPage(ctx: Ctx, album: RemoteAlbum, back: (() -> Unit)?) 
 }
 
 /** Settings → Music server: connect (address, name, password; only a token is kept), or the connected server and its options. */
+/** Opens a page in the browser; replaced in tests. */
+internal var openPage: (String) -> Unit = { runCatching { ProcessBuilder("xdg-open", it).start() } }
+
 @Composable
 internal fun MusicServerSettings(state: AppState, openProblems: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
@@ -2080,7 +2105,15 @@ internal fun MusicServerSettings(state: AppState, openProblems: () -> Unit = {})
             if (state.serverIsOnda) {
                 Text("Connect your Proton Drive, choose your music folders and manage who listens on the server's page. " +
                     "Songs play in their original quality.", color = TextDim, fontSize = 13.sp)
-                OutlinedButton(onClick = { runCatching { ProcessBuilder("xdg-open", cfg.url).start() } }) { Text("Open the server page") }
+                var page by remember(state.settings.serverPage) { mutableStateOf(state.settings.serverPage) }
+                val address = Subsonic.pageUrl(page, cfg.url)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { state.setServerPage(page); address?.let { openPage(it) } }, enabled = address != null) { Text("Open the server page") }
+                    TextBox(page, { page = it }, label = { Text("Server page address (optional)") }, placeholder = { Text(cfg.url) }, singleLine = true, modifier = Modifier.width(420.dp))
+                    if (page.trim() != state.settings.serverPage && address != null) TextButton(onClick = { state.setServerPage(page) }) { Text("Save", color = Accent) }
+                }
+                Text(if (address == null) "That isn't a web address." else "Only for this button, when the page is at another address than Onda connects to. Your login never goes there.",
+                    color = if (address == null) ErrorRed else TextDim, fontSize = 12.sp)
             } else {
                 Text("Streaming quality", color = TextDim)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2193,6 +2226,12 @@ private fun SettingsPage(ctx: Ctx) {
                 val match = ToolButton.of("Match new songs", newOnes, "No new songs since the last match.")
                 val rename = ToolButton.of("Rename files from tags", renames, "Every file is already named “Artist - Title”.",
                     busy = when { ctx.state.renaming != null -> "Renaming… view progress"; ctx.state.renamed != null && renames == 0 -> "Rename files from tags · undo"; else -> null })
+                val duplicates by androidx.compose.runtime.produceState<Int?>(null, state.library, state.notSame) {
+                    value = withContext(kotlinx.coroutines.Dispatchers.Default) { io.github.realkhfan.onda.core.Smart.duplicateGroups(state.library, state.notSame) }
+                }
+                val find = ToolButton.of("Find duplicates", duplicates ?: 0, "No song is in your library twice.", busy = if (duplicates == null) "Find duplicates" else null)
+                val coverless = remember(state.library) { io.github.realkhfan.onda.core.Smart.withoutCover(state.library).size }
+                val covers = ToolButton.of("Songs without a cover", coverless, "Every song has a cover.")
                 val write = ToolButton.of("Write your edits into the files", edits, "Every edit is already in its file.",
                     busy = if (ctx.state.writing != null) "Writing edits… view progress" else null)
                 if (m.running) Button(onClick = { ctx.push(View.Match) }) { Text("Matching… view progress") }
@@ -2201,16 +2240,17 @@ private fun SettingsPage(ctx: Ctx) {
                     OutlinedButton(onClick = { Matcher.start(state.library, onlyNew = false, apple = state.settings.apple); ctx.push(View.Match) }, enabled = state.library.isNotEmpty()) { Text("Match all songs") }
                     if (m.proposals.isNotEmpty()) OutlinedButton(onClick = { ctx.push(View.Match) }) { Text("Review ${m.proposals.size}") }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { ctx.push(View.Rename) }, enabled = rename.enabled) { Text(rename.label) }
                     OutlinedButton(onClick = { ctx.push(View.WriteTags) }, enabled = write.enabled) { Text(write.label) }
+                    OutlinedButton(onClick = { ctx.push(View.Duplicates) }, enabled = find.enabled) { Text(find.label) }
+                    OutlinedButton(onClick = { ctx.push(View.NoCover) }, enabled = covers.enabled) { Text(covers.label) }
                     if (ctx.state.serverIsOnda) OutlinedButton(onClick = { ctx.push(View.Identify) }) {
                         Text(if (ctx.state.identifying != null) "Identifying… view progress" else "Identify songs by their sound")
                     }
-                    OutlinedButton(onClick = { ctx.push(View.Duplicates) }) { Text("Find duplicates") }
                 }
                 Text("Names your files “Artist - Title”. You see every change first, and can undo it.", color = TextDim, fontSize = 12.sp)
-                listOfNotNull(if (m.running) null else match.why, rename.why, write.why).takeIf { it.isNotEmpty() }?.let {
+                listOfNotNull(if (m.running) null else match.why, rename.why, write.why, find.why, covers.why).takeIf { it.isNotEmpty() }?.let {
                     Text("Greyed out: " + it.joinToString(" "), color = TextDim, fontSize = 12.sp, modifier = Modifier.testTag("tools-why"))
                 }
             }
@@ -2227,6 +2267,7 @@ private fun SettingsPage(ctx: Ctx) {
                 } else {
                     imp.result?.let { Text(it, color = TextMain, fontSize = 13.sp) }
                     imp.error?.let { Text(it, color = ErrorRed, fontSize = 13.sp) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
                         scope.launch {
                             when (val r = FolderPicker.file(false, System.getProperty("user.home") + "/Downloads", "Spotify export (ZIP, JSON or CSV)")) {
@@ -2271,6 +2312,7 @@ private fun SettingsPage(ctx: Ctx) {
                             }
                         }
                     }) { Text("Import playlist file (M3U)") }
+                    }
                 }
             }
         }
@@ -2328,9 +2370,13 @@ private fun SettingsPage(ctx: Ctx) {
         item { Section("Playback and discovery") }
         if (state.settings.server != null) item {
             Column {
-                Toggle("Playback cache", "Keeps server songs you play (up to 1 GB), so replays and seeking need no network.", state.settings.cache, state::setCache)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("%,d MB of 1,024 MB used".format(SongCache.bytes / 1_048_576), color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp))
+                fun size(mb: Int) = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
+                LaunchedEffect(Unit) { withContext(kotlinx.coroutines.Dispatchers.IO) { SongCache.tidy() } }
+                Toggle("Playback cache", "Keeps server songs you play, so replays and seeking need no network. Songs not played for 2 weeks leave by themselves.",
+                    state.settings.cache, state::setCache)
+                if (state.settings.cache) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SongCache.SIZES_MB.forEach { mb -> FilterChip(state.settings.cacheMb == mb, { state.setCacheMb(mb) }, { Text(size(mb)) }) }
+                    Text("%,d MB of %s used".format(SongCache.bytes / 1_048_576, size(state.settings.cacheMb)), color = TextDim, fontSize = 12.sp)
                     if (SongCache.bytes > 0) TextButton(onClick = { SongCache.clear() }) { Text("Clear", color = Accent, fontSize = 12.sp) }
                 }
             }
@@ -2350,11 +2396,19 @@ private fun SettingsPage(ctx: Ctx) {
                 Text("The next song fades in while this one fades out. Songs of the same album play without a gap, as they were made.", color = TextDim, fontSize = 12.sp)
             }
         }
-        item { Toggle("Start Onda when you log in", "Starts in the background, ready for media keys; open it from the app menu.", state.autostart) { state.setAutostart(it) } }
+        item {
+            Column {
+                Toggle("Start Onda when you log in", "In the tray: only its icon there; a click opens Onda, and media keys work. Or with its window.", state.autostart) { state.setAutostart(it) }
+                if (state.autostart) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(state.autostartInTray, { state.setAutostart(true, background = true) }, { Text("In the tray") })
+                    FilterChip(!state.autostartInTray, { state.setAutostart(true, background = false) }, { Text("With the window") })
+                }
+            }
+        }
         item { Toggle("Song notifications", "A desktop notification with the cover when a new song starts and Onda isn't in front.", state.settings.songNotify, state::setSongNotify) }
         item { HeartSetting(state) }
         item { Toggle("Similar songs when the queue ends", "Keeps the music going with songs like the last ones.", state.settings.autoplay, state::setAutoplay) }
-        item { Toggle("Keep playing when the window is closed", "Reopen Onda from the app menu or your desktop's media controls.", state.settings.background, state::setBackground) }
+        item { Toggle("Keep playing when the window is closed", "Reopen Onda from its tray icon, the app menu or your desktop's media controls.", state.settings.background, state::setBackground) }
         item { Toggle("New release notifications", "A desktop notification when an artist you listen to releases something.", state.settings.releaseAlerts, state::setReleaseAlerts) }
         item {
             Column {
@@ -3735,6 +3789,23 @@ private fun HistoryPage(ctx: Ctx) {
                         note = java.time.Instant.ofEpochMilli(p.atMs).atZone(zone).toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) +
                             if (missing) " · Not on this PC" else "") { if (!missing) ctx.play(tracks, i) }
                 }
+            }
+        }
+    }
+}
+
+/** Your songs that show no cover; a click opens Edit details, where you find one or pick your own picture. */
+@Composable
+private fun NoCoverPage(ctx: Ctx, back: (() -> Unit)?) {
+    val state = ctx.state
+    val songs = remember(state.library) { io.github.realkhfan.onda.core.Smart.withoutCover(state.library) }
+    LazyColumn(Modifier.fillMaxSize()) {
+        item { Header("Songs without a cover", "${songs.size} songs · click one to give it a cover and edit its details", back = back) }
+        if (songs.isEmpty()) item { Note("Every song has a cover.") }
+        else item { Note("“Write your edits into the files” (Settings → Match metadata online) then puts the covers into the files.") }
+        items(songs, key = { it.id }) { t ->
+            ContextMenuArea(items = { trackMenu(ctx, songs, t, null, emptySet()) }) {
+                SongRow(null, t.title, t.artist, t.album, t.durationMs, null, ctx.player?.current?.id == t.id) { ctx.dialog(Naming.Edit(t)) }
             }
         }
     }

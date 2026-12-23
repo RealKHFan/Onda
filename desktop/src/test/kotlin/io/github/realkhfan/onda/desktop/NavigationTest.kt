@@ -23,10 +23,11 @@ class NavigationTest {
     /** User report: opening "Rename files from tags" from Settings and going back put Settings at the top again. */
     @Test fun settingsKeepsItsPlaceWhenYouComeBack() = runComposeUiTest {
         val s = state()
+        s.local = listOf(io.github.realkhfan.onda.core.Track("file:/tmp/onda-nav/1.mp3", "file:/tmp/onda-nav/1.mp3", "Bare", "Kites", "A", "Kites", 1, 1000, "Music", null, "Kites - Bare.mp3"))
         setContent { OndaDesktop(s, null) }
         waitForIdle()
         s.navRequest = "settings"; waitForIdle()
-        val button = hasText("Find duplicates") // always open (the tools with nothing to do are greyed out)
+        val button = hasText("Songs without a cover", substring = true) and androidx.compose.ui.test.hasClickAction() // its songs have none
         onNodeWithTag("settings-list").performScrollToNode(button)
         waitForIdle()
         fun scrolled() = onNodeWithTag("settings-list").fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()

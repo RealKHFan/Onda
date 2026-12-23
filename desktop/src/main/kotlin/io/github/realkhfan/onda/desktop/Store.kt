@@ -53,11 +53,13 @@ object Store {
         /** The main window's place and size (dp: x, y, width, height) and whether it was maximized. */
         val window: List<Int> = emptyList(), val maximized: Boolean = false,
         /** [accent]: ARGB of the highlight colour; [compact]: sidebar with icons only; [playlistOrder]: "Custom", "A–Z" or "Most songs"; [lyricsScale]: text size. */
-        /** [cache]: keep server songs you play (up to 1 GB), so replays and seeking need no network. */
-        val cache: Boolean = true,
+        /** [cache]: keep server songs you play (up to [cacheMb]), so replays and seeking need no network. */
+        val cache: Boolean = true, val cacheMb: Int = SongCache.DEFAULT_MB,
         val accent: Long = 0xFF9D7BFF, val compact: Boolean = false, val playlistOrder: String = "Custom", val lyricsScale: Float = 1f,
         /** Where the heart adds songs ([io.github.realkhfan.onda.core.HeartTo]); empty: it opens Add to playlist. */
         val heartTo: List<String> = emptyList(),
+        /** Where "Open the server page" goes ([Subsonic.pageUrl]); empty: the connection's address. */
+        val serverPage: String = "",
     )
 
     fun settings(): Settings = runCatching {
@@ -78,13 +80,13 @@ object Store {
             gapless = o.optBoolean("gapless", true),
             crossfade = o.optInt("crossfade", 0).coerceIn(0, 12),
             albumGain = o.optBoolean("albumGain"), output = o.optString("output").ifBlank { null },
-            cache = o.optBoolean("cache", true), accent = o.optLong("accent", 0xFF9D7BFF), compact = o.optBoolean("compact"), playlistOrder = o.optString("playlistOrder", "Custom"),
+            cache = o.optBoolean("cache", true), cacheMb = o.optInt("cacheMb", SongCache.DEFAULT_MB).takeIf { it in SongCache.SIZES_MB } ?: SongCache.DEFAULT_MB, accent = o.optLong("accent", 0xFF9D7BFF), compact = o.optBoolean("compact"), playlistOrder = o.optString("playlistOrder", "Custom"),
             lyricsScale = o.optDouble("lyricsScale", 1.0).toFloat().coerceIn(0.6f, 1.8f),
             window = o.optJSONArray("window")?.let { a -> List(a.length()) { a.getInt(it) } }?.takeIf { it.size == 4 }.orEmpty(), maximized = o.optBoolean("maximized"),
             searches = o.optJSONArray("searches")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty(),
             pinned = o.optJSONArray("pinned")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty(),
             picks = o.optJSONObject("picks")?.let { p -> p.keySet().associateWith { k -> p.getJSONArray(k).let { it.getLong(0) to it.getLong(1) } } }.orEmpty(),
-            heartTo = io.github.realkhfan.onda.core.HeartTo.parse(o.optString("heartTo")),
+            heartTo = io.github.realkhfan.onda.core.HeartTo.parse(o.optString("heartTo")), serverPage = o.optString("serverPage"),
         )
     }.getOrDefault(Settings())
 
@@ -95,8 +97,8 @@ object Store {
         .put("eq", org.json.JSONArray(s.eq)).put("eqPreset", s.eqPreset).put("software", s.software).put("songNotify", s.songNotify).put("zoom", s.zoom.toDouble())
         .put("gapless", s.gapless).put("crossfade", s.crossfade).put("pinned", org.json.JSONArray(s.pinned)).put("searches", org.json.JSONArray(s.searches))
         .put("albumGain", s.albumGain).put("output", s.output).put("window", org.json.JSONArray(s.window)).put("maximized", s.maximized)
-        .put("cache", s.cache).put("accent", s.accent).put("compact", s.compact).put("playlistOrder", s.playlistOrder).put("lyricsScale", s.lyricsScale.toDouble())
-        .put("heartTo", io.github.realkhfan.onda.core.HeartTo.text(s.heartTo))
+        .put("cache", s.cache).put("cacheMb", s.cacheMb).put("accent", s.accent).put("compact", s.compact).put("playlistOrder", s.playlistOrder).put("lyricsScale", s.lyricsScale.toDouble())
+        .put("heartTo", io.github.realkhfan.onda.core.HeartTo.text(s.heartTo)).put("serverPage", s.serverPage)
         .put("picks", JSONObject().apply { s.picks.forEach { (k, v) -> put(k, org.json.JSONArray().put(v.first).put(v.second)) } })
         .put("server", s.server?.let { JSONObject().put("url", it.url).put("user", it.user).put("salt", it.salt).put("token", it.token) })
         .toString())

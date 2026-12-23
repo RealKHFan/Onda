@@ -479,11 +479,14 @@ object Outputs {
 }
 
 /**
- * Server songs you play are kept (up to [LIMIT], the oldest used go first), so replays and seeking need no network,
- * like the phone's playback cache. A song is stored once it has been fully fetched; until then it streams.
+ * Server songs you play are kept, so replays and seeking need no network: up to the size set in Settings (2 GB at first), the oldest
+ * used go first, and songs not played for 2 weeks leave by themselves, like the phone's playback cache. A song is stored once it has been fully fetched; until then it streams.
  */
 object SongCache {
-    const val LIMIT = 1L shl 30
+    val SIZES_MB = listOf(256, 512, 1024, 2048)
+    const val DEFAULT_MB = 2048
+    const val MAX_AGE_MS = 14L * 24 * 60 * 60 * 1000
+    @Volatile private var limit = DEFAULT_MB.toLong() shl 20
     val dir = File(Store.cache, "songs")
     var bytes by mutableStateOf(size()); private set
     private val busy = java.util.Collections.synchronizedSet(HashSet<String>())
@@ -529,13 +532,32 @@ object SongCache {
     }
     private val lock = kotlinx.coroutines.sync.Mutex()
 
+    /** A new size from Settings; songs over it leave now (off the UI thread). */
+    fun setLimit(mb: Int) { limit = mb.toLong() shl 20; synchronized(this) { trim() } }
+
+    /** Songs not played for two weeks leave, even with room left (when Onda starts and Settings opens; off the UI thread). */
+    fun tidy(now: Long = System.currentTimeMillis()) = synchronized(this) {
+        dir.listFiles { f -> f.isFile && f.lastModified() < now - MAX_AGE_MS }.orEmpty().forEach { it.delete() }
+        trim()
+    }
+
     private fun trim() {
         val files = dir.listFiles { f -> f.isFile && !f.name.endsWith(".part") }.orEmpty().sortedBy { it.lastModified() }
         var total = files.sumOf { it.length() }
-        for (f in files) { if (total <= LIMIT) break; total -= f.length(); f.delete() }
+        for (f in files) { if (total <= limit) break; total -= f.length(); f.delete() }
         bytes = total
     }
 
     fun clear() { dir.listFiles().orEmpty().forEach { it.delete() }; bytes = 0 }
     private fun size() = dir.listFiles().orEmpty().sumOf { it.length() }
+}
+
+/** A picture as a JPEG of at most 1600 px (see DriveLists.toJpeg); a GIF's first frame. */
+internal fun toJpeg(bytes: ByteArray): ByteArray? {
+    val image = org.jetbrains.skia.Image.makeFromEncoded(bytes)
+    val scale = minOf(1f, 1600f / maxOf(image.width, image.height))
+    val surface = org.jetbrains.skia.Surface.makeRasterN32Premul((image.width * scale).toInt().coerceAtLeast(1), (image.height * scale).toInt().coerceAtLeast(1))
+    surface.canvas.clear(org.jetbrains.skia.Color.WHITE) // a JPEG has no see-through parts
+    surface.canvas.drawImageRect(image, org.jetbrains.skia.Rect.makeWH(surface.width.toFloat(), surface.height.toFloat()))
+    return surface.makeImageSnapshot().encodeToData(org.jetbrains.skia.EncodedImageFormat.JPEG, 92)?.bytes
 }

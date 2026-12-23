@@ -133,6 +133,13 @@ object Smart {
     fun songKey(artist: String, title: String): String = Match.norm(artist) + "|" + Match.norm(title) + "|" + note(title) + "|" + MetaMatch.versionOf(title).sorted()
 
     /** Two titles of the same song name the same version (both plain, both "Slowed", …). */
+    /** How many groups the Duplicates page lists: the sure ones and the possible ones you haven't marked "Not the same". */
+    fun duplicateGroups(library: List<Track>, notSame: Set<String>): Int = duplicates(library).size + possibleDuplicates(library, notSame).size
+
+    /** Songs of yours that show no cover: none in the file, and none you gave them. By artist, then title. */
+    fun withoutCover(library: List<Track>): List<Track> = library.filter { it.artUri.isNullOrBlank() && !LinkSync.isMissing(it.id) }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, Track::artist).thenBy(String.CASE_INSENSITIVE_ORDER, Track::title))
+
     fun sameVersion(a: String, b: String): Boolean = a == b || (note(a) == note(b) && MetaMatch.versionOf(a) == MetaMatch.versionOf(b))
 
     /**

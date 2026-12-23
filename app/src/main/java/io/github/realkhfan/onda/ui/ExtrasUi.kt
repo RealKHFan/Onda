@@ -210,6 +210,31 @@ internal fun HistoryScreen(plays: List<Discovery.Play>, trackFor: (String) -> Tr
     }
 }
 
+/** Your songs that show no cover; a tap opens Edit details, where you find one or pick your own picture. */
+@Composable
+internal fun NoCoverScreen(songs: List<Track>, onBack: () -> Unit, onMenu: (Track) -> Unit = {}, onEdit: (Track) -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        BackTopBar("Songs without a cover", onBack)
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Text(if (songs.isEmpty()) "Every song has a cover." else "${songCount(songs.size)}. Tap one to give it a cover and edit its details. With Onda Server, " +
+                    "“Write edits into your Drive files” then puts the covers into the files.", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(16.dp, 0.dp, 16.dp, 8.dp))
+            }
+            items(songs, key = { it.id }) { t ->
+                Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Edit details") { onEdit(t) }.padding(start = 16.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Art(null, 44.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(t.title, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${t.artist} · ${t.album}", color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { onMenu(t) }) { Icon(Icons.Rounded.MoreVert, "More options for ${t.title}", tint = TextDim) }
+                }
+            }
+        }
+    }
+}
+
 /** The four smart playlists, each opening as a normal song list. */
 @Composable
 internal fun SmartScreen(lists: Map<Smart.Kind, List<Track>>, onBack: () -> Unit, onOpen: (Smart.Kind) -> Unit) {

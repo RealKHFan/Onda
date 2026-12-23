@@ -187,6 +187,17 @@ object Subsonic {
         return url(c, "ondaWriteTags", "id=${Http.enc(id)}&title=${v(title)}&artist=${v(artist)}&album=${v(album)}")
     }
 
+    /**
+     * The address "Open the server page" opens: the one you typed ([page], "onda.example.org" gets https), else the connection's. Only
+     * the browser goes there, never your login. Null when [page] isn't a web address.
+     */
+    fun pageUrl(page: String, connection: String): String? {
+        val p = page.trim()
+        if (p.isEmpty()) return connection
+        val full = if ("://" in p) p else (if (isPrivateHost("http://$p")) "http://" else "https://") + p
+        return full.takeIf { (it.startsWith("http://", true) || it.startsWith("https://", true)) && runCatching { !java.net.URI(it).host.isNullOrBlank() }.getOrDefault(false) }
+    }
+
     /** What Onda shows for a missing artist or album: never written into a file. */
     fun placeholder(s: String) = s.isBlank() || s == "Unknown artist" || s == "Unknown album"
 

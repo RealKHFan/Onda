@@ -92,18 +92,14 @@ internal object Shortcuts {
     const val CLICK = "click"
 }
 
-private val KeyTop = Color(0xFF2A2A34)
-private val KeySkirt = Color(0xFF17171D)
-private val KeyEdge = Color(0xFFCFCFD8)
+private val KeyTop = Color(0xFF17171D)
 
-/** A key drawn like a real one: a dark top on a deeper skirt, light outline and label; Ctrl, Shift, Esc and the like are wider. */
+/** A key: a flat dark tile with its label; Ctrl, Shift, Esc and the like are wider. */
 @Composable
 internal fun Keycap(label: String) {
     val wide = label.length > 1 && label != Shortcuts.CLICK
-    Box(Modifier.semantics { contentDescription = label }.testTag("keycap").height(32.dp).widthIn(min = if (wide) 54.dp else 32.dp)
-        .background(KeySkirt, RoundedCornerShape(7.dp)).border(1.dp, KeyEdge, RoundedCornerShape(7.dp))
-        .padding(start = 3.dp, end = 3.dp, top = 2.dp, bottom = 6.dp)) {
-        Box(Modifier.matchParentSize().background(KeyTop, RoundedCornerShape(5.dp)).border(1.dp, KeyEdge.copy(alpha = 0.55f), RoundedCornerShape(5.dp)))
+    Box(Modifier.semantics { contentDescription = label }.testTag("keycap").height(28.dp).widthIn(min = if (wide) 50.dp else 28.dp)
+        .background(KeyTop, RoundedCornerShape(6.dp)).padding(horizontal = 3.dp)) {
         Text(label, color = TextMain, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
             modifier = Modifier.align(Alignment.Center).padding(horizontal = 6.dp))
     }

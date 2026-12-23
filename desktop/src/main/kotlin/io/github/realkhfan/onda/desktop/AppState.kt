@@ -127,7 +127,7 @@ class AppState(private val scope: CoroutineScope) {
 
     init {
         Loudness.server = serverGains(serverSongs) // from the list kept since last time
-        accentState.value = androidx.compose.ui.graphics.Color(settings.accent.toInt()); Lrclib.init(Store.cache); Overrides.load(Store.data); ListenBrainz.load(Store.data)
+        accentState.value = androidx.compose.ui.graphics.Color(settings.accent.toInt()); Lrclib.init(Store.cache); Overrides.load(Store.data); io.github.realkhfan.onda.data.DriveLists.toJpeg = ::toJpeg; ListenBrainz.load(Store.data)
         // Cover photos no playlist uses any more (deleted playlists, replaced photos), once per start so Undo still works.
         val used = collection.playlists.mapNotNull { it.cover }.toSet()
         java.io.File(Store.data, "playlist_covers").listFiles()?.filter { it.path !in used }?.forEach { it.delete() }
@@ -375,6 +375,7 @@ class AppState(private val scope: CoroutineScope) {
         }
     }
 
+    fun setCacheMb(mb: Int) { update(settings.copy(cacheMb = mb)); scope.launch(Dispatchers.IO) { SongCache.setLimit(mb) } }
     fun setCache(on: Boolean) { update(settings.copy(cache = on)); if (!on) SongCache.clear() }
     fun setAccent(argb: Long) { update(settings.copy(accent = argb)); accentState.value = androidx.compose.ui.graphics.Color(argb.toInt()) }
     fun setCompact(on: Boolean) = update(settings.copy(compact = on))
@@ -450,9 +451,11 @@ class AppState(private val scope: CoroutineScope) {
     fun setLyricsPick(id: String, lrclibId: Long, shiftMs: Long) =
         update(settings.copy(picks = if (lrclibId == 0L && shiftMs == 0L) settings.picks - id else settings.picks + (id to (lrclibId to shiftMs))))
 
-    /** Starts with your desktop session ([background]: without the window, like after closing it with music on). */
+    /** Starts with your desktop session ([background]: only its tray icon, without the window). */
     private val autostartFile = java.io.File(System.getenv("XDG_CONFIG_HOME") ?: (System.getProperty("user.home") + "/.config"), "autostart/io.github.realkhfan.Onda.desktop")
     var autostart by mutableStateOf(autostartFile.isFile); private set
+    /** Starting with your session: only the tray icon, or the window too. */
+    var autostartInTray by mutableStateOf(autostart && "--background" in runCatching { autostartFile.readText() }.getOrDefault("")); private set
     fun setAutostart(on: Boolean, background: Boolean = true) {
         runCatching {
             if (!on) autostartFile.delete()
@@ -465,6 +468,7 @@ class AppState(private val scope: CoroutineScope) {
             }
         }
         autostart = autostartFile.isFile
+        autostartInTray = autostart && background
     }
 
     private fun afterLibraryChange() {
@@ -695,6 +699,7 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     fun start() {
+        scope.launch(Dispatchers.IO) { SongCache.setLimit(settings.cacheMb); SongCache.tidy() }
         scope.launch { Overrides.meta.collect { meta = it } }
         @OptIn(kotlinx.coroutines.FlowPreview::class) // once per batch of pictures, not once each
         scope.launch { Overrides.coversHere.debounce(800).collect { if (it > 0) meta = Overrides.meta.value } }
@@ -824,7 +829,7 @@ class AppState(private val scope: CoroutineScope) {
             "albumGain" to s.albumGain.toString(), "eq" to s.eq.joinToString(","), "eqPreset" to s.eqPreset, "lyricsScale" to s.lyricsScale.toString(),
             "playlistOrder" to s.playlistOrder, "autoplay" to s.autoplay.toString(), "releaseAlerts" to s.releaseAlerts.toString(),
             "apple" to s.apple.toString(), "listenBrainz" to s.listenBrainz.toString(), "kbps" to s.kbps.toString(),
-            "heartTo" to HeartTo.text(s.heartTo),
+            "heartTo" to HeartTo.text(s.heartTo), "serverPage" to s.serverPage,
             s.server?.let { "server" to org.json.JSONObject().put("url", it.url).put("user", it.user).put("salt", it.salt).put("token", it.token).toString() },
         ).toMap()
     }
@@ -848,7 +853,7 @@ class AppState(private val scope: CoroutineScope) {
             autoplay = bool("autoplay", s.autoplay), releaseAlerts = bool("releaseAlerts", s.releaseAlerts),
             apple = bool("apple", s.apple), listenBrainz = bool("listenBrainz", s.listenBrainz),
             kbps = m["kbps"]?.toIntOrNull()?.coerceAtLeast(0) ?: s.kbps, server = server,
-            heartTo = m["heartTo"]?.let(HeartTo::parse) ?: s.heartTo,
+            heartTo = m["heartTo"]?.let(HeartTo::parse) ?: s.heartTo, serverPage = m["serverPage"] ?: s.serverPage,
         )
         if (next == s) return
         update(next)
@@ -1551,6 +1556,12 @@ class AppState(private val scope: CoroutineScope) {
     /** Onda Server is looking through your Drive folders because you asked ([scanServer]). */
     var serverScanning by mutableStateOf(false); private set
 
+    /**
+     * "Sync now" isn't done yet, as the buttons show it. With Onda Server that's its list, a few seconds; this PC's own Drive list (only
+     * the fallback then, and slow: the tool asks Drive folder by folder) goes on in the background. Without it, that list is the sync.
+     */
+    val driveSyncing: Boolean get() = if (serverIsOnda && serverNote == null) syncing || serverScanning else syncing || protonBusy
+
     /** "Sync now" (Music server, Proton Drive): the server's list, and this PC's own Drive list, the fallback, looked at now too. */
     fun syncNow() {
         if (settings.server != null) sync()
@@ -1607,6 +1618,8 @@ class AppState(private val scope: CoroutineScope) {
     fun formsIn(list: List<String>, id: String): List<String> = list.filter { it == id || (remoteByKey.containsKey(it) && trackFor(it)?.id == id) }
     fun holds(list: List<String>, id: String) = formsIn(list, id).isNotEmpty()
 
+    internal fun setServerForTest(cfg: Subsonic.Config?) = update(settings.copy(server = cfg))
+    fun setServerPage(address: String) = update(settings.copy(serverPage = address.trim()))
     fun setHeartTo(ids: List<String>) = update(settings.copy(heartTo = ids))
 
     /** A row for a saved id: songs only on your phone (after a sync) are listed greyed out, never played. */

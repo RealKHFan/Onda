@@ -272,6 +272,7 @@ private data class MixRoute(val kind: Discovery.Kind) : Route
 private data class ArtistMixRoute(val name: String) : Route
 private data object RadarRoute : Route
 private data object DuplicatesRoute : Route
+private data object NoCoverRoute : Route
 private data object ProblemsRoute : Route
 private data class FolderRoute(val id: String) : Route
 private data class RemoteArtistRoute(val artist: RemoteArtist) : Route
@@ -809,6 +810,12 @@ fun OndaApp(player: PlayerState?) {
                             onIdentify = { push(IdentifyRoute) },
                             onServerProblems = { push(ProblemsRoute) },
                             onDuplicates = { push(DuplicatesRoute) },
+                            onNoCover = { push(NoCoverRoute) },
+                            duplicates = androidx.compose.runtime.produceState<Int?>(null, tracks) {
+                                val not = Prefs.notDuplicates(ctx)
+                                value = withContext(Dispatchers.Default) { Smart.duplicateGroups(tracks, not) }
+                            }.value,
+                            noCover = remember(tracks) { Smart.withoutCover(tracks).size },
                             onImportPlaylist = { importFile.launch(arrayOf("*/*")) },
                             newSongs = remember(tracks, reviewed) { tracks.count { it.id !in reviewed } },
                             renames = remember(tracks, driveRenames) { FileNames.plan(tracks.filter { it.fileName.isNotEmpty() } + driveRenames).size },
@@ -914,6 +921,8 @@ fun OndaApp(player: PlayerState?) {
                                     undoable("Not the same: ${g[0].title}") { Prefs.removeNotDuplicate(ctx, key); notSame = notSame - key }
                                 })
                         }
+                        NoCoverRoute -> NoCoverScreen(remember(tracks) { Smart.withoutCover(tracks) }, onBack = { pop() },
+                            onMenu = { menuFor = MenuFor(it, null, false) }) { editFor = it }
                         StatsRoute -> StatsScreen(plays, tracks, { byId[it] }, { name -> artists.firstOrNull { Match.norm(it.name) == Match.norm(name) }?.artUri }, player,
                             onBack = { pop() }, onOpenAlbum = { list, title, artist, art -> push(TracksRoute(title, "Album · $artist", art, list, "Album")) },
                             pc = linkedPc?.name)
@@ -2078,6 +2087,10 @@ internal fun SettingsScreen(
     onIdentify: () -> Unit = {},
     onServerProblems: () -> Unit = {},
     onDuplicates: () -> Unit = {},
+    onNoCover: () -> Unit = {},
+    /** Groups on the Duplicates page (null: still counting); songs that show no cover. */
+    duplicates: Int? = null,
+    noCover: Int = 0,
     /** "Import a playlist file" (.m3u / .m3u8), only here. */
     onImportPlaylist: () -> Unit = {},
     /** For greying out the tools with nothing to do: songs never matched, files to rename, edits not in their files. */
@@ -2180,19 +2193,24 @@ internal fun SettingsScreen(
                     OutlinedButton(onClick = { onMatch(false) }, enabled = library.isNotEmpty()) { Text("Match all songs") }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val find = ToolButton.of("Find duplicates", duplicates ?: 0, "No song is in your library twice.", busy = if (duplicates == null) "Find duplicates" else null)
+            val covers = ToolButton.of("Songs without a cover", noCover, "Every song has a cover.")
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onRename, enabled = rename.enabled) { Text(rename.label) }
-                OutlinedButton(onClick = onDuplicates) { Text("Find duplicates") }
-            }
-            if (onda) {
-                LaunchedEffect(Unit) { RenameJob.watch(); WriteJob.watch(); IdentifyJob.watch() } // what the server still does, also after Onda was closed
-                OutlinedButton(onClick = onWriteTags, enabled = write.enabled) { Text(write.label) }
-                val listening = IdentifyJob.state.collectAsState().value.running
-                OutlinedButton(onClick = onIdentify) { Text(if (listening) "Identifying… view progress" else "Identify songs by their sound") }
+                OutlinedButton(onClick = onDuplicates, enabled = find.enabled) { Text(find.label) }
+                if (onda) {
+                    LaunchedEffect(Unit) { RenameJob.watch(); WriteJob.watch(); IdentifyJob.watch() } // what the server still does, also after Onda was closed
+                    OutlinedButton(onClick = onWriteTags, enabled = write.enabled) { Text(write.label) }
+                }
+                OutlinedButton(onClick = onNoCover, enabled = covers.enabled) { Text(covers.label) }
+                if (onda) {
+                    val listening = IdentifyJob.state.collectAsState().value.running
+                    OutlinedButton(onClick = onIdentify) { Text(if (listening) "Identifying… view progress" else "Identify songs by their sound") }
+                }
             }
             Text("Names your files “Artist - Title”. You see every change first, and can undo it.",
                 color = TextDim, fontSize = 12.sp)
-            listOfNotNull(if (matchRunning) null else match.why, rename.why, if (onda) write.why else null).takeIf { it.isNotEmpty() }?.let {
+            listOfNotNull(if (matchRunning) null else match.why, rename.why, if (onda) write.why else null, find.why, covers.why).takeIf { it.isNotEmpty() }?.let {
                 Text("Greyed out: " + it.joinToString(" "), color = TextDim, fontSize = 12.sp)
             }
             Spacer(Modifier.height(4.dp))

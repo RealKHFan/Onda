@@ -94,14 +94,17 @@ fun main(args: Array<String>) {
             androidx.compose.ui.graphics.painter.BitmapPainter(org.jetbrains.skia.Image.makeFromEncoded(
                 Thread.currentThread().contextClassLoader.getResourceAsStream("onda.png")!!.use { it.readBytes() }).toComposeImageBitmap())
         }
-        // Started with your desktop session: no window until you open Onda (from the app menu, or the media widget).
-        var visible by remember { mutableStateOf("--background" !in args) }
+        // Started with your desktop session: no window until you open Onda (from its tray icon, the app menu, or the media widget).
+        val startedInTray = "--background" in args
+        var visible by remember { mutableStateOf(!startedInTray) }
+        val tray = remember { arrayOfNulls<Tray>(1) }
         fun saveSession() {
             player?.takeIf { it.queue.isNotEmpty() }?.let { Store.saveSession(Store.Session(it.queue, it.index, it.positionMs, it.shuffle, it.repeat, it.playOrder, it.playedAt)) }
         }
         fun quit() {
             saveSession()
             mpris[0]?.close()
+            tray[0]?.close()
             player?.close()
             exitApplication()
         }
@@ -182,8 +185,11 @@ fun main(args: Array<String>) {
             lastOpen = System.currentTimeMillis()
         }
         Window(
-            // With "keep playing" on, closing hides the window; the app menu or the media widget brings it back.
-            onCloseRequest = { if (state.settings.background && player?.queue?.isNotEmpty() == true) visible = false else quit() },
+            // With "keep playing" on, closing hides the window; the tray icon, the app menu or the media widget brings it back. Started in
+            // the tray, it goes back there.
+            onCloseRequest = {
+                if ((state.settings.background && player?.queue?.isNotEmpty() == true) || (startedInTray && tray[0]?.shown == true)) visible = false else quit()
+            },
             visible = visible,
             title = "Onda",
             icon = appIcon,
@@ -195,6 +201,15 @@ fun main(args: Array<String>) {
                 System.err.println("Onda: window ready after ${System.currentTimeMillis() - started} ms")
                 if (visible) bringToFront(window)
                 state.start()
+                // The tray icon, while Onda can be running without its window.
+                scope.launch {
+                    val t = Tray(player, scope, Dispatchers.Main, onOpen = { bringToFront(window) }, onQuit = ::quit).also { tray[0] = it }
+                    snapshotFlow { startedInTray || state.settings.background || state.autostartInTray }.collect { on ->
+                        withContext(Dispatchers.IO) { if (on) t.start() else t.close() }
+                    }
+                }
+                // No tray on this desktop: the window after all, instead of an Onda nobody can see.
+                if (startedInTray) scope.launch { delay(30_000); if (tray[0]?.shown != true && !visible) visible = true }
                 if (player == null) return@LaunchedEffect
                 player.changeVolume(state.settings.volume)
                 // Settings can change under us (a sync with your phone): the player follows them.
