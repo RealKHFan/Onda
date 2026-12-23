@@ -182,6 +182,7 @@ import io.github.realkhfan.onda.data.FreeCatalogs
 import io.github.realkhfan.onda.data.Lrclib
 import io.github.realkhfan.onda.data.Itunes
 import io.github.realkhfan.onda.data.Matcher
+import io.github.realkhfan.onda.core.ToolButton
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.alpha
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -2176,21 +2177,36 @@ private fun SettingsPage(ctx: Ctx) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Looks your songs up on Deezer. You review each change (Keep or Replace); songs without a match keep their own " +
                     "details, and artist photos are fetched too. Your audio files are never changed.", color = TextDim, fontSize = 13.sp)
+                // Greyed out with nothing to do, else with how many (backlog 17).
+                val reviewed by io.github.realkhfan.onda.data.Overrides.reviewed.collectAsState()
+                val newOnes = remember(state.library, reviewed) { state.library.count { it.id !in reviewed } }
+                val renames = remember(state.library, state.serverSongs, state.proton) {
+                    Renames.plan(state.library).size + io.github.realkhfan.onda.core.FileNames.plan(state.driveFiles + state.ownDriveFiles).size
+                }
+                val edits = remember(state.local, state.serverSongs, state.meta) { state.toWrite.size }
+                val match = ToolButton.of("Match new songs", newOnes, "No new songs since the last match.")
+                val rename = ToolButton.of("Rename files from tags", renames, "Every file is already named “Artist - Title”.",
+                    busy = when { ctx.state.renaming != null -> "Renaming… view progress"; ctx.state.renamed != null && renames == 0 -> "Rename files from tags · undo"; else -> null })
+                val write = ToolButton.of("Write your edits into the files", edits, "Every edit is already in its file.",
+                    busy = if (ctx.state.writing != null) "Writing edits… view progress" else null)
                 if (m.running) Button(onClick = { ctx.push(View.Match) }) { Text("Matching… view progress") }
                 else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { Matcher.start(state.library, onlyNew = true, apple = state.settings.apple); ctx.push(View.Match) }) { Text("Match new songs") }
-                    OutlinedButton(onClick = { Matcher.start(state.library, onlyNew = false, apple = state.settings.apple); ctx.push(View.Match) }) { Text("Match all songs") }
+                    Button(onClick = { Matcher.start(state.library, onlyNew = true, apple = state.settings.apple); ctx.push(View.Match) }, enabled = match.enabled) { Text(match.label) }
+                    OutlinedButton(onClick = { Matcher.start(state.library, onlyNew = false, apple = state.settings.apple); ctx.push(View.Match) }, enabled = state.library.isNotEmpty()) { Text("Match all songs") }
                     if (m.proposals.isNotEmpty()) OutlinedButton(onClick = { ctx.push(View.Match) }) { Text("Review ${m.proposals.size}") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { ctx.push(View.Rename) }) { Text(if (ctx.state.renaming != null) "Renaming… view progress" else "Rename files from tags") }
-                    OutlinedButton(onClick = { ctx.push(View.WriteTags) }) { Text(if (ctx.state.writing != null) "Writing edits… view progress" else "Write your edits into the files") }
+                    OutlinedButton(onClick = { ctx.push(View.Rename) }, enabled = rename.enabled) { Text(rename.label) }
+                    OutlinedButton(onClick = { ctx.push(View.WriteTags) }, enabled = write.enabled) { Text(write.label) }
                     if (ctx.state.serverIsOnda) OutlinedButton(onClick = { ctx.push(View.Identify) }) {
                         Text(if (ctx.state.identifying != null) "Identifying… view progress" else "Identify songs by their sound")
                     }
                     OutlinedButton(onClick = { ctx.push(View.Duplicates) }) { Text("Find duplicates") }
                 }
                 Text("Names your files “Artist - Title”. You see every change first, and can undo it.", color = TextDim, fontSize = 12.sp)
+                listOfNotNull(if (m.running) null else match.why, rename.why, write.why).takeIf { it.isNotEmpty() }?.let {
+                    Text("Greyed out: " + it.joinToString(" "), color = TextDim, fontSize = 12.sp, modifier = Modifier.testTag("tools-why"))
+                }
             }
         }
         item { Section("Import from Spotify") }

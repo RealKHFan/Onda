@@ -2,6 +2,8 @@
 
 package io.github.realkhfan.onda.ui
 
+import io.github.realkhfan.onda.core.FileNames
+import io.github.realkhfan.onda.core.ToolButton
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
 import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material.icons.rounded.Dns
@@ -297,6 +299,7 @@ fun OndaApp(player: PlayerState?) {
     val serverSongs by Server.songs.collectAsState()
     val serverKbps by Server.kbps.collectAsState()
     val meta by Overrides.meta.collectAsState()
+    val reviewed by Overrides.reviewed.collectAsState()
     // Once per batch: a sync can bring many pictures, and each would work out the whole song list again.
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     val coversHere by remember { Overrides.coversHere.debounce(800) }.collectAsState(Overrides.coversHere.value)
@@ -336,6 +339,17 @@ fun OndaApp(player: PlayerState?) {
     val linkedPc by Link.pc.collectAsState()
     val protonSongs by Link.proton.collectAsState()
     val onda by Server.onda.collectAsState()
+    // Your Drive songs the pages (and Settings' counts) work on: to rename, and whose edits aren't in their files yet.
+    val driveRenames = remember(onda, everyTrack, serverSongs, serverCfg) {
+        serverCfg?.takeIf { Server.canScanAndRename() }?.let { Subsonic.driveFiles(everyTrack, serverSongs, it.user, Server.PREFIX) }.orEmpty()
+    }
+    val writePlan = remember(serverTracks, serverSongs, meta, serverCfg, onda) {
+        serverCfg?.takeIf { onda }?.let { cfg ->
+            // A cover counts until the server's list says the file holds it.
+            val held = serverSongs.associate { Server.PREFIX + it.id to it.coverFrom }
+            Overrides.toWrite(Subsonic.driveFiles(serverTracks, serverSongs, cfg.user, Server.PREFIX), meta) { held[it.id] }
+        }.orEmpty()
+    }
     val serverVersion by Server.version.collectAsState()
     val serverProblems by Server.problems.collectAsState()
     val problemsSeen by Server.problemsSeen.collectAsState()
@@ -773,6 +787,10 @@ fun OndaApp(player: PlayerState?) {
                             onWriteTags = { push(WriteTagsRoute) },
                             onIdentify = { push(IdentifyRoute) },
                             onServerProblems = { push(ProblemsRoute) },
+                            onDuplicates = { push(DuplicatesRoute) },
+                            newSongs = remember(tracks, reviewed) { tracks.count { it.id !in reviewed } },
+                            renames = remember(tracks, driveRenames) { FileNames.plan(tracks.filter { it.fileName.isNotEmpty() } + driveRenames).size },
+                            edits = writePlan.size,
                             onImport = { uris -> SpotifyImporter.start(ctx, uris, tracks) },
                             onSpotifyDetails = { uris ->
                                 scope.launch {
@@ -807,21 +825,10 @@ fun OndaApp(player: PlayerState?) {
                             IdentifyScreen(view, remember(shown, serverSongs) { Subsonic.identified(shown, serverSongs, Server.PREFIX) }, byId,
                                 Server.canSendLists()) { pop() }
                         }
-                        WriteTagsRoute -> WriteTagsScreen(
-                            remember(serverTracks, serverSongs, meta, serverCfg, onda) {
-                                serverCfg?.takeIf { onda }?.let { cfg ->
-                                    // A cover counts until the server's list says the file holds it.
-                                    val held = serverSongs.associate { Server.PREFIX + it.id to it.coverFrom }
-                                    Overrides.toWrite(Subsonic.driveFiles(serverTracks, serverSongs, cfg.user, Server.PREFIX), meta) { held[it.id] }
-                                }.orEmpty()
-                            },
-                            canWrite = Server.canWriteTags(), onBack = { pop() },
-                        )
+                        WriteTagsRoute -> WriteTagsScreen(writePlan, canWrite = Server.canWriteTags(), onBack = { pop() })
                         RenameRoute -> RenameScreen(
                             localTracks = tracks.filter { it.fileName.isNotEmpty() }, folders = folders, onBack = { pop() },
-                            driveTracks = remember(onda, everyTrack, serverSongs, serverCfg) {
-                                serverCfg?.takeIf { Server.canScanAndRename() }?.let { Subsonic.driveFiles(everyTrack, serverSongs, it.user, Server.PREFIX) }.orEmpty()
-                            },
+                            driveTracks = driveRenames,
                             onReAddFolder = { LibraryActions.addFolder?.invoke() },
                         )
                         is MixRoute -> MixScreen(
@@ -2054,6 +2061,11 @@ internal fun SettingsScreen(
     onWriteTags: () -> Unit = {},
     onIdentify: () -> Unit = {},
     onServerProblems: () -> Unit = {},
+    onDuplicates: () -> Unit = {},
+    /** For greying out the tools with nothing to do: songs never matched, files to rename, edits not in their files. */
+    newSongs: Int = 0,
+    renames: Int = 0,
+    edits: Int = 0,
     /** Picked a Spotify export for "Use Spotify's details for your songs". */
     onSpotifyDetails: (List<Uri>) -> Unit = {},
     library: List<Track> = emptyList(),
@@ -2130,25 +2142,38 @@ internal fun SettingsScreen(
                     "their own details, and artist photos are fetched too. Your audio files are never changed.",
                 color = TextDim, fontSize = 13.sp,
             )
+            // Greyed out with nothing to do, else with how many (backlog 17).
+            val match = ToolButton.of("Match new songs", newSongs, "No new songs since the last match.")
+            val renaming = RenameJob.state.collectAsState().value
+            val rename = ToolButton.of("Rename files from tags", renames, "Every file is already named “Artist - Title”.",
+                busy = if (renaming.running) "Renaming… view progress" else null)
+            val onda = Server.onda.collectAsState().value
+            val writing = WriteJob.state.collectAsState().value.running
+            val write = ToolButton.of("Write edits into your Drive files", edits, "Every edit is already in its Drive file.",
+                busy = if (writing) "Writing edits… view progress" else null)
             if (matchRunning) {
                 Button(onClick = onViewMatch) { Text("Matching… view progress") }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onMatch(true) }) { Text("Match new songs") }
-                    OutlinedButton(onClick = { onMatch(false) }) { Text("Match all songs") }
+                    Button(onClick = { onMatch(true) }, enabled = match.enabled) { Text(match.label) }
+                    OutlinedButton(onClick = { onMatch(false) }, enabled = library.isNotEmpty()) { Text("Match all songs") }
                 }
             }
-            val renaming = RenameJob.state.collectAsState().value
-            OutlinedButton(onClick = onRename) { Text(if (renaming.running) "Renaming… view progress" else "Rename files from tags") }
-            if (Server.onda.collectAsState().value) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onRename, enabled = rename.enabled) { Text(rename.label) }
+                OutlinedButton(onClick = onDuplicates) { Text("Find duplicates") } // also in the side menu
+            }
+            if (onda) {
                 LaunchedEffect(Unit) { RenameJob.watch(); WriteJob.watch(); IdentifyJob.watch() } // what the server still does, also after Onda was closed
-                val writing = WriteJob.state.collectAsState().value.running
-                OutlinedButton(onClick = onWriteTags) { Text(if (writing) "Writing edits… view progress" else "Write edits into your Drive files") }
+                OutlinedButton(onClick = onWriteTags, enabled = write.enabled) { Text(write.label) }
                 val listening = IdentifyJob.state.collectAsState().value.running
                 OutlinedButton(onClick = onIdentify) { Text(if (listening) "Identifying… view progress" else "Identify songs by their sound") }
             }
             Text("Names your files “Artist - Title”. You see every change first, and can undo it.",
                 color = TextDim, fontSize = 12.sp)
+            listOfNotNull(if (matchRunning) null else match.why, rename.why, if (onda) write.why else null).takeIf { it.isNotEmpty() }?.let {
+                Text("Greyed out: " + it.joinToString(" "), color = TextDim, fontSize = 12.sp)
+            }
             Spacer(Modifier.height(4.dp))
             SectionLabel("Import from Spotify", Modifier.padding(0.dp))
             Text("In Spotify: Account → Privacy settings → Download your data → Account data. Spotify emails you a " +
