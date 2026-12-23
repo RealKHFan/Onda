@@ -1742,6 +1742,7 @@ private fun Albums(state: AppState, onOpen: (Album) -> Unit, onOpenSaved: (Remot
     val albums = remember(state.library, by, state.playCounts, state.addedAt) {
         val all = Grouping.albums(state.library)
         when (by) {
+            "Name" -> all.sortedWith(compareBy({ it.title.lowercase() }, { it.artist.lowercase() }))
             "Artist" -> all.sortedWith(compareBy({ it.artist.lowercase() }, { it.title.lowercase() }))
             "Recently added" -> all.sortedByDescending { a -> a.tracks.maxOf { state.addedAt[it.id] ?: 0 } }
             "Most played" -> all.sortedByDescending { a -> a.tracks.sumOf { state.playCounts[it.id] ?: 0 } }
@@ -1776,6 +1777,7 @@ private fun Artists(state: AppState, onOpen: (ArtistGroup) -> Unit, onOpenFollow
     val artists = remember(state.library) { Grouping.artists(state.library) }
     LazyColumn(Modifier.fillMaxSize()) {
         item { Header("Artists", "${artists.size} in your library · ${state.collection.followed.size} followed") }
+        if (state.collection.followed.isNotEmpty()) item { Section("Following") }
         items(state.collection.followed) { a ->
             Row(Modifier.fillMaxWidth().clickable { onOpenFollowed(a) }.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Art(a.picture, 48, round = true)
@@ -1783,6 +1785,7 @@ private fun Artists(state: AppState, onOpen: (ArtistGroup) -> Unit, onOpenFollow
                 Column { Text(a.name, color = TextMain); Text("Following", color = Accent, fontSize = 12.sp) }
             }
         }
+        if (state.collection.followed.isNotEmpty() && artists.isNotEmpty()) item { Section("In your library") }
         items(artists) { a ->
             Row(Modifier.fillMaxWidth().clickable { onOpen(a) }.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Art(state.artistPics[a.name.lowercase()]?.ifBlank { null } ?: a.artUri, 48, round = true)
@@ -2531,7 +2534,7 @@ private fun ReportSetting(ctx: Ctx) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = {
                 ctx.exportText("onda-report.txt", "Save the report", Report.text(System.getProperty("jpackage.app-version")))
-            }) { Text("Save report", color = TextMain) }
+            }, enabled = count > 0) { Text("Save report", color = if (count > 0) TextMain else TextDim) }
             Text(if (count == 0) "Onda hasn't noted anything." else "Onda noted $count " + (if (count == 1) "thing" else "things") +
                 ", the last on " + java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale.ENGLISH).format(java.util.Date(at)) + ".",
                 color = TextMain, fontSize = 13.sp, modifier = Modifier.testTag("report-count"))
@@ -3836,13 +3839,11 @@ private fun ProblemRow(ctx: Ctx, p: Subsonic.Problem, new: Boolean, now: Long) {
 @Composable
 private fun FolderPage(ctx: Ctx, path: String?, back: (() -> Unit)?) {
     val state = ctx.state
-    val files = remember(state.library) {
-        state.library.mapNotNull { t -> t.id.takeIf { it.startsWith("file:") }?.let { runCatching { java.io.File(java.net.URI(it)).parent }.getOrNull() }?.let { it to t } }
-    }
-    fun count(dir: String) = files.count { it.first == dir || it.first.startsWith("$dir/") }
+    val files = remember(state.library) { folderFiles(state.library) }
+    fun count(dir: String) = folderCount(files, dir)
     if (path == null) return LazyColumn(Modifier.fillMaxSize()) {
         item { Header("Folders", "Your music folders") }
-        items(state.settings.folders) { f -> FolderRow(f, count(f)) { ctx.push(View.Folder(f)) } }
+        items(state.settings.folders) { f -> FolderRow(f, count(f)) { ctx.push(View.Folder(realDir(f))) } }
     }
     val here = remember(files, path) { files.filter { it.first == path }.map { it.second }.sortedWith(compareBy({ it.trackNo }, { it.fileName.lowercase() })) }
     val subs = remember(files, path) { files.map { it.first }.filter { it.startsWith("$path/") }.map { "$path/" + it.removePrefix("$path/").substringBefore('/') }.distinct().sortedBy { it.lowercase() } }
@@ -3850,6 +3851,21 @@ private fun FolderPage(ctx: Ctx, path: String?, back: (() -> Unit)?) {
         items(subs) { d -> FolderRow(d, count(d)) { ctx.push(View.Folder(d)) } }
     })
 }
+
+/** Your files by the real path of their folder (links resolved once per folder). */
+internal fun folderFiles(library: List<Track>): List<Pair<String, Track>> {
+    val real = HashMap<String, String>()
+    return library.mapNotNull { t ->
+        t.id.takeIf { it.startsWith("file:") }?.let { runCatching { java.io.File(java.net.URI(it)).parent }.getOrNull() }
+            ?.let { dir -> real.getOrPut(dir) { realDir(dir) } to t }
+    }
+}
+
+/** A folder as its real path: "/home/x/Music/" and "/var/home/x/Music" (Bazzite's /home is a link) are the same folder. */
+internal fun realDir(dir: String): String = runCatching { java.io.File(dir).canonicalPath }.getOrDefault(dir.trimEnd('/'))
+
+/** The songs in [dir] and the folders below it. */
+internal fun folderCount(files: List<Pair<String, Track>>, dir: String): Int = realDir(dir).let { d -> files.count { it.first == d || it.first.startsWith("$d/") } }
 
 @Composable
 private fun FolderRow(path: String, songs: Int, onClick: () -> Unit) {

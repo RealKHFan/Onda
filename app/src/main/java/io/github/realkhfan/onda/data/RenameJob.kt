@@ -82,6 +82,10 @@ object RenameJob {
             val renamed = here.renamed + inDrive.size
             // Those still queued there aren't failures.
             val failed = here.failed.size + drive.size - sent.size + if (listed && left == 0) sent.size - inDrive.size else 0
+            // Noted for Settings → Freeze or crash report: which ones, and why the server stopped.
+            if (failed > 0) Watchdog.event("Renaming files: $failed not renamed: " + (here.failed +
+                (if (listed && left == 0) sent.filterNot { it in inDrive }.map { it.from } else emptyList())).take(40).joinToString(", ") { "“$it”" })
+            problem?.let { Watchdog.event("Renaming files: Onda Server stopped: $it") }
             _state.value = State(
                 message = buildString {
                     append(if (undoing) "Put back $renamed old ${if (renamed == 1) "name" else "names"}." else "Renamed $renamed ${if (renamed == 1) "file" else "files"}.")

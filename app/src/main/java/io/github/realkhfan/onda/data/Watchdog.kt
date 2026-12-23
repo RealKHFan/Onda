@@ -76,7 +76,13 @@ object Watchdog {
 
     /** A playback note (a song that stopped, what was done about it, the volume then): short, no thread lists. */
     fun event(ctx: Context, what: String) {
-        val f = File(ctx.filesDir, "hangs.txt").also { file = it } // the playback service can run without the screen
+        file = File(ctx.filesDir, "hangs.txt") // the playback service can run without the screen
+        event(what)
+    }
+
+    /** The same, from work that has no context at hand (renames, writes): into the file Onda already uses. */
+    fun event(what: String) {
+        val f = file ?: return
         val text = "=== ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date())}: $what"
         runCatching {
             val old = Regex("(?m)^=== ").split(f.takeIf { it.isFile }?.readText().orEmpty()).filter { it.isNotBlank() }.map { "=== " + it.trimEnd() }

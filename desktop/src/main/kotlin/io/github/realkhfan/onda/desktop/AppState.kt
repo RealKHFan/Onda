@@ -1002,8 +1002,9 @@ class AppState(private val scope: CoroutineScope) {
             // Drive songs only this PC's own sign-in lists (no Onda Server for them): its tool renames them, ids stay.
             val renamedHere = renameOwnDrive(own)
             val done = inDrive + renamedHere
-            return Renames.Result(r.moved + done.associate { it.id to it.id }, r.failed + (refused + own.filterNot { it in renamedHere }).map { it.from },
-                r.undo + done.map { FileNames.Rename(it.id, it.to, it.from) })
+            val failedNames = r.failed + (refused + own.filterNot { it in renamedHere }).map { it.from }
+            noteFailures("Renaming files", failedNames, stuck)
+            return Renames.Result(r.moved + done.associate { it.id to it.id }, failedNames, r.undo + done.map { FileNames.Rename(it.id, it.to, it.from) })
         } finally {
             renaming = null
         }
@@ -1251,10 +1252,18 @@ class AppState(private val scope: CoroutineScope) {
                 !listed -> "Your server's list couldn't be read again to show what was written: press Sync now."
                 else -> null
             }
+            noteFailures("Writing your edits", failed + refused.map { it.from.title }, stuck)
             return Written(here, inDrive.size, failed + refused.map { it.from.title })
         } finally {
             writing = null
         }
+    }
+
+    /** A rename or write that left files out goes into the freeze or crash report, with which ones and why the server stopped. */
+    private fun noteFailures(what: String, failed: List<String>, stuck: String?) {
+        if (failed.isNotEmpty()) Report.event("$what: ${failed.size} not done: " + failed.take(40).joinToString(", ") { "“$it”" } +
+            (if (failed.size > 40) " and ${failed.size - 40} more" else ""))
+        stuck?.let { Report.event("$what: Onda Server stopped: $it") }
     }
 
     /** Drive songs only this PC's own sign-in lists (with your edits), as files "Rename files" can name: a folder of their own per Drive folder. */

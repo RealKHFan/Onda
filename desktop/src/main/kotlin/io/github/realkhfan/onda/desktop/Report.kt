@@ -28,6 +28,10 @@ object Report {
     fun start() {
         if (started) return
         started = true
+        // The window system is set up here, on the main thread: Java names the app (the window's class, which the taskbar groups
+        // by and the app menu's entry names) after the bottom of the thread that sets it up first. The watchdog's thread did, so
+        // 0.34.0's window was "java-lang-Thread" and stood apart from the pinned Onda.
+        runCatching { java.awt.Toolkit.getDefaultToolkit() }
         answered = System.nanoTime() / 1_000_000
         Thread({
             var stalled = false

@@ -67,9 +67,14 @@ object WriteJob {
 
     private fun finish(listed: Boolean, total: Int, sent: List<SpotifyImport.Details>, problem: String?) {
         // What the server's list shows now: a file it couldn't write keeps its old details (and shows up again to try once more).
-        val done = if (listed) Subsonic.written(Server.songs.value, Server.PREFIX, sent).size else 0
+        val written = if (listed) Subsonic.written(Server.songs.value, Server.PREFIX, sent) else emptyList()
+        val done = written.size
         val left = _state.value.onServer
         val failed = total - sent.size + if (listed && left == 0) sent.size - done else 0
+        // Noted for Settings → Freeze or crash report: which ones, and why the server stopped.
+        if (failed > 0) Watchdog.event("Writing your edits: $failed not written" +
+            (if (listed && left == 0) ": " + sent.filterNot { it in written }.take(40).joinToString(", ") { "“${it.from.title}”" } else ""))
+        problem?.let { Watchdog.event("Writing your edits: Onda Server stopped: $it") }
         _state.value = State(message = buildString {
             if (listed) append("Wrote your edits into $done ${if (done == 1) "file" else "files"}.")
             if (failed > 0) append(" $failed couldn't be written and kept their details; they show here again.")

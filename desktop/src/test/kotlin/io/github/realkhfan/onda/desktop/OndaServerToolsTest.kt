@@ -19,6 +19,13 @@ import java.util.concurrent.atomic.AtomicInteger
 /** "Check Proton Drive now", renaming Drive files and the quality line, against a stand-in Onda Server. */
 class OndaServerToolsTest {
     @Test fun checkingDriveRenamingFilesAndTheQualityLine() {
+        val notes = java.nio.file.Files.createTempFile("onda-notes", ".txt").toFile().also { it.delete() }
+        val was = Report.file
+        Report.file = notes
+        try { checkingDriveRenamingFilesAndTheQualityLineWithNotes() } finally { Report.file = was; notes.delete() }
+    }
+
+    private fun checkingDriveRenamingFilesAndTheQualityLineWithNotes() {
         val ui = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         fun <T> onUi(block: suspend () -> T): T = runBlocking { withContext(ui) { block() } }
         fun waitFor(what: String, check: () -> Boolean) {
@@ -168,6 +175,8 @@ class OndaServerToolsTest {
             assertEquals(listOf("s2:Dunes - Glass (live).mp3 (queued)", "s4:Arrival - Late (edit).mp3 (queued)"), renamed.toList())
             assertEquals(listOf("srv:s2"), r2.undo.map { it.id }) // only what the list shows renamed
             assertEquals(listOf("Arrival - Late.mp3"), r2.failed)
+            // User (23 Dec): a failed rename goes into the freeze or crash report too.
+            assertTrue(Report.recorded().orEmpty().contains("Renaming files: 1 not done: “Arrival - Late.mp3”"))
             assertEquals(null, s.renaming)
             assertEquals(null, s.renameNote)
 

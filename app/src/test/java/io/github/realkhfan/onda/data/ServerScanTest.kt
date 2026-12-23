@@ -39,6 +39,8 @@ class ServerScanTest {
 
     // One test: Server runs on the main thread's dispatcher, which Robolectric doesn't carry over to a next test in the same run.
     @Test fun olderNewerAndUnreachableServers() {
+        Watchdog.event(ctx, "test start") // where Onda's notes go (the app sets it when it starts)
+        Watchdog.clear()
         anOlderServerSaysSoInsteadOfLookingUnreachable()
         Server.disconnect(ctx)
         aNewServerLooksThenTheListIsReadAgain()
@@ -187,6 +189,8 @@ class ServerScanTest {
             assertTrue(sawServerWorking)
             assertEquals(listOf("1", "1", "1"), s.called("ondaRename").map { it["queue"] }) // all handed over at once, none waited for
             assertEquals("Renamed 2 files. 1 couldn't be renamed and kept their names.", RenameJob.state.value.message)
+            // User (23 Dec): a failed rename goes into the freeze or crash report too.
+            assertTrue(Watchdog.recorded().orEmpty().contains("Renaming files: 1 not renamed"))
             assertEquals(listOf("srv:a", "srv:b"), RenameJob.state.value.undo.map { it.id }) // undo only what was renamed
         }
     }
@@ -232,6 +236,7 @@ class ServerScanTest {
             assertEquals(3, s.called("ondaWriteTags").size) // all handed over at once
             assertEquals("", s.called("ondaWriteTags")[1]["album"]) // "Unknown album" is never written
             assertEquals("Wrote your edits into 2 files. 1 couldn't be written and kept their details; they show here again.", WriteJob.state.value.message)
+            assertTrue(Watchdog.recorded().orEmpty().contains("Writing your edits: 1 not written"))
 
             // Writes the server still works through (Onda was closed, or the PC asked): shown until they're done.
             fromElsewhere = 2
