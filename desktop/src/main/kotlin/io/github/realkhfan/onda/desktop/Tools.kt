@@ -69,8 +69,8 @@ object TagWriter {
      * Into a copy next to the file first, which then takes the file's place in one step: a failure (a file the tag library can't
      * write, a full disk) leaves the song as it was. The audio isn't touched.
      */
-    fun write(f: File, title: String, artist: String, album: String, picture: ByteArray? = null): Boolean {
-        if (!f.isFile) return false
+    fun write(f: File, title: String, artist: String, album: String, picture: ByteArray? = null, why: (String) -> Unit = {}): Boolean {
+        if (!f.isFile) { why("its file is gone"); return false }
         val tmp = File(f.parentFile, ".onda-tags-${f.name}")
         return runCatching {
             Files.copy(f.toPath(), tmp.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
@@ -94,7 +94,7 @@ object TagWriter {
             af.commit()
             Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
             true
-        }.getOrElse { tmp.delete(); false }
+        }.getOrElse { e -> tmp.delete(); why(e.message?.replace(tmp.name, f.name) ?: e.javaClass.simpleName); false }
     }
 }
 

@@ -209,8 +209,8 @@ object PlaylistStore {
     /** After files are renamed (their ids change), playlists and likes follow them. */
     fun migrateIds(map: Map<String, String>) {
         if (map.isEmpty()) return
-        _playlists.value = _playlists.value.map { pl -> pl.copy(trackIds = pl.trackIds.map { map[it] ?: it }) }
-        _liked.value = _liked.value.map { map[it] ?: it }
+        _playlists.value = _playlists.value.map { pl -> pl.copy(trackIds = pl.trackIds.map { map[it] ?: it }.let { l -> if (l == pl.trackIds) l else l.distinct() }) }
+        _liked.value = _liked.value.map { map[it] ?: it }.distinct()
         write()
     }
 

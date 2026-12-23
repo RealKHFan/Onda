@@ -45,6 +45,13 @@ object Link {
     /** The edits agreed at the last sync (by each song's own tags); kept in link.json as "foreign". */
     private var foreignEdits: Map<String, LinkSync.Edit> = emptyMap()
     private val known = HashMap<String, LinkSync.Song>()
+    /** What a list entry was, as last synced (for one whose song is gone from this PC). */
+    internal fun songOf(id: String): LinkSync.Song? = known[id]
+    internal fun rememberForTest(songs: Map<String, LinkSync.Song>) { known += songs }
+
+    /** Your lists from before each sync that changed them (Settings → Your phone). */
+    val lists = io.github.realkhfan.onda.data.ListHistory(File(Store.data, "lists-before-sync"))
+    internal fun keepLists(before: LinkSync.Snapshot, after: LinkSync.Snapshot) = lists.keep(before, after)
     private var codeUntil = 0L
     private var codeTries = 0
     private var server: HttpServer? = null
@@ -320,8 +327,8 @@ object Link {
                 JSONObject()
             }
             // Songs and covers: only files of your library (found by the song), never a path the phone names.
-            "/v1/file/stat" -> fileOf(LinkSync.songFromJson(req.getJSONObject("song")))
-                .let { f -> JSONObject().put("found", f != null).put("size", f?.first?.length() ?: 0).put("ext", f?.second ?: "") }
+            "/v1/file/stat" -> lookFor(LinkSync.songFromJson(req.getJSONObject("song")))
+                .let { (f, why) -> JSONObject().put("found", f != null).put("size", f?.first?.length() ?: 0).put("ext", f?.second ?: "").put("why", why) }
             "/v1/file/read" -> {
                 val f = fileOf(LinkSync.songFromJson(req.getJSONObject("song")))?.first ?: return ex.sendResponseHeaders(404, -1)
                 val offset = req.optLong("offset").coerceAtLeast(0)
@@ -414,18 +421,29 @@ object Link {
         return q.songs.map { s -> if (s.key != null) catalog[s.key]?.let(state::item) else state.byId[lib.id(s)]?.let(state::item) }
     }
 
-    /** A song's file on this PC (your music folders only; server songs aren't files here). */
-    /** Found on the UI thread; a Proton Drive song is then downloaded here (or was before) and read like your files. */
     /** The file of a song the phone asks for and its kind ("mp3"): yours, or this PC's copy of a Drive song (from Onda Server or Proton). */
-    private fun fileOf(song: LinkSync.Song): Pair<File, String>? {
-        val id = runBlocking(Dispatchers.Swing) { state.byId[LinkSync.Library(state.library, state.rawTracks, emptyMap()).id(song)]?.id } ?: return null
-        val file = when {
-            id.startsWith(Proton.PREFIX) -> runCatching { state.protonFile(id) }.getOrNull()
-            // 0.35.0: a server song too (it failed with "can't be reached or doesn't have it" before).
-            id.startsWith(Navidrome.PREFIX) -> runCatching { state.serverFile(id) }.onFailure { Report.event("Sending “${song.artist} - ${song.title}” to your phone failed: ${it.message}") }.getOrNull()
-            else -> id.takeIf { it.startsWith("file:") }?.let { runCatching { File(java.net.URI(it)) }.getOrNull() }?.takeIf { it.isFile }
-        } ?: return null
-        return file to (file.extension.lowercase().ifEmpty { state.suffixOf(id) })
+    private fun fileOf(song: LinkSync.Song): Pair<File, String>? = lookFor(song).first
+
+    /** [fileOf], else (null and) why not, for the phone to show. The song is found on the UI thread; a Drive song is then fetched here first. */
+    internal fun lookFor(song: LinkSync.Song): Pair<Pair<File, String>?, String> {
+        // Yours first; when its file can't be read, the copy in your Drive.
+        val ids = runBlocking(Dispatchers.Swing) {
+            state.byId[LinkSync.Library(state.library, state.rawTracks, emptyMap(), own = state.hiddenCopies).id(song)]?.id
+                ?.let { id -> listOf(id) + state.hiddenCopies.filterValues { it == id }.keys }
+        } ?: return null to "it isn't in this PC's library under that name"
+        var why = ""
+        for (id in ids) {
+            val file = runCatching {
+                when {
+                    id.startsWith(Proton.PREFIX) -> state.protonFile(id)
+                    id.startsWith(Navidrome.PREFIX) -> state.serverFile(id)
+                    else -> File(java.net.URI(id)).also { check(it.isFile) { "its file is gone" } }
+                }
+            }.onFailure { why = it.message ?: it.javaClass.simpleName }.getOrNull() ?: continue
+            return (file to (file.extension.lowercase().ifEmpty { state.suffixOf(id) })) to ""
+        }
+        Report.event("Sending “${song.artist} - ${song.title}” to your phone failed: $why")
+        return null to why
     }
 
     /** A song the phone sends ("Get from your phone"), piece by piece, into "Onda from phone" in your first music folder. */

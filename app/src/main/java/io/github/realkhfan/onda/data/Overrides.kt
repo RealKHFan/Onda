@@ -48,6 +48,22 @@ object Overrides {
     private val _coversHere = MutableStateFlow(0)
     val coversHere: StateFlow<Int> = _coversHere.asStateFlow()
 
+    /**
+     * Server copies of files you have here → your file ([io.github.realkhfan.onda.core.Match.copies]). They're one song to you: an edit of one
+     * is an edit of both, and after a sync both have the newest. Set by the app when its library changes.
+     */
+    @Volatile var twins: Map<String, String> = emptyMap()
+
+    /** A song and its other copies here. */
+    private fun withTwins(id: String): Set<String> {
+        val own = twins[id] ?: id
+        return twins.entries.filter { it.value == own }.mapTo(hashSetOf(id, own)) { it.key }
+    }
+
+    private fun twinsIn(raw: List<Track>): Map<String, String> = raw.partition { it.id.startsWith("srv:") }.let { (server, rest) ->
+        io.github.realkhfan.onda.core.Match.copies(rest.filterNot { it.id.startsWith("proton:") }, server)
+    }
+
     private var file: File? = null
 
     /** [dir]: the app's own storage (the phone's files folder, the desktop's data folder). */
@@ -90,7 +106,7 @@ object Overrides {
     }
 
     /** "Unknown album" in your edit is never written into a file, so it doesn't count as something to write. */
-    private fun differs(edit: String, file: String) = edit != file && !Subsonic.placeholder(edit)
+    private fun differs(edit: String, file: String) = !Subsonic.sameText(edit, file) && !Subsonic.placeholder(edit)
 
     /* ---------- your own pictures as covers ---------- */
 
@@ -151,10 +167,11 @@ object Overrides {
         if (picks.isEmpty()) return
         val at = now()
         // Only a Deezer id is kept: it makes the song's link; an Apple id there would point to another song.
-        _meta.value = _meta.value + picks.map { (local, r) ->
-            local.id to Meta(r.title, r.artist, r.album.ifBlank { local.album }, r.cover, if (r.source == Source.DEEZER) r.id else 0, at)
+        _meta.value = _meta.value + picks.flatMap { (local, r) ->
+            val m = Meta(r.title, r.artist, r.album.ifBlank { local.album }, r.cover, if (r.source == Source.DEEZER) r.id else 0, at)
+            withTwins(local.id).map { it to m }
         }
-        val ids = picks.map { it.first.id }
+        val ids = picks.flatMap { withTwins(it.first.id) }
         _reviewed.value = _reviewed.value + ids
         _restored.value = _restored.value - ids.toSet()
         val pics = _artistPics.value.toMutableMap()
@@ -169,10 +186,12 @@ object Overrides {
     /** Details typed in by hand; a cover ([cover], or one from an earlier match) and Deezer link stay. Blank fields keep what was shown. */
     fun edit(t: Track, title: String, artist: String, album: String, cover: String? = null) {
         val old = _meta.value[t.id]
-        _meta.value = _meta.value + (t.id to Meta(title.trim().ifEmpty { t.title }, artist.trim().ifEmpty { t.artist },
-            album.trim().ifEmpty { t.album }, cover ?: old?.cover, old?.deezerId ?: 0, now()))
-        _reviewed.value = _reviewed.value + t.id
-        _restored.value = _restored.value - t.id
+        val m = Meta(title.trim().ifEmpty { t.title }, artist.trim().ifEmpty { t.artist },
+            album.trim().ifEmpty { t.album }, cover ?: old?.cover, old?.deezerId ?: 0, now())
+        val ids = withTwins(t.id)
+        _meta.value = _meta.value + ids.associateWith { m }
+        _reviewed.value = _reviewed.value + ids
+        _restored.value = _restored.value - ids
         write()
     }
 
@@ -183,14 +202,16 @@ object Overrides {
      */
     fun editMany(changes: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): Map<String, Meta?> {
         if (changes.isEmpty()) return emptyMap()
-        val before = changes.associate { it.from.id to _meta.value[it.from.id] }
+        val ids = changes.flatMapTo(HashSet()) { withTwins(it.from.id) }
+        val before = ids.associateWith { _meta.value[it] }
         val at = now()
-        _meta.value = _meta.value + changes.associate { c ->
+        _meta.value = _meta.value + changes.flatMap { c ->
             val old = _meta.value[c.from.id]
-            c.from.id to Meta(c.title, c.artist, c.album, old?.cover ?: c.cover, old?.deezerId ?: 0, at) // a cover you chose stays
+            val m = Meta(c.title, c.artist, c.album, old?.cover ?: c.cover, old?.deezerId ?: 0, at) // a cover you chose stays
+            withTwins(c.from.id).map { it to m }
         }
-        _reviewed.value = _reviewed.value + changes.map { it.from.id }
-        _restored.value = _restored.value - changes.map { it.from.id }.toSet()
+        _reviewed.value = _reviewed.value + ids
+        _restored.value = _restored.value - ids
         write()
         return before
     }
@@ -242,8 +263,9 @@ object Overrides {
         else runCatching { java.net.URI(id).path?.substringAfterLast('/')?.takeIf { '.' in it } }.getOrNull()
 
     fun restore(trackId: String) {
-        _meta.value = _meta.value - trackId
-        _restored.value = _restored.value + (trackId to now())
+        val ids = withTwins(trackId)
+        _meta.value = _meta.value - ids
+        _restored.value = _restored.value + now().let { at -> ids.associateWith { at } }
         write()
     }
 
@@ -303,6 +325,11 @@ object Overrides {
             used += key
             used += mine.map { it.first }
             next[t.id] = Meta(e.title, e.artist, e.album, e.cover, e.deezerId, e.at)
+        }
+        // A file and its server copies: the newest edit of them for all (the copy kept an older one, and lists and the phone showed that).
+        for ((own, copies) in twinsIn(raw).entries.groupBy({ it.value }, { it.key })) {
+            val all = copies + own
+            all.mapNotNull { next[it] }.maxByOrNull { it.at }?.let { m -> all.forEach { next[it] = m } }
         }
         if (next != _meta.value) { _meta.value = next; _reviewed.value = _reviewed.value + next.keys; write() }
         return exact.filterKeys { it !in used }

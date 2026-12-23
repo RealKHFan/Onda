@@ -3,6 +3,8 @@ package io.github.realkhfan.onda.desktop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.realkhfan.onda.core.LinkSync
+import io.github.realkhfan.onda.core.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +45,26 @@ object Loudness {
 
     private fun of(id: String) = gains[id] ?: server[id]
 
+    /** What your phone measured (from the last sync), for songs that turn up here later too. */
+    private val knownFile = File(Store.data, "loudness-known.json")
+    private var known: Map<String, LinkSync.Loud> = runCatching { LinkSync.loudFromJson(JSONObject(knownFile.readText())) }.getOrDefault(emptyMap())
+
+    /** This PC's measurements for the phone. [raw]: your files with their own tags. */
+    fun forSync(raw: List<Track>): Map<String, LinkSync.Loud> =
+        known + raw.mapNotNull { t -> gains[t.id]?.let { g -> LinkSync.loudKey(t)?.let { it to LinkSync.Loud(g.db, g.peak) } } }
+
+    fun fromSync(loud: Map<String, LinkSync.Loud>, raw: List<Track>, drive: List<Track>) {
+        if (loud != known) { known = loud; runCatching { knownFile.writeText(LinkSync.loudToJson(loud).toString()) } }
+        adopt(raw, drive)
+    }
+
+    /** Songs measured elsewhere (your phone, or Onda Server's copy of the same song) aren't measured again here. */
+    fun adopt(raw: List<Track>, drive: List<Track>) {
+        val all = drive.mapNotNull { t -> server[t.id]?.let { g -> LinkSync.loudKey(t)?.let { it to LinkSync.Loud(g.db, g.peak) } } }.toMap() + known
+        val found = raw.filter { it.id !in gains }.mapNotNull { t -> LinkSync.loudOf(all, t)?.let { t.id to Gain(it.gain, it.peak) } }
+        if (found.isNotEmpty()) { gains = gains + found; save() }
+    }
+
     fun factor(id: String, album: List<String> = emptyList()): Double {
         val g = of(id)
         val db = albumGain(album) ?: g?.db ?: typical() ?: return 1.0
@@ -69,6 +91,7 @@ object Loudness {
             val found = HashMap<String, Gain>()
             try {
                 for ((i, s) in todo.withIndex()) {
+                    if (s.first in gains) continue // came from the phone meanwhile
                     val g = withContext(Dispatchers.IO) { runCatching { analyse(s.second) }.getOrNull() }
                     if (g != null) found[s.first] = g else failed += s.first
                     state = State(true, i + 1, todo.size)

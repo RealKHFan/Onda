@@ -208,6 +208,7 @@ internal fun PcSettings(onMessage: (String) -> Unit, getAll: MenuAction? = null)
         }
         // "Sync now" merges both ways, so it never matters which side starts it.
         Text("Sync now merges both sides: nothing on the PC or here is replaced.", color = TextDim, fontSize = 12.sp)
+        ListsBeforeSync(onMessage)
         getAll?.let { a ->
             // Copying needs the PC there now, so the button only shows while it answers (asked while Settings is open).
             var reachable by remember(c) { mutableStateOf<Boolean?>(null) }
@@ -270,4 +271,23 @@ private fun LinkDialog(onMessage: (String) -> Unit, onDone: (String?) -> Unit) {
         dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel", color = TextDim) } },
         containerColor = CardBg,
     )
+}
+
+/** Your playlists as they were before syncs that changed their songs; one tap puts them back (here, then on the PC). */
+@Composable
+private fun ListsBeforeSync(onMessage: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(onClick = { open = !open }) { Text(if (open) "Hide playlists before a sync" else "Playlists before a sync…", color = Accent) }
+    if (!open) return
+    val all = remember { Link.lists.entries() }
+    if (all.isEmpty()) Text("No sync has changed your playlists' songs yet.", color = TextDim, fontSize = 12.sp)
+    all.forEach { e ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(io.github.realkhfan.onda.data.ListHistory.label(e), color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = {
+                Link.lists.read(e)?.let { Link.restoreLists(it); onMessage("Playlists and Liked Songs are back as they were then") } ?: onMessage("Couldn't read that copy")
+                open = false
+            }) { Text("Put back", color = Accent) }
+        }
+    }
 }

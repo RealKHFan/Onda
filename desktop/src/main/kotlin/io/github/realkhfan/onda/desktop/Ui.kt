@@ -2394,6 +2394,22 @@ private fun SettingsPage(ctx: Ctx) {
                             TextButton(onClick = { Link.forget(ph) }) { Text("Unpair", color = TextDim) }
                         }
                     }
+                    var lists by remember { mutableStateOf<List<io.github.realkhfan.onda.data.ListHistory.Entry>?>(null) }
+                    TextButton(onClick = { lists = if (lists == null) Link.lists.entries() else null }) {
+                        Text(if (lists == null) "Playlists before a sync…" else "Hide playlists before a sync", color = Accent)
+                    }
+                    if (lists?.isEmpty() == true) Text("No sync has changed your playlists' songs yet.", color = TextDim, fontSize = 12.sp)
+                    lists?.forEach { e ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(io.github.realkhfan.onda.data.ListHistory.label(e), color = TextMain, fontSize = 13.sp, modifier = Modifier.width(420.dp))
+                            TextButton(onClick = {
+                                val s = Link.lists.read(e)
+                                if (s != null) state.restoreLists(s)
+                                ctx.toast(if (s != null) "Playlists and Liked Songs are back as they were then" else "Couldn't read that copy")
+                                lists = null
+                            }) { Text("Put back", color = Accent) }
+                        }
+                    }
                     Link.receiving.values.forEach { Text("Getting from your phone: $it", color = TextDim, fontSize = 12.sp) }
                     if (Link.lastSync > 0) Text("Last synced ${java.time.Instant.ofEpochMilli(Link.lastSync).atZone(java.time.ZoneId.systemDefault()).toLocalTime().withNano(0)}",
                         color = TextDim, fontSize = 12.sp)

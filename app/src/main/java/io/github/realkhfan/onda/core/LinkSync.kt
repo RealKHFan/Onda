@@ -11,7 +11,9 @@ import org.json.JSONObject
 object LinkSync {
     /** A song both sides can find: a catalog key ("dz:123"), or a song of your library by its artist and title. */
     /** [ref]: which copy it is, where both devices can tell: a server song's id ("srv:…", the same on both), or "#" + a file's name. */
-    data class Song(val key: String?, val title: String, val artist: String, val album: String = "", val ms: Long = 0, val ref: String? = null) {
+    data class Song(val key: String?, val title: String, val artist: String, val album: String = "", val ms: Long = 0, val ref: String? = null,
+                    /** Your server's copy of this song (its id there), when it has one: the same on every device, whatever the song is called. */
+                    val srv: String? = null) {
         val id: String get() = key ?: idOf(artist, title)
         /** The song exactly (brackets, versions and punctuation kept): how lists tell "X (Slowed)" from "X" and "X (Sped Up)". */
         val exact: String get() = key ?: exactOf(artist, title)
@@ -34,6 +36,20 @@ object LinkSync {
      * artist and title) and when. The newest rename of a song wins, and the other device renames its file the same way.
      */
     data class Name(val stem: String, val album: String, val at: Long)
+
+    /** A song's measured loudness: gain (dB) and peak. */
+    data class Loud(val gain: Double, val peak: Double)
+
+    /** A recording: exact artist and title, and its length in seconds (unknown length: not shared). */
+    fun loudKey(t: Track): String? = if (t.durationMs <= 0) null else exactOf(t.artist, t.title) + "|" + t.durationMs / 1000
+
+    /** What another device measured for [t]: the same song within 2 s (the devices round lengths differently). */
+    fun loudOf(known: Map<String, Loud>, t: Track): Loud? {
+        if (known.isEmpty() || t.durationMs <= 0) return null
+        val name = exactOf(t.artist, t.title) + "|"
+        val s = t.durationMs / 1000
+        return listOf(0L, -1L, 1L, -2L, 2L).firstNotNullOfOrNull { known[name + (s + it)] }
+    }
 
     /** Lyrics you chose for a song: the LRCLIB id (0 = the one found) and a timing shift in ms (+ = shown earlier). */
     data class Lyric(val id: Long, val shiftMs: Long)
@@ -103,6 +119,8 @@ object LinkSync {
         val restores: Map<String, Long>? = null,
         /** Files renamed in Onda, by the same key as [edits]. */
         val names: Map<String, Name>? = null,
+        /** How loud your own files are, by [loudKey]: measured on one device, known on both. */
+        val loud: Map<String, Loud>? = null,
         /** The songs in the PC's Proton Drive folders (the PC's list, sent to the phone, which plays them through the PC). */
         val proton: List<Song>? = null,
     )
@@ -130,8 +148,11 @@ object LinkSync {
         if (ids.isEmpty()) return emptyMap()
         val byExact = library.groupBy { exactOf(it.artist, it.title) }
         val bySong = library.groupBy { Smart.songKey(it.artist, it.title) }
+        val bare = library.groupBy { Smart.bareKey(it.artist, it.title) }
         return ids.mapNotNull { id ->
-            missingTrack(id)?.let { m -> (byExact[exactOf(m.artist, m.title)] ?: bySong[Smart.songKey(m.artist, m.title)])?.first()?.let { id to it.id } }
+            missingTrack(id)?.let { m ->
+                (byExact[exactOf(m.artist, m.title)] ?: bySong[Smart.songKey(m.artist, m.title)] ?: bare[Smart.bareKey(m.artist, m.title)])?.first()?.let { id to it.id }
+            }
         }.toMap()
     }
 
@@ -151,6 +172,7 @@ object LinkSync {
 
     /** [a] wins where both changed the same thing (the phone, which merges). [base] null: the first sync, so nothing is removed. */
     fun merge(base: Snapshot?, a: Snapshot, b: Snapshot): Snapshot {
+        val same = identity(listOfNotNull(base, a, b))
         val pBase = base?.playlists?.associateBy { it.id }
         val pa = a.playlists.associateBy { it.id }
         val pb = b.playlists.associateBy { it.id }
@@ -161,7 +183,7 @@ object LinkSync {
                 p.id,
                 if (x.name != o?.name) x.name else y.name,
                 if (x.description != o?.description) x.description else y.description,
-                list(o?.songs, x.songs, y.songs) { it.exact },
+                list(o?.songs, x.songs, y.songs, key = same),
                 if (x.cover != o?.cover) x.cover else y.cover,
                 if (x.folder != o?.folder) x.folder else y.folder,
             )
@@ -174,7 +196,7 @@ object LinkSync {
             if (x != null && (y == null || x.name != fBase?.get(f.id)?.name)) x else y ?: f
         }
         val folderIds = folders.map { it.id }.toSet()
-        val liked = list(base?.liked, a.liked, b.liked, newFirst = true) { it.exact }
+        val liked = list(base?.liked, a.liked, b.liked, newFirst = true, key = same)
         val used = (playlists.flatMap { it.songs } + liked).mapNotNull { it.key }.toSet()
         return Snapshot(
             // A playlist in a folder that was deleted on the other side moves out of it.
@@ -200,7 +222,7 @@ object LinkSync {
                 else -> b.picture
             },
             pins = both(base?.pins, a.pins, b.pins) { o, x, y -> list(o, x, y) { it } },
-            hidden = both(base?.hidden, a.hidden, b.hidden) { o, x, y -> list(o, x, y) { it.exact } },
+            hidden = both(base?.hidden, a.hidden, b.hidden) { o, x, y -> list(o, x, y, key = same) },
             searches = both(base?.searches, a.searches, b.searches) { o, x, y -> list(o, x, y, newFirst = true) { Match.norm(it) }.take(MAX_SEARCHES) },
             settings = both(base?.settings, a.settings, b.settings, ::keyed),
             lyrics = both(base?.lyrics, a.lyrics, b.lyrics, ::keyed),
@@ -210,8 +232,21 @@ object LinkSync {
             last = listOfNotNull(a.last, b.last).maxByOrNull { it.at },
             // Restores are news once: the merged edits already left them out.
             restores = null,
+            loud = both(base?.loud, a.loud, b.loud) { _, x, y -> y + x },
             names = both(base?.names, a.names, b.names) { _, x, y -> (x.keys + y.keys).associateWith { k -> listOfNotNull(x[k], y[k]).maxBy { it.at } } },
         )
+    }
+
+    /**
+     * What makes two list entries the same song across devices: the server's id when either knows it (a song edited, or written another
+     * way on one side, stays the same song), else its exact artist and title. A name that several server songs had stays a name.
+     */
+    private fun identity(all: List<Snapshot>): (Song) -> String {
+        fun id(s: Song) = s.srv ?: s.ref?.takeIf { it.startsWith("srv:") }
+        val ids = HashMap<String, MutableSet<String>>()
+        for (s in all) for (l in s.playlists.map { it.songs } + listOf(s.liked, s.hidden.orEmpty())) for (x in l)
+            if (x.key == null) id(x)?.let { ids.getOrPut(x.exact) { HashSet(1) } += it }
+        return { s -> s.key ?: id(s) ?: ids[s.exact]?.singleOrNull() ?: s.exact }
     }
 
     private fun <T> both(base: T?, a: T?, b: T?, merge: (T?, T, T) -> T): T? = if (a == null) b else if (b == null) a else merge(base, a, b)
@@ -224,7 +259,9 @@ object LinkSync {
         val kept = list(base?.keys?.toList(), a.edits.keys.toList(), b.edits.keys.toList()) { it }.toSet()
         return (kept + a.edits.keys + b.edits.keys).mapNotNull { k ->
             val x = a.edits[k]; val y = b.edits[k]
-            val restored = maxOf(a.restores?.get(k) ?: 0L, b.restores?.get(k) ?: 0L)
+            // A song's server copy has the same key without a file name: its original tags put back count for your file of it too.
+            val bare = songPart(k) + "#"
+            val restored = listOf(a, b).maxOf { s -> maxOf(s.restores?.get(k) ?: 0L, s.restores?.get(bare) ?: 0L) }
             val newest = listOfNotNull(x, y).maxByOrNull { it.at }
             when {
                 (newest?.at ?: 0L) > 0L || restored > 0L -> newest?.takeIf { it.at > restored }
@@ -380,12 +417,18 @@ object LinkSync {
         .apply { s.last?.let { put("last", JSONObject().put("queue", queueToJson(it.queue)).put("at", it.at)) } }
         .apply { s.restores?.let { put("restores", JSONObject(it)) } }
         .apply { s.names?.let { n -> put("names", JSONObject().apply { n.forEach { (k, v) -> put(k, JSONObject().put("n", v.stem).put("al", v.album).put("at", v.at)) } }) } }
+        .apply { s.loud?.let { put("loud", loudToJson(it)) } }
         .apply { s.proton?.let { put("proton", JSONArray(it.map(::song))) } }
         .apply {
             s.mixes?.let { m ->
                 put("mixes", JSONArray(m.map { JSONObject().put("kind", it.kind).put("period", it.period).put("tracks", JSONArray(it.tracks.map(::track))).put("basedOn", JSONArray(it.basedOn)) }))
             }
         }
+
+    fun loudToJson(m: Map<String, Loud>) = JSONObject().apply { m.forEach { (k, l) -> put(k, JSONArray().put(l.gain).put(l.peak)) } }
+    fun loudFromJson(o: JSONObject): Map<String, Loud> = o.keys().asSequence().mapNotNull { k ->
+        o.optJSONArray(k)?.let { Loud(it.optDouble(0), it.optDouble(1)) }?.takeIf { !it.gain.isNaN() && !it.peak.isNaN() }?.let { k to it }
+    }.toMap()
 
     fun fromJson(o: JSONObject): Snapshot = Snapshot(
         playlists = objects(o.optJSONArray("playlists")).map { p ->
@@ -420,6 +463,7 @@ object LinkSync {
             m.keys().asSequence().associateWith { k -> m.getJSONObject(k).let { Name(it.optString("n"), it.optString("al"), it.optLong("at")) } }
                 .filterValues { it.stem.isNotBlank() }
         },
+        loud = o.optJSONObject("loud")?.let(::loudFromJson),
         proton = if (!o.has("proton")) null else objects(o.optJSONArray("proton")).map(::songFromJson),
         mixes = if (!o.has("mixes")) null else objects(o.optJSONArray("mixes")).map {
             Mix(it.optString("kind"), it.optString("period"), objects(it.optJSONArray("tracks")).map(::track), strings(it.optJSONArray("basedOn")))
@@ -444,8 +488,9 @@ object LinkSync {
     fun songsToJson(m: Map<String, Song>) = JSONObject().apply { m.forEach { (k, v) -> put(k, song(v)) } }
     fun songsFromJson(o: JSONObject?): Map<String, Song> = o?.let { j -> j.keys().asSequence().associateWith { song(j.getJSONObject(it)) } }.orEmpty()
 
-    private fun song(s: Song) = JSONObject().put("k", s.key).put("t", s.title).put("a", s.artist).put("al", s.album).put("ms", s.ms).put("r", s.ref)
-    private fun song(o: JSONObject) = Song(o.optString("k").ifBlank { null }, o.optString("t"), o.optString("a"), o.optString("al"), o.optLong("ms"), o.optString("r").ifBlank { null })
+    private fun song(s: Song) = JSONObject().put("k", s.key).put("t", s.title).put("a", s.artist).put("al", s.album).put("ms", s.ms).put("r", s.ref).put("s", s.srv)
+    private fun song(o: JSONObject) = Song(o.optString("k").ifBlank { null }, o.optString("t"), o.optString("a"), o.optString("al"), o.optLong("ms"), o.optString("r").ifBlank { null },
+        o.optString("s").ifBlank { null })
 
     private fun track(r: RemoteTrack) = JSONObject().put("id", r.id).put("title", r.title).put("artist", r.artist).put("album", r.album)
         .put("cover", r.cover).put("duration", r.durationSec).put("src", r.source.name).put("ref", r.ref).put("dl", r.canDownload)
@@ -468,7 +513,9 @@ object LinkSync {
      * Finds songs in one device's library. [library] is what's shown (edits applied); [raw] the files' own tags.
      * A song that isn't here keeps a placeholder id, so it isn't lost and syncs back as it came.
      */
-    class Library(library: List<Track>, raw: List<Track>, private val catalog: Map<String, RemoteTrack>, private val known: Map<String, Song> = emptyMap()) {
+    /** [own]: hidden server copies → the song shown for them here ([Match.copies]); lists get the shown one. */
+    class Library(library: List<Track>, raw: List<Track>, private val catalog: Map<String, RemoteTrack>, private val known: Map<String, Song> = emptyMap(),
+                  private val own: Map<String, String> = emptyMap()) {
         /**
          * Every song id seen here with its song, to keep for next time: a song that's missing for a moment (a scan not
          * done, the server offline) is then still sent as itself instead of looking like you removed it.
@@ -481,11 +528,27 @@ object LinkSync {
         private val byName = ranked.groupBy { idOf(it.artist, it.title) }
         private val byExact = ranked.groupBy { exactOf(it.artist, it.title) }
         private val bySong = ranked.groupBy { Smart.songKey(it.artist, it.title) }
+        private val bare by lazy { ranked.groupBy { Smart.bareKey(it.artist, it.title) } }
+        private val serverCopy = own.entries.filter { it.key.startsWith("srv:") }.groupBy({ it.value }, { it.key }).mapValues { it.value.min() }
+
+        /** Server songs that are one song twice (same tags on the server, same name shown here, same length): each by the first id, which every device picks. */
+        private val firstCopy: Map<String, String> by lazy {
+            raw.filter { it.id.startsWith("srv:") }.groupBy { t -> exactOf(t.artist, t.title) to byId.getValue(t.id).let { exactOf(it.artist, it.title) } }
+                .values.filter { it.size > 1 }.flatMap { g -> g.map { t -> t.id to g.filter { Match.closeInLength(it, t) }.minOf { it.id } } }.toMap()
+        }
+
+        /** The server's id for a song here: its own, or its hidden copy's. */
+        private fun srvOf(t: Track): String? = (serverCopy[own[t.id] ?: t.id] ?: t.id.takeIf { it.startsWith("srv:") })?.let { firstCopy[it] ?: it }
+
+        /** The server's id names the very song (Onda Server's are hashes); a short one could be another server's, so the title must fit. */
+        private fun byServer(ref: String?, s: Song): Track? = ref?.takeIf { !it.startsWith("#") }?.let { byId[it] }?.takeIf {
+            ref.length >= 16 || exactOf(it.artist, it.title) == s.exact || idOf(it.artist, it.title) == s.id || Match.norm(it.title) == Match.norm(s.title)
+        }
 
         fun song(id: String): Song? {
             if (id.startsWith(PLACEHOLDER)) return id.removePrefix(PLACEHOLDER).split('\u001F').takeIf { it.size == 2 }?.let { Song(null, it[1], it[0]) }
             if (Source.of(id) != null) return catalog[id]?.let { Song(id, it.title, it.artist, it.album, it.durationSec * 1000L) } ?: Song(id, "", "")
-            return (byId[id]?.let { Song(null, it.title, it.artist, it.album, it.durationMs, refOf(it)) } ?: known[id])?.also { learned[id] = it }
+            return (byId[id]?.let { Song(null, it.title, it.artist, it.album, it.durationMs, refOf(it), srvOf(it)) } ?: known[id])?.also { learned[id] = it }
         }
 
         /**
@@ -496,13 +559,14 @@ object LinkSync {
             s.key?.let { return it }
             val ref = s.ref
             val exact = byExact[s.exact]
-            // A server's id is the same song on both devices even when its artist is written another way there ("PR1SVX, PR1SVX"):
-            // the title is enough of a check.
-            val found = ref?.takeIf { !it.startsWith("#") }?.let { byId[it] }
-                ?.takeIf { exactOf(it.artist, it.title) == s.exact || idOf(it.artist, it.title) == s.id || Match.norm(it.title) == Match.norm(s.title) }
-                ?: exact?.let { g -> ref?.takeIf { it.startsWith("#") }?.let { r -> g.firstOrNull { refOf(it) == r } } ?: g.first() }
+            val found = byServer(ref, s)
+                ?: exact?.let { g -> ref?.takeIf { it.startsWith("#") }?.let { r -> g.firstOrNull { refOf(it) == r } } }
+                ?: byServer(s.srv, s)
+                ?: exact?.first()
                 ?: bySong[Smart.songKey(s.artist, s.title)]?.first()
-            return found?.id?.also { learned[it] = s } ?: (PLACEHOLDER + s.artist + '\u001F' + s.title)
+                ?: bare[Smart.bareKey(s.artist, s.title)]?.first()
+            // Never a copy this device hides behind your own file: the list would hold a song the library doesn't show.
+            return found?.id?.let { own[it] ?: it }?.also { learned[it] = s } ?: (PLACEHOLDER + s.artist + '\u001F' + s.title)
         }
 
         /** [song]'s [Song.id] without keeping it for next time: for things kept by song (dates, lyrics), not lists. */

@@ -72,4 +72,20 @@ class DriveExtrasTest {
         assertTrue(Subsonic.written(listOf(s), "srv:", listOf(d)).isEmpty())
         assertEquals(listOf(d), Subsonic.written(listOf(s.copy(coverFrom = "https://pictures.example/a.jpg")), "srv:", listOf(d)))
     }
+
+    /** User (23 Dec): "1 not done", and nothing said why. */
+    @Test fun aWriteCountsWhateverTheSpacesAndTheServersReasonsAreFound() {
+        assertTrue(Subsonic.sameText("FREAKY ", "FREAKY")); assertTrue(Subsonic.sameText("Caf\u00e9", "Cafe\u0301"))
+        assertTrue(!Subsonic.sameText("FREAKY", "Freaky"))
+        val p = listOf(Subsonic.Problem(5, "write", "new", "tim"), Subsonic.Problem(4, "scan", "other", "tim"), Subsonic.Problem(3, "write", "old", "tim"))
+        assertEquals(listOf("new"), Subsonic.writeReasons(p, 3))
+        val why = ArrayList<String>()
+        val t = io.github.realkhfan.onda.core.Track("srv:1", "", "Song", "A", "", "A", 0, 0, "", null, "")
+        val cfg = Subsonic.Config("http://127.0.0.1:1", "u", "s", "t")
+        val items = DriveLists.writeItems(cfg, listOf(io.github.realkhfan.onda.core.SpotifyImport.Details(t, "Song", "A", "B", Overrides.OWN_COVER + "nope")), "srv:") { why += it }
+        assertTrue(!items.single().has("cover")); assertTrue(why.single().contains("isn't on this device"))
+        assertEquals(setOf("1"), DriveLists.send(cfg, "ondaWriteTags", items, why = { why += it }))
+        assertTrue(why.last().startsWith("Onda Server didn't take the list"))
+        assertTrue("no login in the reason", why.none { "t=t" in it })
+    }
 }

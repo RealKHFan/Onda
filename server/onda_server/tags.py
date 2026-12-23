@@ -7,7 +7,7 @@ import subprocess
 
 import mutagen
 from mutagen.flac import FLAC, Picture
-from mutagen.id3 import APIC, ID3
+from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TPE2, TRCK
 from mutagen.mp4 import MP4, MP4Cover
 
 LYRICS_MAX = 100_000
@@ -15,6 +15,50 @@ LRC_TIME = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 
 NUMBER = re.compile(r"^(\d{1,3})(?:\s*[-._]\s*|\s+)(?=\S)")
 TEXT = ("title", "artist", "album", "albumArtist", "genre")
+
+
+class Unwritable(Exception):
+    """This file can't take details; the message says why."""
+
+
+# WAV and AIFF hold ID3 frames, which mutagen's easy names don't cover.
+FRAMES = {"title": TIT2, "artist": TPE1, "album": TALB, "albumartist": TPE2, "tracknumber": TRCK}
+
+
+class _Frames:
+    """The easy names ("title", …) on plain ID3 frames."""
+
+    def __init__(self, id3):
+        self.id3 = id3
+
+    def get(self, name, default=None):
+        frame = FRAMES.get(name)
+        got = self.id3.getall(frame.__name__) if frame else []
+        return [str(t) for t in got[0].text] if got else default
+
+    def __setitem__(self, name, value):
+        self.id3.setall(FRAMES[name].__name__, [FRAMES[name](encoding=3, text=[value])])
+
+
+def _easy(f):
+    t = getattr(f, "tags", None)
+    return _Frames(t) if isinstance(t, ID3) else t
+
+
+def _really(path):
+    """What a file is by its first bytes, for one named otherwise ("song.mp3" that's a WebM video's sound)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+    except OSError:
+        return ""
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return "it's a WebM or Matroska file inside"
+    if head[4:8] == b"ftyp":
+        return "it's an MP4 file inside"
+    if head[:1] in (b"<", b"{"):
+        return "it's a web page or text inside, not music"
+    return ""
 
 
 def from_names(rel):
@@ -190,7 +234,7 @@ def read(path):
     out["cover"] = cover(f)
     out["lyrics"], out["gain"] = lyrics(f), replay_gain(f)
     easy = mutagen.File(path, easy=True)
-    t = easy.tags if easy is not None and easy.tags is not None else {}
+    t = _easy(easy) if easy is not None and easy.tags is not None else {}
     for key, names in (("title", ["title"]), ("artist", ["artist"]), ("album", ["album"]), ("albumArtist", ["albumartist", "album artist"]),
                        ("genre", ["genre"])):
         out[key] = next((_first(t.get(n)) for n in names if _first(t.get(n))), None)
@@ -211,30 +255,31 @@ def missing(found, names, folder_cover):
 
 
 def write(path, add):
-    """Writes [add] (title, artist, album, track, cover) into the file; False when this kind of file can't take them."""
+    """Writes [add] (title, artist, album, track, cover) into the file; [Unwritable] with the reason when it can't take them."""
     try:
         easy = mutagen.File(path, easy=True)
-    except mutagen.MutagenError:
-        return False
+    except mutagen.MutagenError as e:
+        raise Unwritable(_really(path) or f"the file looks damaged ({e})") from e
     if easy is None:
-        return False
+        raise Unwritable(_really(path) or "it isn't a kind of file Onda can write details into")
     if easy.tags is None:
         try:
             easy.add_tags()
-        except Exception:
-            return False
-    before = _first(easy.tags.get("artist"))
+        except Exception as e:  # noqa: BLE001 — .aac and the like have no place for them
+            raise Unwritable(f"this kind of file ({type(easy).__name__}) has no place for details") from e
+    easy_tags = _easy(easy)
+    before = _first(easy_tags.get("artist"))
     for k in ("title", "artist", "album"):
         if add.get(k):
-            easy.tags[k] = add[k]
+            easy_tags[k] = add[k]
     # The album artist follows when it was the same as the artist (else albums would stay under the old name).
-    if add.get("artist") and before and (_first(easy.tags.get("albumartist")) or "").lower() == before.lower():
+    if add.get("artist") and before and (_first(easy_tags.get("albumartist")) or "").lower() == before.lower():
         try:
-            easy.tags["albumartist"] = add["artist"]
+            easy_tags["albumartist"] = add["artist"]
         except Exception:  # noqa: BLE001 — a kind of file without that tag keeps it as it is
             pass
     if add.get("track"):
-        easy.tags["tracknumber"] = str(add["track"])
+        easy_tags["tracknumber"] = str(add["track"])
     easy.save()
     if add.get("cover"):
         # The new picture replaces the old front cover (a file with two would show either).
@@ -253,6 +298,5 @@ def write(path, add):
         elif f.tags is not None and hasattr(f.tags, "get"):  # Ogg Vorbis / Opus
             f.tags["metadata_block_picture"] = [base64.b64encode(p.write()).decode("ascii")]
         else:
-            return True
+            return
         f.save()
-    return True

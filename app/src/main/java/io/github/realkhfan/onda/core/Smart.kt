@@ -132,6 +132,17 @@ object Smart {
     fun songKey(t: Track): String = songKey(t.artist, t.title)
     fun songKey(artist: String, title: String): String = Match.norm(artist) + "|" + Match.norm(title) + "|" + note(title) + "|" + MetaMatch.versionOf(title).sorted()
 
+    /** Two titles of the same song name the same version (both plain, both "Slowed", …). */
+    fun sameVersion(a: String, b: String): Boolean = a == b || (note(a) == note(b) && MetaMatch.versionOf(a) == MetaMatch.versionOf(b))
+
+    /**
+     * [songKey] for songs written very differently on two devices: an artist named twice counts once ("PR1SVX, PR1SVX"), and spaces, dots
+     * and apostrophes don't matter ("you.wont.do.shit" = "you won't do shit"). The version still does.
+     */
+    fun bareKey(artist: String, title: String): String =
+        artist.split(',', ';', '&', '/').map { Match.norm(it).replace(" ", "") }.filter { it.isNotEmpty() }.distinct().sorted().joinToString("+") +
+            "|" + Match.norm(title).replace(" ", "") + "|" + note(title).replace(" ", "") + "|" + MetaMatch.versionOf(title).sorted()
+
     private val brackets = Regex("""[(\[]([^)\]]*)[)\]]""")
     private val credit = Regex("""^\s*(feat|ft|featuring|with|prod)\b""", RegexOption.IGNORE_CASE)
     private val copyMark = Regex("""\s*\d{1,2}\s*""") // "Song (2)": a second copy of a file, not another take

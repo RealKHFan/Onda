@@ -747,9 +747,12 @@ fun OndaApp(player: PlayerState?) {
         }
     }
     // A greyed-out song (only on the PC) that's here now (copied, downloaded, scanned) becomes the song itself.
-    LaunchedEffect(tracks) {
-        val missing = (playlists.flatMap { it.trackIds } + liked).filter(LinkSync::isMissing).toSet()
-        LinkSync.heal(missing, tracks).takeIf { it.isNotEmpty() }?.let { PlaylistStore.migrateIds(it); PlayLog.migrateIds(it) }
+    LaunchedEffect(tracks, playlists, liked) {
+        val listed = (playlists.flatMap { it.trackIds } + liked).toSet()
+        // … and a Drive copy hidden behind your own file becomes the file.
+        val copies = Match.copies(localTracks, serverTracks)
+        Overrides.twins = copies
+        (LinkSync.heal(listed.filter(LinkSync::isMissing).toSet(), tracks) + copies.filterKeys { it in listed }).takeIf { it.isNotEmpty() }?.let { PlaylistStore.migrateIds(it); PlayLog.migrateIds(it) }
     }
 
     // A song that can't play (server offline, preview gone) says why once.

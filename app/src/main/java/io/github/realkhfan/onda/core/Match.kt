@@ -23,12 +23,32 @@ object Match {
             .replace(nonWord, " ")
             .trim()
 
-    /** The library: local files plus server songs you don't also have on the phone (the local copy wins). */
+    /** The library: local files plus server songs you don't also have on the phone (the local copy wins, see [copies]). */
     fun mergeLibrary(local: List<Track>, server: List<Track>): List<Track> {
         if (server.isEmpty()) return local
-        val byTitle = local.groupBy { norm(it.title) }
-        return local + server.filter { s -> byTitle[norm(s.title)]?.none { same(it.title, it.artist, s.title, s.artist) } ?: true }
+        val hidden = copies(local, server)
+        return local + server.filter { it.id !in hidden }
     }
+
+    /**
+     * Server songs you also have as files here → the file that stands for each in the library: the same title and artist, the same
+     * version ("X (Slowed)" is no copy of "X") and about the same length. Lists hold the file, never the hidden copy.
+     */
+    fun copies(local: List<Track>, server: List<Track>): Map<String, String> {
+        if (local.isEmpty() || server.isEmpty()) return emptyMap()
+        val byTitle = local.groupBy { norm(it.title) }
+        val out = HashMap<String, String>()
+        for (s in server) {
+            val all = byTitle[norm(s.title)]?.filter { same(it.title, it.artist, s.title, s.artist) && Smart.sameVersion(it.title, s.title) && closeInLength(it, s) } ?: continue
+            // Several files of it: the one written exactly alike, else the one closest in length.
+            (all.firstOrNull { LinkSync.exactOf(it.artist, it.title) == LinkSync.exactOf(s.artist, s.title) }
+                ?: all.minByOrNull { kotlin.math.abs(it.durationMs - s.durationMs) })?.let { out[s.id] = it.id }
+        }
+        return out
+    }
+
+    /** Within 10 s, or a length isn't known. */
+    fun closeInLength(a: Track, b: Track) = a.durationMs <= 0 || b.durationMs <= 0 || kotlin.math.abs(a.durationMs - b.durationMs) <= 10_000
 
     /**
      * Your song for a title and artist (by [same]), the first in [library] order. Songs are grouped by title once, so a

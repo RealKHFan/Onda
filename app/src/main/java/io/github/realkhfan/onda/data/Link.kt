@@ -184,6 +184,7 @@ object Link {
                 if (put.status != 200) return done("The PC refused the sync (${put.status}).")
                 // Changed here while waiting for the PC (a playlist made meanwhile): kept on top of what was agreed, sent next time.
                 val meanwhile = fingerprint() != before
+                withContext(Dispatchers.IO) { lists.keep(mine, merged) }
                 apply(if (meanwhile) LinkSync.merge(mine, snapshot(base, known), merged) else merged, known)
                 Overrides.synced(upTo = takenAt) // a restore made meanwhile goes next time
                 // Your profile picture as agreed: the PC's, or none.
@@ -225,7 +226,7 @@ object Link {
     private fun snapshot(base: LinkSync.Snapshot?, known: MutableMap<String, LinkSync.Song>): LinkSync.Snapshot {
         val raw = raw()
         val shown = AppData.everyTrack(MusicLibrary.tracks.value, AppData.serverTracks(), Overrides.meta.value)
-        val lib = LinkSync.Library(shown, raw, PlaylistStore.remote.value, known)
+        val lib = LinkSync.Library(shown, raw, PlaylistStore.remote.value, known, copies())
         return LinkSync.Snapshot(
             playlists = PlaylistStore.playlists.value.map { p ->
                 LinkSync.Playlist(p.id, p.name, p.description, p.trackIds.mapNotNull(lib::song), p.cover?.let(::coverHash), p.folder)
@@ -249,6 +250,7 @@ object Link {
             mixes = Mixes.mixes.value.values.map { LinkSync.Mix(it.kind.name, it.period, it.tracks, it.basedOn) },
             restores = Overrides.restoresForSync(raw),
             names = Overrides.names.value,
+            loud = Loudness.forSync(MusicLibrary.tracks.value),
             last = io.github.realkhfan.onda.player.LastSession.current?.takeIf { it.at > 0 }?.let { s ->
                 val q = io.github.realkhfan.onda.player.RemotePlayer.queueOf(s.items, s.positionMs)
                 val (songs, start) = LinkSync.around(q.songs, s.index)
@@ -258,12 +260,30 @@ object Link {
         ).also { known += lib.learned }
     }
 
+    /** Drive songs hidden behind your own files here: lists hold the file. */
+    private fun copies(): Map<String, String> = io.github.realkhfan.onda.core.Match.copies(MusicLibrary.tracks.value, AppData.serverTracks())
+
+    /** Your lists from before each sync that changed them (Settings → Your PC). */
+    val lists: ListHistory by lazy { ListHistory(File(dir, "lists-before-sync")) }
+
+    /** Puts your playlists and Liked Songs back as they were before a sync; the PC follows at the next one. */
+    fun restoreLists(s: LinkSync.Snapshot) {
+        lists.keep(snapshot(null, HashMap()), s)
+        val lib = LinkSync.Library(AppData.everyTrack(MusicLibrary.tracks.value, AppData.serverTracks(), Overrides.meta.value), raw(), emptyMap(), own = copies())
+        val covers = coverFiles()
+        PlaylistStore.fromSync(
+            s.playlists.map { p -> PlaylistStore.Playlist(p.id, p.name, p.songs.map(lib::id).distinct(), p.description, p.cover?.let { covers[it] }, p.folder) },
+            s.folders.map { PlaylistStore.Folder(it.id, it.name) }, s.liked.map(lib::id).distinct(), PlaylistStore.want.value, s.catalog,
+        )
+    }
+
     private fun apply(s: LinkSync.Snapshot, known: MutableMap<String, LinkSync.Song>) {
         val raw = raw()
         Overrides.fromSync(raw, s.edits)
         val shown = AppData.everyTrack(MusicLibrary.tracks.value, AppData.serverTracks(), Overrides.meta.value)
-        val lib = LinkSync.Library(shown, raw, emptyMap())
+        val lib = LinkSync.Library(shown, raw, emptyMap(), own = copies())
         val coverFiles = coverFiles()
+        s.loud?.let { Loudness.fromSync(it, MusicLibrary.tracks.value) }
         PlaylistStore.fromSync(
             s.playlists.map { p -> PlaylistStore.Playlist(p.id, p.name, p.songs.map(lib::id).distinct(), p.description, p.cover?.let { coverFiles[it] }, p.folder) },
             s.folders.map { PlaylistStore.Folder(it.id, it.name) },
@@ -396,10 +416,15 @@ object Link {
     /* ---------- songs from the PC: copy or stream ---------- */
 
     /** A song's file on the PC: its size and extension, or null when the PC doesn't have it as a file. */
-    fun stat(song: LinkSync.Song): Pair<Long, String>? =
+    fun stat(song: LinkSync.Song): Pair<Long, String>? = askStat(song).first
+
+    /** The song's size and kind, else (null and) why not: the PC didn't answer, or it doesn't have the song. */
+    fun askStat(song: LinkSync.Song): Pair<Pair<Long, String>?, String> {
         // Long enough for the PC to fetch a Proton Drive song first.
-        callNow("/v1/file/stat", JSONObject().put("song", LinkSync.songToJson(song)), 120_000)?.json
-            ?.takeIf { it.optBoolean("found") }?.let { it.getLong("size") to it.optString("ext", "mp3") }
+        val r = callNow("/v1/file/stat", JSONObject().put("song", LinkSync.songToJson(song)), 120_000)?.json ?: return null to "Your PC can't be reached"
+        if (!r.optBoolean("found")) return null to "Your PC doesn't have this song (any more)" + r.optString("why").let { if (it.isBlank()) "" else ": $it" }
+        return (r.getLong("size") to r.optString("ext", "mp3")) to ""
+    }
 
     /** Up to [length] bytes of the song's file from [offset] (the player's loading thread and downloads call this). */
     fun read(song: LinkSync.Song, offset: Long, length: Int): ByteArray? =

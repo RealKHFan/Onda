@@ -277,10 +277,10 @@ object Server {
     fun canSendLists(): Boolean = _onda.value && Subsonic.atLeast(_version.value, Subsonic.LISTS)
 
     /** Hands [details] to Onda Server as lists (their covers first); the ids it didn't take. [onSent] counts what went. */
-    suspend fun writeList(details: List<io.github.realkhfan.onda.core.SpotifyImport.Details>, onSent: (Int) -> Unit = {}): Set<String> {
+    suspend fun writeList(details: List<io.github.realkhfan.onda.core.SpotifyImport.Details>, why: (String) -> Unit = {}, onSent: (Int) -> Unit = {}): Set<String> {
         val cfg = _config.value ?: return details.map { it.from.id }.toSet()
         return withContext(Dispatchers.IO) {
-            DriveLists.send(cfg, "ondaWriteTags", DriveLists.writeItems(cfg, details, PREFIX), onSent = onSent).map { PREFIX + it }.toSet()
+            DriveLists.send(cfg, "ondaWriteTags", DriveLists.writeItems(cfg, details, PREFIX, why), why = why, onSent = onSent).map { PREFIX + it }.toSet()
         }
     }
 

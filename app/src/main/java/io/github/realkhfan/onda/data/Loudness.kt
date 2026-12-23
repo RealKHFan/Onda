@@ -40,6 +40,32 @@ object Loudness {
         _gains.value = runCatching {
             JSONObject(f.readText()).let { o -> o.keys().asSequence().associateWith { k -> o.getJSONArray(k).let { Gain(it.getDouble(0), it.getDouble(1)) } } }
         }.getOrDefault(emptyMap())
+        knownFile = File(context.filesDir, "loudness-known.json")
+        known = runCatching { io.github.realkhfan.onda.core.LinkSync.loudFromJson(JSONObject(knownFile!!.readText())) }.getOrDefault(emptyMap())
+    }
+
+    /** What your PC measured (from the last sync), for songs that arrive here later too. */
+    private var known: Map<String, io.github.realkhfan.onda.core.LinkSync.Loud> = emptyMap()
+    private var knownFile: File? = null
+
+    /** This phone's measurements for the PC (ReplayGain, -18 LUFS reference). [raw]: your files with their own tags. */
+    fun forSync(raw: List<Track>): Map<String, io.github.realkhfan.onda.core.LinkSync.Loud> = known + raw.mapNotNull { t ->
+        _gains.value[t.id]?.let { g -> io.github.realkhfan.onda.core.LinkSync.loudKey(t)?.let { it to io.github.realkhfan.onda.core.LinkSync.Loud(-18 - g.lufs, g.peak) } }
+    }
+
+    fun fromSync(loud: Map<String, io.github.realkhfan.onda.core.LinkSync.Loud>, raw: List<Track>) {
+        if (loud != known) { known = loud; runCatching { knownFile?.writeText(io.github.realkhfan.onda.core.LinkSync.loudToJson(loud).toString()) } }
+        adopt(raw)
+    }
+
+    /** Songs measured elsewhere (your PC, or Onda Server's copy of the same song) aren't measured again here. */
+    internal fun adopt(raw: List<Track>) {
+        val server = Server.toTracks(Server.songs.value, Server.config.value, 0).let { ts -> val g = withServer(); ts.mapNotNull { t ->
+            g[t.id]?.let { x -> io.github.realkhfan.onda.core.LinkSync.loudKey(t)?.let { it to io.github.realkhfan.onda.core.LinkSync.Loud(-18 - x.lufs, x.peak) } } }.toMap() }
+        val all = server + known
+        val found = raw.filter { it.uri.startsWith("content:") && it.id !in _gains.value }
+            .mapNotNull { t -> io.github.realkhfan.onda.core.LinkSync.loudOf(all, t)?.let { t.id to Gain(-18 - it.gain, it.peak) } }
+        if (found.isNotEmpty()) { _gains.value = _gains.value + found; write() }
     }
 
     // Your Proton Drive songs: measured once by Onda Server (ReplayGain, -18 LUFS reference), not on this phone.
@@ -73,6 +99,7 @@ object Loudness {
      */
     fun measure(context: Context, tracks: List<Track>) {
         if (_progress.value.running) return
+        adopt(io.github.realkhfan.onda.scan.MusicLibrary.tracks.value)
         todo = tracks.filter { it.uri.startsWith("content:") && it.id !in _gains.value && it.id !in failed }.distinctBy { it.id }
         if (todo.isEmpty()) return
         _progress.value = Progress(true, 0, todo.size)
@@ -90,6 +117,7 @@ object Loudness {
         try {
             for ((i, t) in list.withIndex()) {
                 if (!isActive) break
+                if (t.id in _gains.value) continue // came from the PC meanwhile
                 val g = kotlinx.coroutines.withContext(Dispatchers.Default) { runCatching { analyse(c, Uri.parse(t.uri)) { isActive } }.getOrNull() }
                 if (g != null) found[t.id] = g else failed += t.id
                 _progress.value = Progress(true, i + 1, list.size)

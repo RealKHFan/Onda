@@ -33,8 +33,11 @@ object WriteJob {
         Overrides.rememberKeys(plan.map { it.from }) // the PC may still have these songs with their present tags
         scope.launch {
             val sent = ArrayList<SpotifyImport.Details>()
+            val why = java.util.Collections.synchronizedList(ArrayList<String>())
+            Server.loadProblems()
+            val noted = Server.problems.value.maxOfOrNull { it.at } ?: 0L
             if (Server.canSendLists()) { // 0.1.7: a few lists (covers first) instead of a request per file
-                val notTaken = Server.writeList(plan) { n -> _state.update { it.copy(sent = it.sent + n) } }
+                val notTaken = Server.writeList(plan, { why += it }) { n -> _state.update { it.copy(sent = it.sent + n) } }
                 sent += plan.filter { it.from.id !in notTaken }
                 _state.update { it.copy(onServer = sent.size) }
             } else for (d in plan) {
@@ -44,7 +47,8 @@ object WriteJob {
             val ids = sent.map { it.from.id }
             val problem = if (sent.isEmpty()) null else wait { st -> _state.update { it.copy(finished = Subsonic.finished(ids, st.writingIds, Server.PREFIX)) } }
             Server.syncAndWait()
-            finish(Server.problem.value == null, plan.size, sent, problem)
+            if (Server.loadProblems()) why += Subsonic.writeReasons(Server.problems.value, noted)
+            finish(Server.problem.value == null, plan.size, sent, problem, why)
         }
     }
 
@@ -65,7 +69,7 @@ object WriteJob {
     private suspend fun wait(onScan: (Subsonic.Scan) -> Unit = {}) =
         Server.waitForQueue(pollMs, waitForServerMs, { it.writing }, onScan) { n -> _state.update { it.copy(onServer = n) } }
 
-    private fun finish(listed: Boolean, total: Int, sent: List<SpotifyImport.Details>, problem: String?) {
+    private fun finish(listed: Boolean, total: Int, sent: List<SpotifyImport.Details>, problem: String?, why: List<String>) {
         // What the server's list shows now: a file it couldn't write keeps its old details (and shows up again to try once more).
         val written = if (listed) Subsonic.written(Server.songs.value, Server.PREFIX, sent) else emptyList()
         val done = written.size
@@ -74,10 +78,13 @@ object WriteJob {
         // Noted for Settings → Freeze or crash report: which ones, and why the server stopped.
         if (failed > 0) Watchdog.event("Writing your edits: $failed not written" +
             (if (listed && left == 0) ": " + sent.filterNot { it in written }.take(40).joinToString(", ") { "“${it.from.title}”" } else ""))
+        // The server's own reasons (0.1.19 gives one for every way a write can go wrong), and what couldn't be sent to it.
+        why.take(40).forEach { Watchdog.event("Writing your edits: $it") }
         problem?.let { Watchdog.event("Writing your edits: Onda Server stopped: $it") }
         _state.value = State(message = buildString {
             if (listed) append("Wrote your edits into $done ${if (done == 1) "file" else "files"}.")
             if (failed > 0) append(" $failed couldn't be written and kept their details; they show here again.")
+            if (failed > 0 && why.isNotEmpty()) append(" ").append(why.take(3).joinToString(" "))
             if (left > 0) append(" ").append(stillWriting(left, problem))
             if (!listed) append(" Your server's list couldn't be read again to show what was written: press Sync now.")
         }.trim())

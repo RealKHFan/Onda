@@ -112,7 +112,9 @@ class LinkTest {
             assertTrue(java.io.File(music, "Onda from phone/Phone Artist - Sent Song.mp3").readBytes().contentEquals(byteArrayOf(1, 2, 3, 4, 5, 6)))
             runBlocking(Dispatchers.Swing) { state.removeFolder(music.path); before.forEach(state::addFolder) }
             // A song that isn't a file here can't be read.
-            assertEquals(false, call("/v1/file/stat", JSONObject().put("song", LinkSync.songToJson(LinkSync.Song(null, "Nope", "Nobody")))).second!!.getBoolean("found"))
+            val nope = call("/v1/file/stat", JSONObject().put("song", LinkSync.songToJson(LinkSync.Song(null, "Nope", "Nobody")))).second!!
+            assertEquals(false, nope.getBoolean("found"))
+            assertTrue(nope.getString("why").contains("isn't in this PC's library")) // the phone shows why
             // An old message (replayed later) is refused.
             val old = JSONObject().put("t", System.currentTimeMillis() - 3_600_000L).toString().toByteArray()
             assertEquals(408, post("/v1/hello", LinkCrypto.seal(link, old, "/v1/hello"), "test-phone").first)

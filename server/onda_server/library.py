@@ -23,6 +23,7 @@ FIELDS = ("title", "artist", "album", "albumArtist", "genre", "track", "disc", "
 ADOPTED = FIELDS + ("gain", "lyrics", "tagless")  # also taken from Drive's index file by a new server
 LRC_MAX = 512_000
 COVER_MAX = 10 * 1024 * 1024
+LIST_WAITS = (1, 3, 0)  # seconds between looks at Drive's list after an upload
 ACOUSTID = "https://api.acoustid.org/v2/lookup"
 
 
@@ -549,24 +550,32 @@ class Library:
             copy = os.path.join(tmp, s["path"].rsplit("/", 1)[-1])
             shutil.copyfile(path, copy)
             try:
-                if not tags.write(copy, add):
-                    return
-            except Exception:  # noqa: BLE001 — a file mutagen can't write stays as it is
-                return
+                tags.write(copy, add)
+            except tags.Unwritable as e:
+                if not want:
+                    return  # only missing details: a kind of file without them stays as it is, nothing to tell
+                raise Failed(str(e)) from e
+            except Exception as e:  # noqa: BLE001 — whatever mutagen trips over: the file stays as it is, and you see why
+                raise Failed(f"its tags can't be written ({type(e).__name__}: {e})") from e
             # The file as Drive has it now: deleted since (a duplicate you removed) or renamed by someone else, an upload under the
             # name we know would make a new file, bringing the deleted one back or adding a second one.
             here = next((n for n in session.list(s["parent"]) if n.uid == s["uid"]), None)
             if here is None:
-                self._note(f"Didn't write into {s['path']}: it isn't in Drive any more (deleted or moved)", "write")
-                return
+                raise Failed("it isn't in Drive any more (deleted or moved)")
             if here.name != os.path.basename(copy):
                 moved = os.path.join(tmp, here.name)
                 os.replace(copy, moved)
                 copy = moved
             session.upload(copy, s["parent"])
-            node = next((n for n in session.list(s["parent"]) if n.uid == s["uid"]), None)
-            if node is None or node.rev == s["rev"]:
-                return  # nothing changed on Drive (same content), keep what we have
+            for wait in LIST_WAITS:  # Drive's list may be a moment behind the upload
+                node = next((n for n in session.list(s["parent"]) if n.uid == s["uid"]), None)
+                if node is not None and node.rev != s["rev"]:
+                    break
+                time.sleep(wait)
+            else:
+                if not want:
+                    return  # nothing changed on Drive (same content), keep what we have
+                raise Failed("Proton Drive took the upload but still lists the old version of the file")
             old = self._cached_name(s)
             with self._lock:
                 s["rev"], s["size"] = node.rev, node.size or os.path.getsize(copy)

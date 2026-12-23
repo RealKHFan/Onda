@@ -53,7 +53,7 @@ class AppState(private val scope: CoroutineScope) {
             localCache.values.associate { (mtime, t) -> t.id to minOf(mtime, firstSeen[t.id] ?: mtime) }
     }
     var local by mutableStateOf(localCache.values.map { it.second }); internal set
-    var serverSongs by mutableStateOf(if (settings.server != null) Store.serverSongs() else emptyList()); private set
+    var serverSongs by mutableStateOf(if (settings.server != null) Store.serverSongs() else emptyList()); internal set
     var serverPlaylists by mutableStateOf(if (settings.server != null) Store.serverPlaylists() else emptyList()); private set
     var collection by mutableStateOf(Store.collection()); private set
     var scanning by mutableStateOf(false); private set
@@ -61,7 +61,7 @@ class AppState(private val scope: CoroutineScope) {
     var serverNote by mutableStateOf<String?>(null)
     /** The server is Onda Server (your Proton Drive music): set up on its own page, streams original files. Kept, so it's known before the first sync. */
     private val ondaMark = java.io.File(Store.data, "server-onda")
-    var serverIsOnda by mutableStateOf(settings.server != null && ondaMark.isFile); private set
+    var serverIsOnda by mutableStateOf(settings.server != null && ondaMark.isFile); internal set
     /** Onda Server's version ("" unknown: not asked yet, or another server), kept in the same mark file. */
     var serverVersion by mutableStateOf(if (serverIsOnda) runCatching { ondaMark.readText().trim() }.getOrDefault("") else ""); private set
     private fun markOnda(on: Boolean, version: String = "") {
@@ -181,6 +181,15 @@ class AppState(private val scope: CoroutineScope) {
      */
     val library by derivedStateOf {
         Overrides.apply(Match.mergeLibrary(Match.mergeLibrary(local, serverTracks), protonOnlyHere), meta).filterNot { it.id in collection.hidden }
+    }
+
+    /**
+     * Drive copies the library hides behind another song → the one it shows: your file, else (for this PC's own Drive copy) the
+     * server's. Lists only ever hold the shown one (a sync put the hidden one in, and your file counted as in no playlist).
+     */
+    internal val hiddenCopies: Map<String, String> by derivedStateOf {
+        val server = Match.copies(local, serverTracks)
+        server + serverCopyOf.mapValues { (_, srv) -> server[srv] ?: srv } + Match.copies(local, protonTracks)
     }
 
     /** Server song id → this PC's Drive song id, for the same file in Drive (Onda Server says which file each song is). */
@@ -501,6 +510,7 @@ class AppState(private val scope: CoroutineScope) {
     fun measureLoudness() {
         if (!settings.normalize) return
         val cfg = settings.server
+        Loudness.adopt(local, serverTracks)
         Loudness.measure(scope, library.mapNotNull { t ->
             if (t.id.startsWith("file:")) t.id to t.uri else Downloads.forTrack(t, cfg)?.let { t.id to it.url }
         })
@@ -697,6 +707,7 @@ class AppState(private val scope: CoroutineScope) {
 
     private fun update(s: Store.Settings) { settings = s; Store.save(s) }
     private fun change(c: Store.Collection) { collection = c; Store.saveCollection(c) }
+    internal fun setPlaylistForTest(id: String, ids: List<String>) = change(collection.copy(playlists = collection.playlists.map { if (it.id == id) it.copy(trackIds = ids) else it }))
 
     /* ---------- Phone link (library sync) ---------- */
 
@@ -756,12 +767,49 @@ class AppState(private val scope: CoroutineScope) {
      */
     fun healMissing() {
         val listed = (collection.playlists.flatMap { it.trackIds } + collection.liked).toSet()
-        val map = LinkSync.heal(listed.filter(LinkSync::isMissing).toSet(), library) + serverCopyOf.filterKeys { it in listed }
+        Overrides.twins = hiddenCopies.filterKeys { it.startsWith(Navidrome.PREFIX) }
+        val map = LinkSync.heal(listed.filter(LinkSync::isMissing).toSet(), library) + hiddenCopies.filterKeys { it in listed } + gone(listed)
         if (map.isEmpty()) return
         change(collection.copy(playlists = collection.playlists.map { p -> p.copy(trackIds = p.trackIds.map { map[it] ?: it }.distinct()) },
             liked = collection.liked.map { map[it] ?: it }.distinct()))
         plays = plays.map { p -> map[p.key]?.let { p.copy(key = it) } ?: p }
         Store.savePlays(plays)
+    }
+
+    /**
+     * Entries whose song is gone from this PC (its file renamed or replaced outside Onda, or deleted in Drive) → the same song as it's
+     * called today, else a greyed row. They were left out of the list here but still sent to the phone, which then asked for them in vain.
+     * Only when the song is surely gone: its music folder is there (a drive may not be mounted), or the server just answered.
+     */
+    private fun gone(listed: Set<String>): Map<String, String> {
+        if (scanning) return emptyMap()
+        val ids = listed.filter { it !in byId && it !in remoteByKey && Source.of(it) == null && !LinkSync.isMissing(it) }.filter { id ->
+            when {
+                id.startsWith("file:") -> runCatching { java.io.File(java.net.URI(id)) }.getOrNull()?.let { f ->
+                    !f.exists() && settings.folders.any { d -> realDir(f.path).startsWith(realDir(d) + "/") && java.io.File(d).list()?.isNotEmpty() == true }
+                } == true
+                id.startsWith(Navidrome.PREFIX) -> serverIsOnda && serverSongs.isNotEmpty() && serverRead
+                else -> false
+            }
+        }
+        if (ids.isEmpty()) return emptyMap()
+        val lib = LinkSync.Library(library, rawTracks, emptyMap(), own = hiddenCopies)
+        return ids.mapNotNull { id -> Link.songOf(id)?.let { s -> id to lib.id(s.copy(ref = null)) } }.toMap()
+    }
+
+    /** The server's list was read since Onda started (the kept one may be older than your Drive). */
+    internal var serverRead = false
+
+    /** Puts your playlists and Liked Songs back as they were before a sync; the phone follows at the next one. */
+    fun restoreLists(s: LinkSync.Snapshot) {
+        Link.keepLists(linkSnapshot(emptyMap(), HashMap()), s)
+        val lib = LinkSync.Library(byId.values.toList(), rawTracks, emptyMap(), own = hiddenCopies)
+        val covers = coverFiles()
+        change(collection.copy(
+            playlists = s.playlists.map { p -> Store.Playlist(p.id, p.name, p.songs.map(lib::id).distinct(), p.description, p.cover?.let { covers[it] }, p.folder) },
+            folders = s.folders.map { Store.Folder(it.id, it.name) }, liked = s.liked.map(lib::id).distinct(),
+            remote = (s.catalog + collection.remote).distinctBy { it.key },
+        ))
     }
 
     fun setCrossfade(s: Int) = update(settings.copy(crossfade = s.coerceIn(0, 12)))
@@ -818,7 +866,7 @@ class AppState(private val scope: CoroutineScope) {
     /** Your collection as the phone can read it ([foreign]: the edits agreed last time; only a restore here removes one). */
     fun linkSnapshot(foreign: Map<String, LinkSync.Edit>, known: MutableMap<String, LinkSync.Song>): LinkSync.Snapshot {
         val c = collection
-        val lib = LinkSync.Library(byId.values.toList(), rawTracks, c.remote.associateBy { it.key }, known)
+        val lib = LinkSync.Library(byId.values.toList(), rawTracks, c.remote.associateBy { it.key }, known, hiddenCopies)
         return LinkSync.Snapshot(
             // This PC's own Drive copy of a song Onda Server has goes as the server's: the phone knows that one (by id), not this PC's.
             playlists = c.playlists.map { p -> LinkSync.Playlist(p.id, p.name, p.description, p.trackIds.map { serverCopyOf[it] ?: it }.mapNotNull(lib::song), p.cover?.let(::coverHash), p.folder) },
@@ -838,6 +886,7 @@ class AppState(private val scope: CoroutineScope) {
             mixes = mixes.values.map { LinkSync.Mix(it.kind.name, it.period, it.tracks) },
             restores = Overrides.restoresForSync(rawTracks),
             names = Overrides.names.value,
+            loud = Loudness.forSync(local),
             // Your Proton Drive songs, for the phone to list and play through this PC.
             proton = protonLibrary.take(20_000).map { LinkSync.Song(null, it.title, it.artist, it.album, it.durationMs) },
         ).also { known += lib.learned }
@@ -849,8 +898,10 @@ class AppState(private val scope: CoroutineScope) {
         val foreign = Overrides.fromSync(raw, s.edits)
         // Songs are found by the details shown after the edits above.
         val shown = Overrides.apply(raw, Overrides.meta.value)
-        val lib = LinkSync.Library(shown, raw, emptyMap())
+        val lib = LinkSync.Library(shown, raw, emptyMap(), own = hiddenCopies)
         val c = collection
+        Link.keepLists(linkSnapshot(emptyMap(), HashMap(known)), s)
+        s.loud?.let { Loudness.fromSync(it, local, serverTracks) }
         val covers = coverFiles()
         change(c.copy(
             playlists = s.playlists.map { p -> Store.Playlist(p.id, p.name, p.songs.map(lib::id).distinct(), p.description, p.cover?.let { covers[it] }, p.folder) },
@@ -1203,12 +1254,13 @@ class AppState(private val scope: CoroutineScope) {
             val dir = settings.copyDir?.let { java.io.File(it).absoluteFile }
             val roots = settings.folders.map { java.io.File(it).absoluteFile }
             val failed = ArrayList<String>()
+            val why = java.util.Collections.synchronizedList(ArrayList<String>())
             var here = 0
             for (c in files) {
                 val ok = withContext(Dispatchers.IO) {
                     val f = runCatching { java.io.File(java.net.URI(c.from.id)) }.getOrNull()
                     val picture = c.cover?.let(DriveLists::picture)
-                    if (f == null || !TagWriter.write(f, c.title, c.artist, c.album, picture)) return@withContext false
+                    if (f == null || !TagWriter.write(f, c.title, c.artist, c.album, picture) { why += "“${c.from.title}”: $it" }) return@withContext false
                     if (picture != null) Overrides.coverWritten(c.from.id, c.cover!!)
                     dir?.let { copyOf(f.absoluteFile, roots, it) }?.takeIf { it.isFile }?.let { copy ->
                         // Whole first, then in its place, as the copy folder always does: a backup never sees half a song.
@@ -1226,9 +1278,11 @@ class AppState(private val scope: CoroutineScope) {
             if (here > 0) rescanNow()
             val cfg = settings.server
             val sent = ArrayList<io.github.realkhfan.onda.core.SpotifyImport.Details>()
+            if (drive.isNotEmpty()) loadProblems()
+            val noted = serverProblems.maxOfOrNull { it.at } ?: 0L
             if (cfg != null && canSendLists) { // 0.1.7: a few lists (covers first) instead of a request per file
                 val notTaken = withContext(Dispatchers.IO) {
-                    DriveLists.send(cfg, "ondaWriteTags", DriveLists.writeItems(cfg, drive, Navidrome.PREFIX))
+                    DriveLists.send(cfg, "ondaWriteTags", DriveLists.writeItems(cfg, drive, Navidrome.PREFIX) { why += it }, why = { why += it })
                 }.map { Navidrome.PREFIX + it }.toSet()
                 sent += drive.filter { it.from.id !in notTaken }
                 writing = writing?.let { it.copy(done = it.done + drive.size, onServer = sent.size) }
@@ -1248,12 +1302,15 @@ class AppState(private val scope: CoroutineScope) {
             // What the server's list shows now: a file it couldn't write keeps its old details (and shows up again to try once more).
             val inDrive = if (listed) Subsonic.written(serverSongs, Navidrome.PREFIX, sent) else emptyList()
             val refused = drive.filterNot { it in sent } + if (listed && left == 0) sent.filterNot { it in inDrive } else emptyList()
+            // Why, in the server's words (0.1.19 says it for every way a write can go wrong).
+            if (refused.isNotEmpty() && loadProblems()) why += Subsonic.writeReasons(serverProblems, noted)
             writeNote = when {
                 left > 0 -> stillWriting(left, stuck)
                 !listed -> "Your server's list couldn't be read again to show what was written: press Sync now."
+                why.isNotEmpty() -> why.take(5).joinToString("\n") + if (why.size > 5) "\n…and ${why.size - 5} more (Settings → Freeze or crash report)" else ""
                 else -> null
             }
-            noteFailures("Writing your edits", failed + refused.map { it.from.title }, stuck)
+            noteFailures("Writing your edits", failed + refused.map { it.from.title }, stuck, why)
             return Written(here, inDrive.size, failed + refused.map { it.from.title })
         } finally {
             writing = null
@@ -1261,9 +1318,10 @@ class AppState(private val scope: CoroutineScope) {
     }
 
     /** A rename or write that left files out goes into the freeze or crash report, with which ones and why the server stopped. */
-    private fun noteFailures(what: String, failed: List<String>, stuck: String?) {
+    private fun noteFailures(what: String, failed: List<String>, stuck: String?, why: List<String> = emptyList()) {
         if (failed.isNotEmpty()) Report.event("$what: ${failed.size} not done: " + failed.take(40).joinToString(", ") { "“$it”" } +
             (if (failed.size > 40) " and ${failed.size - 40} more" else ""))
+        why.take(40).forEach { Report.event("$what: $it") }
         stuck?.let { Report.event("$what: Onda Server stopped: $it") }
     }
 
@@ -1471,6 +1529,7 @@ class AppState(private val scope: CoroutineScope) {
                 val ping = withContext(Dispatchers.IO) { Subsonic.unwrap(Http.get(Subsonic.url(cfg, "ping"), readTimeoutMs = 30_000)) }
                 markOnda(Subsonic.isOnda(ping), Subsonic.serverVersion(ping))
                 val songs = Navidrome.songs(cfg)
+                serverRead = true
                 serverSongs = songs
                 Loudness.server = serverGains(songs)
                 withContext(Dispatchers.IO) { Store.saveServerSongs(songs) }

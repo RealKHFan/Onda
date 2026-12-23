@@ -190,10 +190,16 @@ object Subsonic {
     /** What Onda shows for a missing artist or album: never written into a file. */
     fun placeholder(s: String) = s.isBlank() || s == "Unknown artist" || s == "Unknown album"
 
+    /** The same detail in a file, which holds no spaces around it and may write its accents the other way. */
+    fun sameText(a: String, b: String) = a == b || java.text.Normalizer.normalize(a.trim(), java.text.Normalizer.Form.NFC) == java.text.Normalizer.normalize(b.trim(), java.text.Normalizer.Form.NFC)
+
+    /** What the server noted about writes after [since] (its own clock: the newest problem's time from before). */
+    fun writeReasons(problems: List<Problem>, since: Long): List<String> = problems.filter { it.where == "write" && it.at > since }.map { it.what }.distinct()
+
     /** Of the details handed to Onda Server to write, those its song list (read again afterwards) shows (a cover by where it came from). */
     fun written(songs: List<Song>, prefix: String, sent: List<io.github.realkhfan.onda.core.SpotifyImport.Details>): List<io.github.realkhfan.onda.core.SpotifyImport.Details> {
         val byId = songs.associateBy { prefix + it.id }
-        fun same(want: String, now: String) = placeholder(want) || want == now
+        fun same(want: String, now: String) = placeholder(want) || sameText(want, now)
         return sent.filter { d ->
             byId[d.from.id]?.let { same(d.title, it.title) && same(d.artist, it.artist) && same(d.album, it.album) && (d.cover == null || d.cover == it.coverFrom) } == true
         }

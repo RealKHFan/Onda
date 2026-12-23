@@ -65,7 +65,7 @@ class TagFormatsTest(unittest.TestCase):
 
     def test_missing_details_are_written_into_each_kind_of_file(self):
         codecs = {"mp3": ["-c:a", "libmp3lame"], "flac": ["-c:a", "flac"], "m4a": ["-c:a", "aac"], "ogg": ["-c:a", "libvorbis"],
-                  "opus": ["-c:a", "libopus"]}
+                  "opus": ["-c:a", "libopus"], "wav": ["-c:a", "pcm_s16le"], "aiff": ["-c:a", "pcm_s16be"]}
         cover = (b"\xff\xd8\xff\xe0" + bytes(64), "image/jpeg")
         for ext, codec in codecs.items():
             with self.subTest(ext=ext):
@@ -77,10 +77,10 @@ class TagFormatsTest(unittest.TestCase):
                 before = tags.read(f)
                 self.assertIsNone(before["title"])
                 self.assertGreaterEqual(before["duration"], 1)
-                self.assertTrue(tags.write(f, {"title": "Tides", "artist": "Lumen Trio", "album": "Blue", "track": 3, "cover": cover}))
+                self.assertIsNone(tags.write(f, {"title": "Tides", "artist": "Lumen Trio", "album": "Blue", "track": 3, "cover": cover}))
                 after = tags.read(f)
                 self.assertEqual((after["title"], after["artist"], after["album"], after["track"]), ("Tides", "Lumen Trio", "Blue", 3))
-                if ext in ("mp3", "flac", "m4a"):
+                if ext in ("mp3", "flac", "m4a", "wav", "aiff"):
                     self.assertEqual(after["cover"], cover)
                 self.assertGreaterEqual(after["duration"], 1, "the audio is still readable")
 
@@ -88,8 +88,15 @@ class TagFormatsTest(unittest.TestCase):
         f = os.path.join(self.dir, "notes.mp3")
         with open(f, "wb") as fh:
             fh.write(b"just text, not audio")
-        self.assertFalse(tags.write(f, {"title": "X"}))
+        self.assertRaises(tags.Unwritable, tags.write, f, {"title": "X"})
         self.assertIsNone(tags.read(f)["title"])
+        for head, why in ((b"\x1a\x45\xdf\xa3" + bytes(60), "WebM"), (b"<!doctype html>" + bytes(60), "web page")):
+            with open(f, "wb") as fh:
+                fh.write(head)
+            with self.assertRaisesRegex(tags.Unwritable, why):
+                tags.write(f, {"title": "X"})
+            with open(f, "rb") as fh:
+                self.assertEqual(fh.read(), head, "left as it was")
 
 
 class CacheTest(unittest.TestCase):
@@ -664,6 +671,35 @@ class WriteQueueTest(Base):
         self.assertEqual(self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaWriteFailed"], 0)
         self.assertIn("No Cover (Demo)", self.songs())
 
+    def test_every_way_a_write_goes_wrong_is_counted_with_its_reason(self):
+        """User (23 Dec): "Writing your edits: 1 not done: FREAKY", and nothing said why (0.1.19)."""
+        from unittest import mock
+        from onda_server import library as module
+        self.read_library()
+        lib = self.hub.library("tim")
+        sid = self.songs()["Song One"]["id"]
+
+        def write():
+            self.sub("ondaWriteTags", "tim", "secret pass", id=sid, title="One (Live)")
+            until(lambda: lib.stats()["writing"] == 0 and not lib.indexing, 60)
+            return lib.stats()["writeFailed"], self.hub.problems.items[-1]["what"] if self.hub.problems.items else ""
+
+        with mock.patch.object(module.tags, "write", side_effect=tags.Unwritable("it's a WebM or Matroska file inside")):
+            failed, why = write()
+            self.assertEqual(failed, 1)
+            self.assertRegex(why, "Couldn't write your details into .*WebM")
+        with mock.patch.object(module.tags, "write", side_effect=KeyError("TXXX")):
+            failed, why = write()
+            self.assertEqual(failed, 1)
+            self.assertIn("KeyError", why)
+        with mock.patch.object(module.tags, "write"), mock.patch.object(module, "LIST_WAITS", (0, 0)):  # the upload changes nothing
+            failed, why = write()
+            self.assertEqual(failed, 1)
+            self.assertIn("still lists the old version", why)
+        self.assertIn("Song One", self.songs())
+        self.assertEqual(write()[0], 0)
+        self.assertIn("One (Live)", self.songs())
+
     def test_writes_left_over_are_done_by_the_next_round(self):
         self.read_library()
         lib = self.hub.library("tim")
@@ -698,7 +734,7 @@ class AlbumArtistTest(unittest.TestCase):
                 e = EasyID3(f)
                 e["albumartist"] = album_artist
                 e.save()
-                self.assertTrue(tags.write(f, {"artist": "takayan"}))
+                tags.write(f, {"artist": "takayan"})
                 self.assertEqual((tags.read(f)["artist"], tags.read(f)["albumArtist"]), ("takayan", expected))
         finally:
             shutil.rmtree(d)

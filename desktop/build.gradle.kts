@@ -21,6 +21,7 @@ sourceSets.main {
         "io/github/realkhfan/onda/data/ListenBrainz.kt",
         "io/github/realkhfan/onda/data/Matcher.kt",
         "io/github/realkhfan/onda/data/Overrides.kt",
+        "io/github/realkhfan/onda/data/ListHistory.kt",
         "io/github/realkhfan/onda/data/Covers.kt",
         "io/github/realkhfan/onda/data/SpotifyLookup.kt",
         "io/github/realkhfan/onda/data/OwnLyrics.kt",

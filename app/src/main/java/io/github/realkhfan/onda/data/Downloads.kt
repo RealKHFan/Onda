@@ -351,7 +351,9 @@ object Downloads {
     /** The song's file from your PC, in encrypted pieces over the link. */
     private fun saveFromPc(ctx: Context, tree: Uri, dir: Uri, item: Item, existing: MutableSet<String>): String? {
         val song = io.github.realkhfan.onda.player.LinkDataSource.songOf(Uri.parse(item.url)) ?: throw Permanent("Bad song")
-        val (size, ext) = Link.stat(song) ?: if (Link.pc.value == null) throw Permanent("Not linked") else throw IOException("Your PC can't be reached or doesn't have it")
+        if (Link.pc.value == null) throw Permanent("Not linked")
+        val (found, why) = Link.askStat(song)
+        val (size, ext) = found ?: if ("reached" in why) throw IOException(why) else throw Permanent(why) // asking again doesn't bring it
         val name = FileNames.forSong(item.title, item.artist, ext) ?: throw Permanent("No usable name")
         if (name.lowercase() in existing) return null
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
