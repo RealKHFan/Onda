@@ -796,10 +796,11 @@ private fun time(ms: Long): String = (ms / 1000).let { "%d:%02d".format(it / 60,
 
 @Composable
 private fun Header(title: String, subtitle: String, art: String? = null, round: Boolean = false, back: (() -> Unit)? = null,
-                   mosaic: List<String?>? = null, actions: @Composable () -> Unit = {}) {
+                   mosaic: List<String?>? = null, picture: (@Composable () -> Unit)? = null, actions: @Composable () -> Unit = {}) {
     Row(Modifier.padding(16.dp, 20.dp, 24.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = TextMain) } else Spacer(Modifier.width(8.dp))
-        if (mosaic != null) { Mosaic(mosaic, 120); Spacer(Modifier.width(20.dp)) }
+        if (picture != null) { picture(); Spacer(Modifier.width(20.dp)) }
+        else if (mosaic != null) { Mosaic(mosaic, 120); Spacer(Modifier.width(20.dp)) }
         else if (art != null || round) { Art(art, 120, round); Spacer(Modifier.width(20.dp)) }
         Column(Modifier.weight(1f)) {
             Text(title, color = TextMain, fontSize = 30.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1433,11 +1434,8 @@ private fun HomePage(ctx: Ctx, open: (View) -> Unit) {
             ScrollRow {
                 items(Discovery.Kind.entries) { k ->
                     Column(Modifier.width(180.dp).clip(RoundedCornerShape(8.dp)).clickable { open(View.Mix(k)) }.padding(8.dp)) {
-                        Box(Modifier.size(164.dp).clip(RoundedCornerShape(8.dp))
-                            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF2B2140), Accent))), contentAlignment = Alignment.BottomStart) {
-                            Text(k.label, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.padding(12.dp))
-                        }
                         val m = s.mixes[k]
+                        MixCover(k.label, m?.tracks.orEmpty().map { it.cover }, 164)
                         Text(when { k in s.building -> "Making your mix…"; m == null -> "Play some music first"
                             else -> m.tracks.take(3).joinToString(", ") { it.artist } }, color = TextDim, fontSize = 12.sp, maxLines = 2,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
@@ -1557,7 +1555,23 @@ private fun Mosaic(arts: List<String?>, size: Int) {
     }
 }
 
-/** How a song list is ordered; [CUSTOM] is the list's own order (a playlist's, an album's). */
+/** The phone's mix cover: a 2×2 of the mix's covers (when it has 4) under a fade to the accent, with the mix's name. */
+@Composable
+internal fun MixCover(label: String, covers: List<String?>, size: Int) {
+    val four = mixMosaic(covers)
+    Box(Modifier.size(size.dp).clip(RoundedCornerShape(8.dp)).background(Raised).testTag("mix-cover")) {
+        if (four.isNotEmpty()) Column(Modifier.fillMaxSize()) {
+            for (row in 0..1) Row { for (col in 0..1) Art(four[row * 2 + col], size / 2, corner = 0) }
+        }
+        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(0.45f to Color.Transparent, 1f to Accent.copy(alpha = 0.85f))))
+        Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = if (size < 140) 14.sp else 20.sp,
+            modifier = Modifier.align(Alignment.BottomStart).padding(10.dp))
+    }
+}
+
+/** Four different covers for the mosaic, or none (then the tile is the plain fade, as on the phone). */
+internal fun mixMosaic(covers: List<String?>): List<String> = covers.filterNotNull().distinct().take(4).takeIf { it.size == 4 }.orEmpty()
+
 /** Ctrl+click toggles a song, Shift+click selects from the last clicked one; ids, so a re-sort keeps the selection. */
 internal fun select(selected: Set<String>, list: List<Track>, anchor: Int, i: Int, ctrl: Boolean, shift: Boolean): Set<String> = when {
     ctrl -> if (list[i].id in selected) selected - list[i].id else selected + list[i].id
@@ -3307,7 +3321,8 @@ private fun MixPage(ctx: Ctx, kind: Discovery.Kind, back: (() -> Unit)?) {
     val list = s.mixes[kind]?.tracks.orEmpty().filterNot(s::notWanted)
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Header(kind.label, if (kind == Discovery.Kind.DAILY) "Fresh picks for today" else "New artists for this week", back = back) {
+            Header(kind.label, if (kind == Discovery.Kind.DAILY) "Fresh picks for today" else "New artists for this week", back = back,
+                picture = { MixCover(kind.label, list.map { it.cover }, 120) }) {
                 TextButton(onClick = { s.refreshMixes(force = true) }, enabled = kind !in s.building) { Text("Make a new one", color = Accent) }
                 if (list.isNotEmpty()) Button(onClick = { ctx.playRemote(list, 0) }) { Icon(Icons.Rounded.PlayArrow, null); Text("Play") }
             }
