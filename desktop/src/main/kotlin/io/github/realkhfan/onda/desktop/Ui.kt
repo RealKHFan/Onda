@@ -133,6 +133,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.animation.fadeOut
@@ -140,7 +143,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -378,10 +380,11 @@ fun OndaDesktop(state: AppState, player: Player?) {
         Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(Bg).dragAndDropTarget(shouldStartDragAndDrop = { true }, target = drop)
             .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { e -> // the mouse's back / forward side buttons
-                when (e.button) {
-                    PointerButton.Back -> { pop(); e.changes.forEach { it.consume() } }
-                    PointerButton.Forward -> { forward(); e.changes.forEach { it.consume() } }
-                    else -> {}
+                val b = e.button?.index ?: return@onPointerEvent
+                when (MouseButtons.step(b)) {
+                    -1 -> { pop(); e.changes.forEach { it.consume() } }
+                    1 -> { forward(); e.changes.forEach { it.consume() } }
+                    else -> if (b > 2 && MouseButtons.sideways(b) == 0) System.err.println("Onda: mouse button ${b + 1} pressed (not used)") // for the report
                 }
             }) {
             Row(Modifier.weight(1f)) {
@@ -1283,7 +1286,8 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
         }
         val sideScroll = rememberScrollState()
         val scroller = rememberDragScroller(sideScroll) // a dragged playlist scrolls the sidebar at its edges
-        Column(Modifier.weight(1f).dragScrollArea(scroller).verticalScroll(sideScroll)) {
+        Box(Modifier.weight(1f)) {
+        Column(Modifier.fillMaxSize().dragScrollArea(scroller).verticalScroll(sideScroll).testTag("side-list")) {
             Entry(View.Liked, "Liked Songs", Icons.Rounded.Favorite) // the one you open most, first
             Entry(View.Songs, "Songs", Icons.Rounded.MusicNote)
             Entry(View.Albums, "Albums", Icons.Rounded.Album)
@@ -1346,9 +1350,30 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
             loose.forEach { PlaylistEntry(it, loose, reorder) }
             state.serverPlaylists.forEach { Entry(View.ServerPlaylist(it), it.name, Icons.Rounded.Dns) }
         }
+        // More above or below: a fade and an arrow say so (on a small window it wasn't clear you could scroll back up).
+        val scrollScope = rememberCoroutineScope()
+        if (sideScroll.value > 0) ScrollHint(up = true, Modifier.align(Alignment.TopCenter)) { scrollScope.launch { sideScroll.animateScrollTo(0) } }
+        if (sideScroll.value < sideScroll.maxValue) ScrollHint(up = false, Modifier.align(Alignment.BottomCenter)) {
+            scrollScope.launch { sideScroll.animateScrollTo(sideScroll.maxValue) }
+        }
+        }
         if (state.scanning || state.syncing) {
             if (!compact) Text(if (state.scanning) "Scanning your folders…" else "Syncing your server…", color = TextDim, fontSize = 12.sp)
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp), color = Accent, trackColor = Raised)
+        }
+    }
+}
+
+/** The sidebar's "there's more up / down here": a fade into the sidebar's colour with an arrow that scrolls there. */
+@Composable
+private fun ScrollHint(up: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(modifier.fillMaxWidth().height(34.dp).background(Brush.verticalGradient(if (up) listOf(Side, Side.copy(alpha = 0f)) else listOf(Side.copy(alpha = 0f), Side))),
+        contentAlignment = if (up) Alignment.TopCenter else Alignment.BottomCenter) {
+        val label = if (up) "Scroll to the top of your library" else "Scroll to the end of your library"
+        Tip(label) {
+            IconButton(onClick = onClick, Modifier.size(28.dp)) {
+                Icon(if (up) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown, label, tint = TextMain)
+            }
         }
     }
 }
@@ -1480,13 +1505,19 @@ private fun Tip(text: String, content: @Composable () -> Unit) = androidx.compos
     delayMillis = 400, content = content,
 )
 
-/** A sideways row a mouse can scroll: arrows at the ends when there's more, and a scrollbar (Shift+wheel works too). */
+/** A sideways row a mouse can scroll: arrows at the ends when there's more, a scrollbar, Shift+wheel and a sideways wheel. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun ScrollRow(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+internal fun ScrollRow(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var width by remember { mutableIntStateOf(0) }
-    Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width }) {
+    // A sideways wheel (the MX Master's thumb wheel) arrives as button presses on Linux: each notch moves the row.
+    val notch = with(androidx.compose.ui.platform.LocalDensity.current) { 180.dp.toPx() }
+    Box(Modifier.fillMaxWidth().onSizeChanged { width = it.width }.testTag("scroll-row").onPointerEvent(PointerEventType.Press) { e ->
+        val way = MouseButtons.sideways(e.button?.index ?: -1)
+        if (way != 0) { scope.launch { list.animateScrollBy(way * notch) }; e.changes.forEach { it.consume() } }
+    }) {
         Column {
             LazyRow(state = list, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
             if (list.canScrollForward || list.canScrollBackward) androidx.compose.foundation.HorizontalScrollbar(

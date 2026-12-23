@@ -74,6 +74,28 @@ class NavigationTest {
         }
     }
 
+    /** User report: on a smaller window it wasn't clear that Your library could scroll back up. */
+    @Test fun theSidebarShowsThereIsMoreAboveOrBelow() = runComposeUiTest {
+        val s = state()
+        val made = (1..40).map { s.createPlaylist("Sidebar hint $it") }
+        try {
+            setContent { OndaDesktop(s, null) }
+            waitForIdle()
+            val up = androidx.compose.ui.test.hasContentDescription("Scroll to the top of your library")
+            val down = androidx.compose.ui.test.hasContentDescription("Scroll to the end of your library")
+            onNode(up).assertDoesNotExist()
+            onNode(down).assertExists()
+            onNodeWithTag("side-list").performScrollToNode(hasText("Sidebar hint 40"))
+            waitForIdle()
+            onNode(up).assertExists()
+            onNode(up).performClick()
+            waitForIdle()
+            onNode(up).assertDoesNotExist()
+        } finally {
+            made.forEach(s::deletePlaylist)
+        }
+    }
+
     @Test fun historyGoesBackAndForthFiveStepsEachWay() {
         val forgotten = mutableListOf<String>()
         val h = History("home").apply { forget = { forgotten += it } }
