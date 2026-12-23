@@ -183,6 +183,7 @@ import io.github.realkhfan.onda.data.Lrclib
 import io.github.realkhfan.onda.data.Itunes
 import io.github.realkhfan.onda.data.Matcher
 import io.github.realkhfan.onda.core.ToolButton
+import io.github.realkhfan.onda.core.RowMark
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.alpha
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -945,19 +946,19 @@ private fun TrackRow(
             onCtrlClick = onSelect?.let { f -> { f(i, true, false) } }, onShiftClick = onSelect?.let { f -> { f(i, false, true) } },
             columns = if (!wide) null else ({
                 Text(addedOn(s.addedAt[t.id]), color = TextDim, fontSize = 13.sp, maxLines = 1, modifier = Modifier.width(110.dp))
-                Text((s.playCounts[t.id] ?: 0).takeIf { it > 0 }?.toString().orEmpty(), color = TextDim, fontSize = 13.sp, modifier = Modifier.width(56.dp))
+                Text((s.playCounts[t.id] ?: 0).toString(), color = TextDim, fontSize = 13.sp, modifier = Modifier.width(56.dp))
             }),
             trailing = {
                 val catalog = if (s.isPreviewRow(t)) s.catalogSong(t.id) else null
                 if (catalog != null) WantButton(s, catalog)
-                // Like Spotify's: ⊕ for a song in no playlist, a filled ✓ once one holds it (Liked Songs too); both open Add to playlist
-                // with the heart's places from Settings ticked.
+                // Like Spotify's: ⊕ for a song in no playlist, a filled ✓ once one holds it, a heart when Liked Songs does; each opens
+                // Add to playlist with the heart's places from Settings ticked.
                 else if (!missing && !t.id.startsWith(LinkSync.Library.PLACEHOLDER)) {
-                    val inOne = t.id in s.held
-                    Tip(if (inOne) "In a playlist · change" else "Add to playlist") {
+                    val mark = RowMark.of(t.id in s.likedHeld, t.id in s.held)
+                    Tip(mark.tip) {
                         IconButton(onClick = { ctx.dialog(Naming.AddTo(listOf(t.id), true, fromHeart = true)) }) {
-                            if (inOne) Icon(Icons.Rounded.CheckCircle, "In a playlist, change playlists", tint = Accent)
-                            else Icon(Icons.Rounded.AddCircleOutline, "Add to playlist", tint = TextDim)
+                            Icon(when (mark) { RowMark.LIKED -> Icons.Rounded.Favorite; RowMark.HELD -> Icons.Rounded.CheckCircle; RowMark.NONE -> Icons.Rounded.AddCircleOutline },
+                                mark.label, tint = if (mark == RowMark.NONE) TextDim else Accent)
                         }
                     }
                 }
@@ -1589,7 +1590,10 @@ private fun SongList(
     above: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
     below: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
     /** A playlist's name: its songs you don't own (previews) go last, under "Previews · N not in your library" with their export. */
-    previewsLast: String? = null, actions: @Composable () -> Unit = {},
+    previewsLast: String? = null,
+    /** How the search finds songs: by default those whose title, artist or album has the words, in the list's order. */
+    find: (List<Track>, String) -> List<Track> = { l, f -> Match.norm(f).let { n -> l.filter { Match.norm("${it.title} ${it.artist} ${it.album}").contains(n) } } },
+    actions: @Composable () -> Unit = {},
 ) {
     var filter by remember(title) { mutableStateOf(if (findOpen) "" else null) }
     val listState = rememberLazyListState()
@@ -1598,9 +1602,8 @@ private fun SongList(
     var sort by remember(title) { mutableStateOf<Sorting>(emptyMap()) }
     var selected by remember(title) { mutableStateOf(emptySet<String>()) }
     var anchor by remember(title) { mutableIntStateOf(-1) }
-    val shown = remember(tracks, sort, ctx.state.playCounts, filter, previewsLast) {
-        val f = filter?.let(Match::norm).orEmpty()
-        sorted(tracks, sort, ctx.state.playCounts, ctx.state.addedAt).filter { f.isEmpty() || Match.norm("${it.title} ${it.artist} ${it.album}").contains(f) }
+    val shown = remember(tracks, sort, ctx.state.playCounts, ctx.state.addedAt, filter, previewsLast) {
+        sorted(filter?.takeIf { it.isNotBlank() }?.let { find(tracks, it) } ?: tracks, sort, ctx.state.playCounts, ctx.state.addedAt)
             .let { l -> if (previewsLast == null) l else previewsAtTheEnd(l, ctx.state::isPreviewRow) }
     }
     // Where the previews start (rows before it are your songs, the only ones that drag).
@@ -1619,6 +1622,21 @@ private fun SongList(
             Header(title, "$subtitle · ${tracks.size} songs" + (if (total > 0) " · $length" else "") + if (selected.size > 1) " · ${selected.size} selected" else "", art, back = back,
                 mosaic = if (mosaic) tracks.map { it.artUri } else null) {
                 actions()
+                // The search opens here, left of Add to the queue, instead of a box that pushes the list down.
+                if (filterable && tracks.size > 1) {
+                    filter?.let { f ->
+                        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+                        TextBox(f, { filter = it }, placeholder = { Text("Find in $title") }, singleLine = true,
+                            modifier = Modifier.width(260.dp).focusRequester(focus).testTag("list-search"),
+                            onKey = { k -> if (k == Key.Escape) { filter = null; true } else false })
+                        LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                    }
+                    Tip(if (filter == null) "Find in this list" else "Close the search") {
+                        IconButton(onClick = { filter = if (filter == null) "" else null }) {
+                            Icon(Icons.Rounded.Search, "Find in this list", tint = if (filter != null) Accent else TextDim)
+                        }
+                    }
+                }
                 if (tracks.isNotEmpty() && ctx.player != null) Tip("Add all to the queue") {
                     IconButton(onClick = {
                         val here = shown.filterNot(ctx.state::unplayable)
@@ -1626,9 +1644,6 @@ private fun SongList(
                     }) {
                         Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add all to the queue", tint = TextDim)
                     }
-                }
-                if (filterable && tracks.size > 1) IconButton(onClick = { filter = if (filter == null) "" else null }) {
-                    Icon(Icons.Rounded.Search, "Find in this list", tint = if (filter != null) Accent else TextDim)
                 }
                 Spacer(Modifier.width(8.dp))
                 if (tracks.size > 1) OutlinedButton(onClick = {
@@ -1639,15 +1654,9 @@ private fun SongList(
                 if (tracks.isNotEmpty()) Button(onClick = { ctx.play(shown, 0) }) { Icon(Icons.Rounded.PlayArrow, null); Text("Play") }
             }
         }
-        filter?.let { f ->
-            item {
-                TextBox(f, { filter = it }, placeholder = { Text("Find in $title") }, modifier = Modifier.padding(24.dp, 0.dp, 24.dp, 8.dp).width(360.dp),
-                    onKey = { k -> if (k == Key.Escape) { filter = null; true } else false })
-            }
-        }
         above?.invoke(this)
         if (tracks.isEmpty() && above == null) item { Note("Nothing here yet. Right-click a song to add it.") }
-        if (shown.isNotEmpty()) stickyHeader(key = "columns") { ColumnHeads(sort, shown.size, wide) { c -> sort = cycle(sort, c) } }
+        if (shown.isNotEmpty()) stickyHeader(key = "columns") { ColumnHeads(sort, shown.size, wide, handle = onMove != null && sort.isEmpty()) { c -> sort = cycle(sort, c) } }
         // A song can be in a list twice (added twice, or two catalog versions that are the same song of yours): each row its own key.
         items(owned, key = { keys[it] }) { i ->
             // Dragging moves songs only in the list's own order.
@@ -1675,7 +1684,7 @@ private fun SongList(
 
 /** The list's column names, lined up with [SongRow]; a click sorts by one (ascending → descending → off), several at once. */
 @Composable
-private fun ColumnHeads(on: Sorting, of: Int, wide: Boolean, onClick: (Col) -> Unit) {
+private fun ColumnHeads(on: Sorting, of: Int, wide: Boolean, handle: Boolean = false, onClick: (Col) -> Unit) {
     Column(Modifier.fillMaxWidth().background(Bg)) {
         Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("#", color = TextDim, fontSize = 12.sp, modifier = Modifier.width(maxOf(36, 10 * of.toString().length + 6).dp))
@@ -1689,7 +1698,7 @@ private fun ColumnHeads(on: Sorting, of: Int, wide: Boolean, onClick: (Col) -> U
                 ColumnHead(Col.PLAYS, on[Col.PLAYS], Modifier.width(56.dp), onClick)
             }
             ColumnHead(Col.LENGTH, on[Col.LENGTH], Modifier.width(48.dp), onClick, icon = Icons.Rounded.Schedule)
-            Spacer(Modifier.width(48.dp))
+            Spacer(Modifier.width(if (handle) 48.dp + 40.dp else 48.dp)) // the row's ⊕ / ✓, and its drag handle while the list can be dragged
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(1.dp).background(Raised))
     }
@@ -1721,16 +1730,10 @@ internal fun rowKeys(ids: List<String>): List<String> {
 @Composable
 private fun Songs(ctx: Ctx) {
     val state = ctx.state
-    var filter by remember { mutableStateOf("") }
     val all = remember(state.library) { Grouping.songsSorted(state.library) }
-    val shown = remember(all, filter) { if (filter.isBlank()) all else AutoTree.search(all, filter, limit = 5000) }
     if (all.isEmpty() && !state.scanning) return Note("No music yet. Add a folder or your music server in Settings.")
-    Column {
-        Row(Modifier.padding(24.dp, 16.dp, 24.dp, 0.dp)) {
-            TextBox(filter, { filter = it }, placeholder = { Text("Filter your songs") }, singleLine = true, modifier = Modifier.width(360.dp))
-        }
-        SongList(ctx, "Songs", "Your library", shown, filterable = false)
-    }
+    // The same search as every list (in the header), finding songs the way the quick search does.
+    SongList(ctx, "Songs", "Your library", all, find = { l, f -> AutoTree.search(l, f, limit = 5000) })
 }
 
 @Composable

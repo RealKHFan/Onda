@@ -620,6 +620,17 @@ class WriteQueueTest(Base):
         self.assertEqual({"One (Live)", "Tagged (Edit)", "No Cover (Demo)"} - set(self.songs()), set())
         self.assertEqual(self.sub("getScanStatus", "tim", "secret pass")[0]["scanStatus"]["ondaWriteFailed"], 0)
 
+    def test_songs_say_when_the_server_first_had_them(self):
+        """0.1.18: Subsonic's "created" (the apps' Date added) is when the server first found the file, and it stays."""
+        import calendar
+        before = int(time.time()) - 1
+        self.read_library()
+        created = self.songs()["Song One"]["created"]
+        when = calendar.timegm(time.strptime(created, "%Y-%m-%dT%H:%M:%SZ"))
+        self.assertTrue(before <= when <= time.time() + 1, created)
+        self.read_library()  # a later look keeps the first date
+        self.assertEqual(self.songs()["Song One"]["created"], created)
+
     def test_the_status_names_the_songs_still_to_write(self):
         """0.1.17 (backlog 27): the apps tick each song off as it's written, not only the count."""
         self.read_library()

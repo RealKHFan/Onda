@@ -391,6 +391,7 @@ fun OndaApp(player: PlayerState?) {
     // Library → Not in a playlist: your songs no playlist or Liked Songs holds (live: one you add somewhere leaves it).
     val heldIds = remember(tracks, playlists, liked, ownOf) { Smart.held(tracks, playlists.map { it.trackIds } + listOf(liked), ownOf) }
     val noPlaylist = remember(tracks, heldIds) { tracks.filter { it.id !in heldIds }.sortedBy { it.title.lowercase() } }
+    val likedIds = remember(tracks, liked, ownOf) { Smart.held(tracks, listOf(liked), ownOf) }
     val playlistArt: (PlaylistStore.Playlist) -> String? =
         { pl -> pl.cover?.let { "file://$it" } ?: pl.trackIds.firstNotNullOfOrNull { byId[it]?.artUri ?: remoteSongs[it]?.cover } }
     // Pinned first (newest pin on top), then the order you picked, like the desktop's sidebar.
@@ -760,7 +761,7 @@ fun OndaApp(player: PlayerState?) {
                 )
             },
         ) {
-          androidx.compose.runtime.CompositionLocalProvider(LocalHeld provides Held(heldIds, ::heart)) {
+          androidx.compose.runtime.CompositionLocalProvider(LocalHeld provides Held(heldIds, ::heart, likedIds)) {
             Scaffold(
                 containerColor = Bg,
                 bottomBar = {
@@ -2571,12 +2572,15 @@ internal fun SwipeTrackRow(
                     Text(if (missing) "${t.artist} · not on this phone" else t.artist, color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            // Like Spotify's: ⊕ for a song in no playlist, a filled ✓ once one holds it; both open Add to playlist.
+            // Like Spotify's: ⊕ for a song in no playlist, a filled ✓ once one holds it, a heart when Liked Songs does; each opens Add to playlist.
             LocalHeld.current?.takeIf { !missing && !LinkSync.isMissing(t.id) }?.let { h ->
-                val inOne = t.id in h.ids
+                val mark = io.github.realkhfan.onda.core.RowMark.of(t.id in h.liked, t.id in h.ids)
                 IconButton(onClick = { h.open(t.id) }) {
-                    if (inOne) Icon(Icons.Rounded.CheckCircle, "In a playlist, change playlists for ${t.title}", tint = Accent)
-                    else Icon(Icons.Rounded.AddCircleOutline, "Add ${t.title} to a playlist", tint = TextDim)
+                    Icon(when (mark) {
+                        io.github.realkhfan.onda.core.RowMark.LIKED -> Icons.Rounded.Favorite
+                        io.github.realkhfan.onda.core.RowMark.HELD -> Icons.Rounded.CheckCircle
+                        io.github.realkhfan.onda.core.RowMark.NONE -> Icons.Rounded.AddCircleOutline
+                    }, "${mark.label}: ${t.title}", tint = if (mark == io.github.realkhfan.onda.core.RowMark.NONE) TextDim else Accent)
                 }
             }
             IconButton(onClick = onMenu) { Icon(Icons.Rounded.MoreVert, "More options for ${t.title}", tint = TextDim) }
@@ -2585,7 +2589,7 @@ internal fun SwipeTrackRow(
 }
 
 /** Your songs a playlist or Liked Songs holds, and what the rows' ⊕ / ✓ does (Add to playlist, like the heart). */
-internal class Held(val ids: Set<String>, val open: (String) -> Unit)
+internal class Held(val ids: Set<String>, val open: (String) -> Unit, val liked: Set<String> = emptySet())
 internal val LocalHeld = androidx.compose.runtime.staticCompositionLocalOf<Held?> { null }
 
 /**

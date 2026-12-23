@@ -18,10 +18,14 @@ internal fun cycle(on: Sorting, c: Col): Sorting = when (on[c]) {
     false -> on - c
 }
 
-/** Several columns sort at once, the ones further left first; none = the list's own order. Ties keep the list's order. */
+/** The order the sorting columns apply in: left first, except that Artist leads Title (they share a column: artists, then titles A–Z). */
+internal fun precedence(on: Sorting): List<Col> =
+    Col.entries.filter { it in on }.let { l -> if (Col.TITLE in on && Col.ARTIST in on) listOf(Col.ARTIST) + (l - Col.ARTIST) else l }
+
+/** Several columns sort at once ([precedence]); none = the list's own order. Ties keep the list's order. */
 internal fun sorted(tracks: List<Track>, on: Sorting, plays: Map<String, Int>, added: Map<String, Long> = emptyMap()): List<Track> {
     if (on.isEmpty()) return tracks
-    val cmp = Col.entries.filter { it in on }.map { c ->
+    val cmp = precedence(on).map { c ->
         val k: Comparator<Track> = when (c) {
             Col.TITLE -> compareBy { it.title.lowercase() }
             Col.ARTIST -> compareBy { it.artist.lowercase() }
@@ -30,11 +34,10 @@ internal fun sorted(tracks: List<Track>, on: Sorting, plays: Map<String, Int>, a
             Col.PLAYS -> compareBy { plays[it.id] ?: 0 }
             Col.LENGTH -> compareBy { it.durationMs }
         }
-        val way = if (on.getValue(c)) k else k.reversed()
-        // An album's songs stay in their track order, whichever way the albums go.
-        if (c == Col.ALBUM) way.thenBy { it.trackNo } else way
+        if (on.getValue(c)) k else k.reversed()
     }.reduce { a, b -> a.thenComparing(b) }
-    return tracks.sortedWith(cmp)
+    // An album's songs stay in their track order (whichever way the albums go), after every column you picked.
+    return tracks.sortedWith(if (Col.ALBUM in on) cmp.thenBy { it.trackNo } else cmp)
 }
 
 private val day = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)

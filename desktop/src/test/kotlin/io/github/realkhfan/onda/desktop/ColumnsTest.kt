@@ -38,6 +38,22 @@ class ColumnsTest {
         assertEquals(listOf("4", "1", "3", "2"), sorted(list, on, emptyMap()).map { it.id })
     }
 
+    /** User (23 Dec): "multiple sorts aren't working, e.g. by title and artist". They share a column: artists, then titles A–Z. */
+    @Test fun titleAndArtistTogetherGroupByArtist() {
+        val list = listOf(t("1", "b", "Zed"), t("2", "a", "Zed"), t("3", "c", "Amy"), t("4", "a", "Amy"))
+        var on: Sorting = emptyMap()
+        on = cycle(on, Col.TITLE); on = cycle(on, Col.ARTIST)
+        assertEquals(listOf(Col.ARTIST, Col.TITLE), precedence(on))
+        assertEquals(listOf("4", "3", "2", "1"), sorted(list, on, emptyMap()).map { it.id })
+        on = cycle(on, Col.TITLE) // titles Z→A within each artist
+        assertEquals(listOf("3", "4", "1", "2"), sorted(list, on, emptyMap()).map { it.id })
+    }
+
+    @Test fun anAlbumsTrackOrderComesAfterTheOtherColumns() {
+        val list = listOf(t("1", "x", "A", "One", 1, ms = 300), t("2", "y", "A", "One", 2, ms = 100))
+        assertEquals(listOf("2", "1"), sorted(list, mapOf(Col.ALBUM to true, Col.LENGTH to true), emptyMap()).map { it.id })
+    }
+
     @Test fun anAlbumKeepsItsTrackOrderEitherWay() {
         val list = listOf(t("2", "x", "A", "One", 2), t("9", "y", "A", "Two", 1), t("1", "z", "A", "One", 1))
         assertEquals(listOf("1", "2", "9"), sorted(list, mapOf(Col.ALBUM to true), emptyMap()).map { it.id })

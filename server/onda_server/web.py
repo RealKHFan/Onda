@@ -66,6 +66,8 @@ def subsonic_song(s, owner):
            # the old one in their caches.
            "ondaRev": file_rev(s),
            "contentType": mimetypes.types_map.get("." + (s.get("suffix") or ""), "audio/mpeg")}
+    if s.get("added"):  # 0.1.18: when this server first found the file (Subsonic "created"), the apps' Date added
+        out["created"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s["added"]))
     if s.get("cover"):
         # Named with the revision its tags were read from: a picture written into the file is a new link, so the apps' image
         # caches fetch it instead of showing the one they had. getCoverArt takes the song's id with or without it.

@@ -47,7 +47,11 @@ class AppState(private val scope: CoroutineScope) {
     private var localCache by mutableStateOf(Store.localCache())
     private var firstSeen by mutableStateOf(Store.firstSeen())
     /** When each file was added (its modification time, or earlier where your phone saw it first), for "Recently added". */
-    val addedAt by derivedStateOf { localCache.values.associate { (mtime, t) -> t.id to minOf(mtime, firstSeen[t.id] ?: mtime) } }
+    val addedAt by derivedStateOf {
+        // Your files: when they came; Drive songs: when the server first had them (it says since Onda Server 0.1.18).
+        serverSongs.filter { it.created > 0 }.associate { Navidrome.PREFIX + it.id to it.created } +
+            localCache.values.associate { (mtime, t) -> t.id to minOf(mtime, firstSeen[t.id] ?: mtime) }
+    }
     var local by mutableStateOf(localCache.values.map { it.second }); internal set
     var serverSongs by mutableStateOf(if (settings.server != null) Store.serverSongs() else emptyList()); private set
     var serverPlaylists by mutableStateOf(if (settings.server != null) Store.serverPlaylists() else emptyList()); private set
@@ -342,6 +346,8 @@ class AppState(private val scope: CoroutineScope) {
         io.github.realkhfan.onda.core.Smart.held(library, collection.playlists.map { it.trackIds } + listOf(collection.liked)) { trackFor(it)?.id }
     }
     val inNoPlaylist by derivedStateOf { library.filter { it.id !in held }.sortedBy { it.title.lowercase() } }
+    /** Your songs Liked Songs holds (their rows show a heart instead of the ✓). */
+    val likedHeld by derivedStateOf { io.github.realkhfan.onda.core.Smart.held(library, listOf(collection.liked)) { trackFor(it)?.id } }
 
     fun smart(kind: Smart): List<Track> {
         val counts = playCounts

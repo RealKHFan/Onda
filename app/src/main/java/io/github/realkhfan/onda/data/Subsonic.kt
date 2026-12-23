@@ -41,6 +41,8 @@ object Subsonic {
         val tagless: Boolean = false,
         /** Onda Server: the file's version ("ondaRev", 0.1.14; from 0.1.9 the cover link's ending says it too); null when unknown. */
         val rev: String? = null,
+        /** When the server first had it (Subsonic "created", ms; Onda Server since 0.1.18); 0 when it doesn't say. */
+        val created: Long = 0,
     ) {
         /** "FLAC · 900 kbps": the original file's quality (what plays when the server sends originals). */
         val quality: String? get() = suffix.takeIf { it.isNotBlank() }?.let { Quality.badge(Quality.formatOf(null, "x.$it"), bitRate.toLong(), 0, 0) }
@@ -352,9 +354,14 @@ object Subsonic {
                 identified = identified(o.optJSONObject("ondaIdentified")),
                 tagless = o.optBoolean("ondaTagless"),
                 rev = o.str("ondaRev") ?: revOfCover(o.str("id"), o.str("coverArt")),
+                created = instant(o.str("created")),
             )
         }
     }
+
+    /** "2026-11-15T09:12:00Z" (Subsonic's dates, with or without a fraction or an offset) → ms; 0 when missing or unreadable. */
+    fun instant(s: String?): Long = s?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull()
+        ?: runCatching { java.time.LocalDateTime.parse(it).toInstant(java.time.ZoneOffset.UTC).toEpochMilli() }.getOrNull() } ?: 0L
 
     /** Onda Server 0.1.9–0.1.13: a song's cover link ends in its file's version ("<id>-<8 hex>"). */
     fun revOfCover(id: String?, coverArt: String?): String? =
@@ -364,7 +371,7 @@ object Subsonic {
     fun songJson(s: Song): JSONObject = JSONObject().put("id", s.id).put("title", s.title).put("artist", s.artist).put("album", s.album)
         .put("albumArtist", s.albumArtist).put("track", s.track).put("duration", s.durationSec).put("cover", s.coverArt).put("drive", s.driveId)
         .put("path", s.path).put("suffix", s.suffix).put("kbps", s.bitRate).put("owner", s.owner).put("gain", s.gain).put("peak", s.peak)
-        .put("lyrics", s.lyrics).put("coverFrom", s.coverFrom).put("tagless", s.tagless).put("rev", s.rev)
+        .put("lyrics", s.lyrics).put("coverFrom", s.coverFrom).put("tagless", s.tagless).put("rev", s.rev).put("created", s.created)
         .put("identified", s.identified?.let { i -> if (i.none) JSONObject().put("none", true) else JSONObject().put("title", i.title).put("artist", i.artist).put("album", i.album).put("score", i.score) })
 
     fun songFrom(o: JSONObject): Song = Song(
@@ -374,6 +381,7 @@ object Subsonic {
         gain = o.optDouble("gain").takeIf { o.has("gain") && !it.isNaN() }, peak = o.optDouble("peak").takeIf { o.has("peak") && !it.isNaN() },
         lyrics = o.optBoolean("lyrics"), coverFrom = o.optString("coverFrom").ifBlank { null }, identified = identified(o.optJSONObject("identified")),
         tagless = o.optBoolean("tagless"), rev = o.optString("rev").ifBlank { null } ?: revOfCover(o.optString("id"), o.optString("cover")),
+        created = o.optLong("created"),
     )
 
     /** "192.168.1.20:4533" -> "http://192.168.1.20:4533"; a pasted web-UI link like ".../app/#/album/x" is trimmed too. */
