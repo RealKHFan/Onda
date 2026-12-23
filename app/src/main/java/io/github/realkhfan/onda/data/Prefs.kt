@@ -165,6 +165,10 @@ object Prefs {
     fun addNotDuplicate(ctx: Context, key: String) = p(ctx).edit().putStringSet("not_duplicates", notDuplicates(ctx) + key).apply()
     fun removeNotDuplicate(ctx: Context, key: String) = p(ctx).edit().putStringSet("not_duplicates", notDuplicates(ctx) - key).apply()
 
+    /** The playback cache's size (Settings: 256 MB to 2 GB). */
+    fun cacheMb(ctx: Context): Int = p(ctx).getInt("cache_mb", 512)
+    fun setCacheMb(ctx: Context, mb: Int) = p(ctx).edit().putInt("cache_mb", mb).apply()
+
     fun mobileDownloads(ctx: Context): Boolean = p(ctx).getBoolean("mobile_downloads", false)
     fun setMobileDownloads(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("mobile_downloads", on).apply()
 

@@ -136,6 +136,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -2084,6 +2085,9 @@ internal fun SettingsScreen(
     var mobileDl by remember { mutableStateOf(Prefs.mobileDownloads(ctx)) }
     var autoplay by remember { mutableStateOf(Prefs.autoplay(ctx)) }
     var cacheMb by remember { mutableLongStateOf(PlaybackCache.get(ctx).cacheSpace shr 20) }
+    var cacheLimit by remember { mutableIntStateOf(Prefs.cacheMb(ctx)) }
+    // Opening Settings also lets songs unplayed for two weeks go.
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { PlaybackCache.tidy(ctx) }; cacheMb = PlaybackCache.get(ctx).cacheSpace shr 20 }
     var backupTree by remember { mutableStateOf(Prefs.backupTree(ctx)) }
     var backupNote by remember { mutableStateOf<String?>(null) }
     var restoreFrom by remember { mutableStateOf<Uri?>(null) }
@@ -2280,10 +2284,21 @@ internal fun SettingsScreen(
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text("Playback cache: $cacheMb MB of 1,024 MB", color = TextMain)
-                    Text("Streamed songs are kept so replays and seeking use no data.", color = TextDim, fontSize = 12.sp)
+                    Text("Playback cache: $cacheMb MB of ${sizeLabel(cacheLimit)}", color = TextMain)
+                    Text("Streamed songs are kept so replays and seeking use no data. Songs not played for 2 weeks leave by themselves; " +
+                        "downloads aren't part of it.", color = TextDim, fontSize = 12.sp)
                 }
-                TextButton(onClick = { PlaybackCache.clear(ctx); cacheMb = PlaybackCache.get(ctx).cacheSpace shr 20 }) { Text("Clear", color = Accent) }
+                TextButton(onClick = {
+                    bgScope.launch { withContext(Dispatchers.IO) { PlaybackCache.clear(ctx) }; cacheMb = PlaybackCache.get(ctx).cacheSpace shr 20 }
+                }) { Text("Clear", color = Accent) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlaybackCache.SIZES_MB.forEach { mb ->
+                    FilterChip(selected = mb == cacheLimit, onClick = {
+                        cacheLimit = mb
+                        bgScope.launch { withContext(Dispatchers.IO) { PlaybackCache.setLimit(ctx, mb) }; cacheMb = PlaybackCache.get(ctx).cacheSpace shr 20 }
+                    }, label = { Text(sizeLabel(mb)) })
+                }
             }
             Spacer(Modifier.height(4.dp))
             SectionLabel("Backup", Modifier.padding(0.dp))
@@ -2396,6 +2411,9 @@ internal fun SettingsScreen(
         )
     }
 }
+
+/** "512 MB", "1 GB", "2 GB". */
+internal fun sizeLabel(mb: Int): String = if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
 
 @Composable
 private fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: () -> Unit, onDuplicates: () -> Unit, problems: Int? = null, onProblems: () -> Unit = {}) {

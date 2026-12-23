@@ -53,6 +53,7 @@ class PlaybackService : MediaLibraryService() {
         // Previews queued as "dzpreview:<id>" get a fresh link right before they load.
         // Streams (http/https) go through the playback cache; your files are read directly.
         PlaybackCache.clearOldOnce(this)
+        kotlin.concurrent.thread(name = "Onda cache tidy") { runCatching { PlaybackCache.tidy(applicationContext) } } // songs unplayed for 2 weeks go
         Reach.whole = { PlaybackCache.whole(this, it) }
         val cached = CacheDataSource.Factory()
             .setCache(PlaybackCache.get(this))
