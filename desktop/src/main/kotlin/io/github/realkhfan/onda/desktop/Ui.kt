@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -2263,6 +2264,11 @@ private fun SettingsPage(ctx: Ctx) {
                     Text("Downloading ${minOf(dl.done + 1, dl.total)} of ${dl.total}: ${dl.current.orEmpty()}", color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     LinearProgressIndicator({ dl.done.toFloat() / dl.total.coerceAtLeast(1) }, Modifier.width(420.dp), color = Accent, trackColor = Raised)
                 } else if (dl.paused) Text("Paused without a connection: ${dl.total - dl.done} left, they continue the next time you open Onda.", color = TextMain, fontSize = 13.sp)
+                if (dl.failures.isNotEmpty()) {
+                    Text("Didn't download (${dl.failures.size}):", color = ErrorRed, fontSize = 13.sp)
+                    dl.failures.takeLast(8).forEach { Text(it, color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    Text("They're in the freeze or crash report too (Settings → Freeze or crash report).", color = TextDim, fontSize = 12.sp)
+                }
             }
         }
         item { Section("Equalizer") }
@@ -2467,9 +2473,13 @@ private fun SettingsPage(ctx: Ctx) {
         }
         item { Section("Keyboard") }
         item {
-            Text("Space play/pause · Ctrl+→ / Ctrl+← next / previous · → / ← seek 5 s · ↑ / ↓ volume · Ctrl+L like · Ctrl+F search · Ctrl+, settings · Ctrl + / Ctrl − size · Esc back · Ctrl+click or Shift+click selects several songs · F1 all shortcuts",
-                color = TextDim, fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = { state.navRequest = "keys" }) { Icon(Icons.Rounded.Keyboard, null, tint = TextMain); Text("  Keyboard shortcuts", color = TextMain) }
+                Text("Or press", color = TextDim, fontSize = 13.sp); Keycap("F1")
+            }
         }
+        item { Section("Freeze or crash report") }
+        item { ReportSetting(ctx) }
         item { Section("Privacy") }
         item {
             Text("Search and previews come from Deezer's public API, free full songs from Openverse and Audius, lyrics from LRCLIB. They see " +
@@ -2477,6 +2487,37 @@ private fun SettingsPage(ctx: Ctx) {
                 color = TextDim, fontSize = 13.sp)
         }
         item { Toggle("Also search Apple's catalog", "Finds songs Deezer is missing. Apple then also sees your search words and IP address.", state.settings.apple, state::setApple) }
+        item { Section("About") }
+        item {
+            var licenses by remember { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = { licenses = true }) { Text("Open-source licenses", color = TextMain) }
+                Text("Onda for Linux ${System.getProperty("jpackage.app-version") ?: "(debug build)"}. No account, no tracking, no Google code.", color = TextDim, fontSize = 13.sp)
+            }
+            if (licenses) LicensesDialog { licenses = false }
+        }
+    }
+}
+
+/** Settings → Freeze or crash report: one file with Onda's notes and logs, to send with what happened. */
+@Composable
+private fun ReportSetting(ctx: Ctx) {
+    var cleared by remember { mutableIntStateOf(0) }
+    val count = remember(cleared) { Report.count() }
+    val at = remember(cleared) { Report.recordedAt() }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("If Onda froze, closed by itself or a download failed, save the report and send it with what happened. It holds Onda's " +
+            "logs and its own notes (when the window hung, errors, failed downloads), no passwords. Have a look before you send it.",
+            color = TextDim, fontSize = 13.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = {
+                ctx.exportText("onda-report.txt", "Save the report", Report.text(System.getProperty("jpackage.app-version")))
+            }) { Text("Save report", color = TextMain) }
+            Text(if (count == 0) "Onda hasn't noted anything." else "Onda noted $count " + (if (count == 1) "thing" else "things") +
+                ", the last on " + java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale.ENGLISH).format(java.util.Date(at)) + ".",
+                color = TextMain, fontSize = 13.sp, modifier = Modifier.testTag("report-count"))
+            if (count > 0) TextButton(onClick = { Report.clear(); cleared++ }) { Text("Clear Onda's notes", color = TextDim) }
+        }
     }
 }
 
@@ -3238,23 +3279,6 @@ private fun SmartPage(ctx: Ctx) {
 }
 
 /** F1 or Ctrl+/: every keyboard shortcut at a glance. */
-@Composable
-private fun ShortcutsDialog(close: () -> Unit) {
-    val keys = listOf(
-        "Space" to "Play / pause", "Ctrl + → / ←" to "Next / previous song", "→ / ←" to "Forward / back 5 seconds",
-        "↑ / ↓" to "Volume", "Ctrl + L" to "Like the song playing", "Ctrl + K" to "Go to anything in your library",
-        "Ctrl + F" to "Search online", "Ctrl + ," to "Settings", "Ctrl + + / − / 0" to "Bigger / smaller / normal size",
-        "Ctrl + click, Shift + click" to "Select several songs", "Ctrl + B" to "Smaller / wider sidebar", "Esc" to "Back", "F1 or Ctrl + /" to "This list",
-    )
-    AlertDialog(onDismissRequest = close, title = { Text("Keyboard shortcuts") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                keys.forEach { (k, v) -> Row { Text(k, color = Accent, fontSize = 13.sp, modifier = Modifier.width(200.dp)); Text(v, color = TextMain, fontSize = 13.sp) } }
-            }
-        },
-        confirmButton = { TextButton(onClick = close) { Text("Close", color = Accent) } })
-}
-
 /** Sleep timer: pause after some minutes or when the song ends. */
 @Composable
 private fun SleepButton(player: Player?) {

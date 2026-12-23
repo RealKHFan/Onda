@@ -43,7 +43,7 @@ private fun startLog() = runCatching {
         override fun write(b: ByteArray, off: Int, len: Int) { err.write(b, off, len); out.write(b, off, len) }
         override fun flush() { err.flush(); out.flush() }
     }, true))
-    Thread.setDefaultUncaughtExceptionHandler { t, e -> System.err.println("Onda: error in ${t.name}"); e.printStackTrace() }
+    Thread.setDefaultUncaughtExceptionHandler { t, e -> System.err.println("Onda: error in ${t.name}"); e.printStackTrace(); Report.error("Error in ${t.name}", e) }
     System.err.println("Onda started ${java.time.LocalDateTime.now()} · drawing: ${System.getProperty("skiko.renderApi") ?: "graphics card"}")
 }
 
@@ -55,6 +55,7 @@ fun main(args: Array<String>) {
     val files = args.filterNot { it.startsWith("--") }.map { java.io.File(it).absoluteFile }.filter(Scanner::isAudio).map { it.toURI().toString() }
     if (Instance.raiseExisting(files)) return // Onda is already running: it plays the files and comes to the front instead
     startLog()
+    Report.start() // notes when the window hangs, for Settings → Freeze or crash report
     val started = System.currentTimeMillis()
     application {
         val scope = rememberCoroutineScope()
@@ -108,7 +109,7 @@ fun main(args: Array<String>) {
         val onError = remember {
             androidx.compose.ui.window.WindowExceptionHandlerFactory { w ->
                 androidx.compose.ui.window.WindowExceptionHandler { e ->
-                    System.err.println("Onda: error in the window"); e.printStackTrace()
+                    System.err.println("Onda: error in the window"); e.printStackTrace(); Report.error("Error in the window", e)
                     javax.swing.SwingUtilities.invokeLater {
                         val what = "${e.javaClass.simpleName}: ${e.message.orEmpty().take(400)}".chunked(90).joinToString("\n")
                         javax.swing.JOptionPane.showMessageDialog(w, "Onda ran into a problem and has to close.\n\n$what\n\n" +
@@ -120,27 +121,25 @@ fun main(args: Array<String>) {
         }
         fun keys(e: KeyEvent): Boolean {
             if (e.type != KeyEventType.KeyDown || player == null) return false
-            when {
-                e.isCtrlPressed && (e.key == Key.Equals || e.key == Key.Plus || e.key == Key.NumPadAdd) -> state.setZoom(state.settings.zoom + 0.1f)
-                e.isCtrlPressed && (e.key == Key.Minus || e.key == Key.NumPadSubtract) -> state.setZoom(state.settings.zoom - 0.1f)
-                e.isCtrlPressed && (e.key == Key.Zero || e.key == Key.NumPad0) -> state.setZoom(1f)
-                e.key == Key.Spacebar -> player.toggle()
-                e.isAltPressed && e.key == Key.DirectionLeft -> state.navRequest = "back" // like a browser
-                e.isAltPressed && e.key == Key.DirectionRight -> state.navRequest = "forward"
-                e.isCtrlPressed && e.key == Key.DirectionRight -> player.next()
-                e.isCtrlPressed && e.key == Key.DirectionLeft -> player.previous()
-                e.key == Key.DirectionRight -> player.seek(player.positionMs + 5000)
-                e.key == Key.DirectionLeft -> player.seek(player.positionMs - 5000)
-                e.key == Key.DirectionUp -> { player.changeVolume(player.volume + 0.05); state.setVolume(player.volume) }
-                e.key == Key.DirectionDown -> { player.changeVolume(player.volume - 0.05); state.setVolume(player.volume) }
-                e.isCtrlPressed && e.key == Key.L -> player.current?.id?.takeIf(state::canSave)?.let(state::toggleLike)
-                e.isCtrlPressed && e.key == Key.F -> state.navRequest = "search"
-                e.isCtrlPressed && e.key == Key.Comma -> state.navRequest = "settings"
-                e.isCtrlPressed && e.key == Key.K -> state.navRequest = "quick"
-                e.isCtrlPressed && e.key == Key.B -> state.setCompact(!state.settings.compact)
-                e.key == Key.F1 || (e.isCtrlPressed && e.key == Key.Slash) -> state.navRequest = "keys"
-                e.key == Key.Escape -> state.navRequest = "back"
-                else -> return false
+            when (Shortcuts.action(e.key, e.isCtrlPressed, e.isAltPressed) ?: return false) {
+                Act.BIGGER -> state.setZoom(state.settings.zoom + 0.1f)
+                Act.SMALLER -> state.setZoom(state.settings.zoom - 0.1f)
+                Act.NORMAL -> state.setZoom(1f)
+                Act.PLAY -> player.toggle()
+                Act.BACK -> state.navRequest = "back"
+                Act.FORWARD -> state.navRequest = "forward"
+                Act.NEXT -> player.next()
+                Act.PREVIOUS -> player.previous()
+                Act.SEEK_ON -> player.seek(player.positionMs + 5000)
+                Act.SEEK_BACK -> player.seek(player.positionMs - 5000)
+                Act.LOUDER -> { player.changeVolume(player.volume + 0.05); state.setVolume(player.volume) }
+                Act.QUIETER -> { player.changeVolume(player.volume - 0.05); state.setVolume(player.volume) }
+                Act.LIKE -> player.current?.id?.takeIf(state::canSave)?.let(state::toggleLike)
+                Act.SEARCH -> state.navRequest = "search"
+                Act.SETTINGS -> state.navRequest = "settings"
+                Act.QUICK -> state.navRequest = "quick"
+                Act.SIDEBAR -> state.setCompact(!state.settings.compact)
+                Act.KEYS -> state.navRequest = "keys"
             }
             return true
         }

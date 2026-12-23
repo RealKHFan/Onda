@@ -427,13 +427,14 @@ object Link {
         val song = LinkSync.songFromJson(req.getJSONObject("song"))
         val size = req.optLong("size")
         val ext = req.optString("ext").lowercase().filter { it.isLetterOrDigit() }.take(5).ifEmpty { "mp3" }
-        if (size <= 0 || size > 2L * 1024 * 1024 * 1024) return null
-        val dir = runBlocking(Dispatchers.Swing) { Downloads.target(state) }?.let { File(it, "Onda from phone") } ?: return null
-        val name = io.github.realkhfan.onda.core.FileNames.forSong(song.title, song.artist, ext) ?: return null
+        fun failed(why: String): JSONObject? { Report.event("Getting “${song.artist} - ${song.title}” from your phone failed: $why"); return null }
+        if (size <= 0 || size > 2L * 1024 * 1024 * 1024) return failed("its size ($size bytes) isn't one Onda takes")
+        val dir = runBlocking(Dispatchers.Swing) { Downloads.target(state) }?.let { File(it, "Onda from phone") } ?: return failed("no music folder to put it in")
+        val name = io.github.realkhfan.onda.core.FileNames.forSong(song.title, song.artist, ext) ?: return failed("no usable file name")
         dir.mkdirs()
         val part = File(dir, "$name.part")
         val offset = req.optLong("offset")
-        if (offset != (if (offset == 0L) 0L else part.length())) return null // out of order: the phone starts again
+        if (offset != (if (offset == 0L) 0L else part.length())) return failed("a piece came out of order at $offset bytes (the phone starts it again)")
         val bytes = java.util.Base64.getDecoder().decode(req.optString("data"))
         java.io.FileOutputStream(part, offset > 0).use { it.write(bytes) }
         receiving = receiving + (phone.id to "${song.title} · ${(part.length() * 100 / size).coerceAtMost(100)}%")

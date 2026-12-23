@@ -271,7 +271,9 @@ object Downloads {
 
     /** [paused]: stopped without a connection; the rest continues the next time Onda opens. */
     data class State(val running: Boolean = false, val done: Int = 0, val total: Int = 0, val failed: Int = 0,
-                     val current: String? = null, val paused: Boolean = false)
+                     val current: String? = null, val paused: Boolean = false,
+                     /** The songs that failed this time, with why ("Artist - Title: HTTP 404"), for Settings. */
+                     val failures: List<String> = emptyList())
 
     /** A failure that retrying can't fix (not audio, no usable name). */
     private class Permanent(message: String) : IOException(message)
@@ -340,8 +342,15 @@ object Downloads {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (offline(e)) { state = state.copy(paused = true); break@outer } // keep it and everything after it
-                        if (e is Permanent || ++attempt >= 3) { state = state.copy(failed = state.failed + 1); break }
+                        if (offline(e)) { // keep it and everything after it
+                            Report.event("Downloads paused: no connection (${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}), ${queue.size} left")
+                            state = state.copy(paused = true); break@outer
+                        }
+                        if (e is Permanent || ++attempt >= 3) {
+                            val why = "${item.artist} - ${item.title}: ${e.message ?: e.javaClass.simpleName}"
+                            Report.event("Download failed: $why")
+                            state = state.copy(failed = state.failed + 1, failures = (state.failures + why).takeLast(50)); break
+                        }
                         delay(attempt * 5_000L) // a short hiccup: try again
                     }
                 }
@@ -351,7 +360,8 @@ object Downloads {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Report.event("Downloads stopped: ${e.message ?: e.javaClass.simpleName}")
             state = state.copy(failed = state.failed + state.total - state.done, done = state.total) // no folder: none could go
             queue.clear()
             persist()
@@ -391,6 +401,9 @@ object Downloads {
             val part = File(dir, ".$name.part") // hidden from the scan until complete: no half-written songs
             try {
                 part.outputStream().use { out -> conn.inputStream.use { it.copyTo(out, 64 * 1024) } }
+                // A connection that drops early ends the copy like a whole song would: never keep a cut-off one.
+                val expected = conn.contentLengthLong
+                if (expected > 0 && part.length() != expected) throw IOException("Cut off at ${part.length()} of $expected bytes")
                 Files.move(part.toPath(), file.toPath())
             } finally {
                 part.delete()
