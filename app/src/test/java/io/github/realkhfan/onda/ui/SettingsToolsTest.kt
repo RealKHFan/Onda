@@ -23,11 +23,12 @@ class SettingsToolsTest {
 
     @Test fun greyedOutWithNothingToDoOpenWithWork() {
         var duplicates = false
+        var imported = false
         rule.setContent {
             SettingsScreen(listOf("content://com.android.externalstorage.documents/tree/primary%3AMusic"), scanning = false, appleOn = false,
                 onAppleChange = {}, freeOn = false, onFreeChange = {}, jamendoId = "", onJamendoChange = {}, matchRunning = false,
                 onMatch = {}, onViewMatch = {}, onRename = {}, onImport = {}, onBack = {}, library = listOf(song),
-                newSongs = 0, renames = 3, onDuplicates = { duplicates = true })
+                newSongs = 0, renames = 3, onDuplicates = { duplicates = true }, onImportPlaylist = { imported = true })
         }
         rule.onNodeWithText("Match new songs").performScrollTo().assertIsNotEnabled()
         rule.onNodeWithText("Match all songs").assertIsEnabled()
@@ -35,5 +36,7 @@ class SettingsToolsTest {
         rule.onNodeWithText("Greyed out: No new songs since the last match.").performScrollTo()
         rule.onNodeWithText("Find duplicates").performScrollTo().performClick()
         assertTrue(duplicates)
+        rule.onNodeWithText("Import a playlist file", substring = true).performScrollTo().performClick()
+        assertTrue(imported)
     }
 }

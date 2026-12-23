@@ -789,6 +789,7 @@ fun OndaApp(player: PlayerState?) {
                             onIdentify = { push(IdentifyRoute) },
                             onServerProblems = { push(ProblemsRoute) },
                             onDuplicates = { push(DuplicatesRoute) },
+                            onImportPlaylist = { importFile.launch(arrayOf("*/*")) },
                             newSongs = remember(tracks, reviewed) { tracks.count { it.id !in reviewed } },
                             renames = remember(tracks, driveRenames) { FileNames.plan(tracks.filter { it.fileName.isNotEmpty() } + driveRenames).size },
                             edits = writePlan.size,
@@ -1097,7 +1098,6 @@ fun OndaApp(player: PlayerState?) {
                             else -> LibraryScreen(
                                 playlists = orderedPlaylists, playlistArt = playlistArt,
                                 pinned = pinned.toSet(), order = order, onOrder = { order = it; Prefs.setPlaylistOrder(ctx, it) },
-                                onImport = { importFile.launch(arrayOf("*/*")) },
                                 playlistFolders = playlistFolders, onOpenPlaylistFolder = { push(FolderRoute(it)) }, onNewPlaylistFolder = { newFolder = true },
                                 onMovePlaylist = movePlaylist,
                                 likedCount = likedShown.size, wantCount = want.size, protonCount = drive.size, protonFromServer = onda, onOpenProton = { push(ProtonRoute) },
@@ -1584,7 +1584,6 @@ internal fun LibraryScreen(
     pinned: Set<String> = emptySet(),
     order: String = "Custom",
     onOrder: (String) -> Unit = {},
-    onImport: () -> Unit = {},
     playlistFolders: List<PlaylistStore.Folder> = emptyList(),
     onOpenPlaylistFolder: (String) -> Unit = {},
     onNewPlaylistFolder: () -> Unit = {},
@@ -1622,6 +1621,7 @@ internal fun LibraryScreen(
                 Icon(if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
                     if (searching) "Close library search" else "Search your library", tint = TextMain)
             }
+            IconButton(onClick = onNewPlaylistFolder) { Icon(Icons.Rounded.CreateNewFolder, "New folder", tint = TextMain) }
             IconButton(onClick = onCreate) { Icon(Icons.Rounded.Add, "Create playlist", tint = TextMain) }
         }
         if (searching) {
@@ -1715,8 +1715,6 @@ internal fun LibraryScreen(
                         if (playlists.isEmpty()) item {
                             Text("Tap + to create your first playlist.", color = TextDim, modifier = Modifier.padding(24.dp))
                         }
-                        item { GroupRow("New folder", "Group playlists, e.g. by mood or year", onNewPlaylistFolder) { IconTile(Icons.Rounded.CreateNewFolder, 52.dp, CardBg, TextDim) } }
-                        item { GroupRow("Import a playlist file", ".m3u or .m3u8, e.g. saved by Onda on your PC", onImport) { IconTile(Icons.Rounded.FileOpen, 52.dp, CardBg, TextDim) } }
                     }
                     1 -> {
                         items(savedAlbums) { a -> GroupRow(a.title, "Saved · ${a.artist}", { onOpenRemoteAlbum(a) }) { Art(a.cover, 52.dp) } }
@@ -2063,6 +2061,8 @@ internal fun SettingsScreen(
     onIdentify: () -> Unit = {},
     onServerProblems: () -> Unit = {},
     onDuplicates: () -> Unit = {},
+    /** "Import a playlist file" (.m3u / .m3u8), only here. */
+    onImportPlaylist: () -> Unit = {},
     /** For greying out the tools with nothing to do: songs never matched, files to rename, edits not in their files. */
     newSongs: Int = 0,
     renames: Int = 0,
@@ -2202,6 +2202,8 @@ internal fun SettingsScreen(
             Text("Gives your files and Proton Drive songs the title, artist and album they have in your Spotify export (the same " +
                 "file as above). You see every change first and can undo it; then Rename files names them to match.",
                 color = TextDim, fontSize = 12.sp)
+            OutlinedButton(onClick = onImportPlaylist) { Icon(Icons.Rounded.FileOpen, null); Text("  Import a playlist file") }
+            Text(".m3u or .m3u8, e.g. saved by Onda on your PC: a new playlist with the songs of it you have.", color = TextDim, fontSize = 12.sp)
             SectionLabel("Downloads", Modifier.padding(0.dp))
             val dlFolder = Downloads.targetFolder(ctx)
             Text(
