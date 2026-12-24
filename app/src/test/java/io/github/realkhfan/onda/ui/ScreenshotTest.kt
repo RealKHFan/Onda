@@ -60,6 +60,17 @@ class ScreenshotTest {
             pinned = setOf(playlists[0].id), playlistFolders = listOf(PlaylistStore.Folder("f1", "Workouts")))
     }
 
+    @Test fun problems() {
+        val now = System.currentTimeMillis()
+        val log = io.github.realkhfan.onda.data.ProblemLog
+        log.load(java.nio.file.Files.createTempDirectory("shot").toFile(), log.PHONE)
+        log.note("download", "“Glass Harbour” by Coastline Kids couldn't be downloaded from Onda Server: HTTP 500", "x", at = now - 12 * 60_000)
+        log.note("play", "“Paper Moon” stopped playing: decoding failed", "at 49 s", at = now - 5 * 3_600_000)
+        log.take(io.github.realkhfan.onda.core.LinkSync.Problems(listOf(
+            Subsonic.Problem(now - 3 * 60_000, "write", "Your edits couldn't be written into 1 file", null, 2, "“Low Tide”: the file looks damaged", "pc"))))
+        shot("problems") { ProblemsScreen(onBack = {}, onMessage = {}) }
+    }
+
     @Test fun stats() = shot("stats") {
         val now = System.currentTimeMillis()
         val plays = tracks.flatMapIndexed { i, t -> List(5 - i.coerceAtMost(4)) { k -> io.github.realkhfan.onda.core.Discovery.Play(t.id, t.artist, t.title, now - (i * 7 + k) * 3_600_000L) } }

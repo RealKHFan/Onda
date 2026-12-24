@@ -62,7 +62,8 @@ object Backup {
     /** Daily, into the folder chosen in Settings; keeps the newest [KEEP]. */
     fun autoIfDue(ctx: Context) {
         if (System.currentTimeMillis() - Prefs.lastBackup(ctx) < 20 * 3_600_000L) return
-        toFolder(ctx)
+        if (!toFolder(ctx) && Prefs.backupTree(ctx) != null)
+            ProblemLog.note("backup", "The daily backup couldn't be saved: the folder isn't there, or Onda may not write into it")
     }
 
     /** "Back up now" with a daily-backup folder set: today's backup there (replaced if there is one), newest [KEEP] kept. */

@@ -273,7 +273,7 @@ private data class ArtistMixRoute(val name: String) : Route
 private data object RadarRoute : Route
 private data object DuplicatesRoute : Route
 private data object NoCoverRoute : Route
-private data object ProblemsRoute : Route
+private data class ProblemsRoute(val only: String = "") : Route
 private data class FolderRoute(val id: String) : Route
 private data class RemoteArtistRoute(val artist: RemoteArtist) : Route
 private data class RemoteAlbumRoute(val album: RemoteAlbum) : Route
@@ -355,8 +355,10 @@ fun OndaApp(player: PlayerState?) {
     val serverVersion by Server.version.collectAsState()
     val serverProblems by Server.problems.collectAsState()
     val problemsSeen by Server.problemsSeen.collectAsState()
-    // Onda Server 0.1.13 and newer keeps what went wrong there; newer than your last look gets the badge.
-    val problemsNew = if (onda && Subsonic.atLeast(serverVersion, Subsonic.PROBLEMS)) serverProblems.count { it.at > problemsSeen } else null
+    // What went wrong here, on the linked PC and on Onda Server (0.1.13 and newer); newer than your last look gets the badge.
+    val deviceProblems by io.github.realkhfan.onda.data.ProblemLog.problems.collectAsState()
+    val serverNotes = onda && Subsonic.atLeast(serverVersion, Subsonic.PROBLEMS)
+    val problemsNew = io.github.realkhfan.onda.data.ProblemLog.all(serverProblems, deviceProblems).count { it.at > problemsSeen }
     // Library → Proton Drive: with Onda Server, exactly its songs (with your edits, not hidden), as the PC sees them through
     // it; the PC's own Drive list (named from files, so often not matching the tags) only without it.
     val drive = remember(onda, everyTrack, tracks, serverTracks, protonSongs, hidden) {
@@ -741,8 +743,8 @@ fun OndaApp(player: PlayerState?) {
         }
     }
     // Onda Server's problems: a quick look (its status says when the newest came) on opening Onda and every 5 minutes while it's open.
-    LaunchedEffect(problemsNew != null) {
-        if (problemsNew == null) return@LaunchedEffect
+    LaunchedEffect(serverNotes) {
+        if (!serverNotes) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (true) { Server.status(); delay(5 * 60_000L) }
         }
@@ -777,7 +779,7 @@ fun OndaApp(player: PlayerState?) {
                     onStats = { scope.launch { drawerState.close() }; push(StatsRoute) },
                     onHistory = { scope.launch { drawerState.close() }; push(HistoryRoute) },
                     problems = problemsNew,
-                    onProblems = { scope.launch { drawerState.close() }; push(ProblemsRoute) },
+                    onProblems = { scope.launch { drawerState.close() }; push(ProblemsRoute()) },
                 )
             },
         ) {
@@ -808,7 +810,7 @@ fun OndaApp(player: PlayerState?) {
                             onRename = { push(RenameRoute) },
                             onWriteTags = { push(WriteTagsRoute) },
                             onIdentify = { push(IdentifyRoute) },
-                            onServerProblems = { push(ProblemsRoute) },
+                            onServerProblems = { push(ProblemsRoute("Server")) },
                             onDuplicates = { push(DuplicatesRoute) },
                             onNoCover = { push(NoCoverRoute) },
                             duplicates = androidx.compose.runtime.produceState<Int?>(null, tracks) {
@@ -904,7 +906,7 @@ fun OndaApp(player: PlayerState?) {
                                     undoable("Deleted folder “${f.name}” (its playlists stay)") { PlaylistStore.restoreFolder(f, inside) }
                                 })
                         }
-                        ProblemsRoute -> ServerProblemsScreen(onBack = { pop() }, onMessage = ::toast)
+                        is ProblemsRoute -> ProblemsScreen(onBack = { pop() }, onMessage = ::toast, only = d.only)
                         DuplicatesRoute -> {
                             val counts = remember(plays) { plays.groupingBy { it.key }.eachCount() }
                             val onServer = remember(serverSongs) { serverSongs.associateBy { Server.PREFIX + it.id } }
@@ -1702,8 +1704,8 @@ internal fun LibraryScreen(
                             }
                         }
                         item { GroupRow("Smart playlists", "Most played, On repeat, Never played, Forgotten favourites", onOpenSmart) { IconTile(Icons.Rounded.AutoAwesome, 52.dp, CardBg, Accent) } }
-                        if (noPlaylistCount > 0) item {
-                            GroupRow("Not in a playlist", "${songCount(noPlaylistCount)} in none of your playlists", onOpenNoPlaylist) { IconTile(Icons.Rounded.Inbox, 52.dp, CardBg, Accent) }
+                        item { // also when empty, so it can be found
+                            GroupRow("Not in a playlist", if (noPlaylistCount == 0) "0 songs · all are in a playlist or Liked Songs" else "${songCount(noPlaylistCount)} in none of your playlists", onOpenNoPlaylist) { IconTile(Icons.Rounded.Inbox, 52.dp, CardBg, Accent) }
                         }
                         if (playlists.size > 1) item {
                             Box(Modifier.padding(start = 4.dp)) {
@@ -2466,7 +2468,7 @@ internal fun backupWhere(folder: String?, last: Long, now: Long = System.current
 internal fun sizeLabel(mb: Int): String = if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
 
 @Composable
-internal fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: () -> Unit, problems: Int? = null, onProblems: () -> Unit = {}) {
+internal fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory: () -> Unit, problems: Int = 0, onProblems: () -> Unit = {}) {
     ModalDrawerSheet(modifier = Modifier.fillMaxWidth(0.55f), drawerContainerColor = CardBg) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2482,11 +2484,11 @@ internal fun DrawerSheet(onSettings: () -> Unit, onStats: () -> Unit, onHistory:
                     Text(label, color = TextMain, fontSize = 16.sp)
                 }
             }
-            // Onda Server's own problems, to check without going to the server.
-            if (problems != null) Row(Modifier.fillMaxWidth().clickable(onClick = onProblems).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            // What went wrong on this phone, the PC and Onda Server.
+            Row(Modifier.fillMaxWidth().clickable(onClick = onProblems).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.ReportProblem, null, tint = TextMain)
                 Spacer(Modifier.width(12.dp))
-                Text("Server problems", color = TextMain, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text("Problems", color = TextMain, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (problems > 0) Text("$problems", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(8.dp)).background(ErrorRed).padding(horizontal = 7.dp, vertical = 1.dp))
             }

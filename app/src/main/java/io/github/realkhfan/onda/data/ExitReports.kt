@@ -30,6 +30,21 @@ object ExitReports {
         }
     }
 
+    /** Freezes and crashes Android ended Onda for, into the Problems page (each once: they're known by their moment). */
+    fun noteProblems(ctx: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        runCatching { ctx.getSystemService(ActivityManager::class.java)?.getHistoricalProcessExitReasons(ctx.packageName, 0, 16) }.getOrNull().orEmpty()
+            .sortedBy { it.timestamp }.forEach { i -> problem(i.reason)?.let { (where, what) -> ProblemLog.note(where, what, i.description.orEmpty(), i.timestamp) } }
+    }
+
+    /** Where and what for the page; null for what's no problem (Android closing Onda in the background for memory). */
+    internal fun problem(reason: Int): Pair<String, String>? = when (reason) {
+        ApplicationExitInfo.REASON_ANR -> "freeze" to "Onda froze and Android closed it"
+        ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> "crash" to "Onda crashed"
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "crash" to "Android closed Onda for using too much"
+        else -> null
+    }
+
     fun write(report: Report, out: OutputStream) = out.write(report.text().toByteArray())
 
     private fun reasonName(reason: Int): String? = when (reason) {
@@ -46,6 +61,7 @@ object ExitReports {
         appendLine("Onda ${version ?: "?"} on Android ${Build.VERSION.RELEASE} (${Build.MODEL})")
         // What Onda noted itself: the screen's thread when it hung, every thread when memory ran high.
         Watchdog.recorded()?.let { appendLine(); appendLine("Noted by Onda:"); appendLine(it) }
+        ProblemLog.text()?.let { appendLine(); appendLine("Problems page:"); appendLine(it) }
         if (info == null) return@buildString
         appendLine()
         appendLine("Android's record: ${reasonName(info.reason)} at ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(info.timestamp))}")

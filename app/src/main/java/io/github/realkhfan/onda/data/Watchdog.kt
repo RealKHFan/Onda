@@ -110,7 +110,12 @@ object Watchdog {
             val old = Regex("(?m)^=== ").split(f.takeIf { it.isFile }?.readText().orEmpty()).filter { it.isNotBlank() }.map { "=== " + it.trimEnd() }
             f.writeText((old + text.trimEnd()).takeLast(KEEP).joinToString("\n\n") + "\n")
         }
+        problem(what, text)
     }
+
+    /** What Onda itself noted as a problem, for the Problems page: the hang or the memory, with what it was doing. */
+    private fun problem(what: String, text: String) = if (what.startsWith("The screen")) ProblemLog.note("freeze", "The screen didn't answer for a while", text)
+        else ProblemLog.note("app", what, text)
 
     private fun memory(): String {
         val rt = Runtime.getRuntime()

@@ -1,5 +1,6 @@
 package io.github.realkhfan.onda.desktop
 
+import io.github.realkhfan.onda.data.ProblemLog
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -60,16 +61,21 @@ object Report {
             appendLine(memory())
             ui?.let { (t, stack) -> appendLine("-- ${t.name} (the window's thread):"); stack.take(60).forEach { appendLine("    at $it") } }
         })
+        ProblemLog.note("freeze", "The window didn't answer for a while", "${ms / 1000.0} s\n" + ui?.value.orEmpty().take(40).joinToString("\n") { "at $it" })
     }
 
     /** A short note: an error in the window, a failed download. */
     fun event(what: String) = add("$stamp: $what")
 
     /** An error with where it happened (the first lines of its stack). */
-    fun error(where: String, e: Throwable) = add(buildString {
-        appendLine("$stamp: $where: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(400)}")
-        e.stackTrace.take(25).forEach { appendLine("    at $it") }
-    })
+    fun error(where: String, e: Throwable) {
+        add(buildString {
+            appendLine("$stamp: $where: ${e.javaClass.simpleName}: ${e.message.orEmpty().take(400)}")
+            e.stackTrace.take(25).forEach { appendLine("    at $it") }
+        })
+        ProblemLog.note("crash", "$where: ${e.javaClass.simpleName}: ${e.message.orEmpty()}", e.stackTraceToString())
+        ProblemLog.flush() // Onda may be about to end
+    }
 
     @Synchronized private fun add(text: String) {
         runCatching {
@@ -97,6 +103,9 @@ object Report {
         appendLine()
         appendLine("== Onda's notes (hangs, errors, failed downloads)")
         appendLine(recorded() ?: "(none)")
+        appendLine()
+        appendLine("== Problems page (this PC and your phone)")
+        appendLine(ProblemLog.text() ?: "(none)")
         for ((name, what) in listOf("onda.log" to "this start", "onda-previous.log" to "the last start")) {
             appendLine()
             appendLine("== $name ($what)")

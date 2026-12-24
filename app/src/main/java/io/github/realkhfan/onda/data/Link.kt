@@ -175,16 +175,16 @@ object Link {
                     withContext(Dispatchers.IO) { runCatching { protonFile().writeText(LinkSync.toJson(LinkSync.Snapshot(proton = list)).toString()) } }
                 }
                 val merged = withContext(Dispatchers.Default) { LinkSync.merge(base, mine, theirs) }
-                if (!swapCovers(merged, theirs)) return done("Couldn't send a playlist cover to ${_pc.value?.name ?: "your PC"}.")
-                val picture = swapPicture(merged, theirs) ?: return done("Couldn't send your profile picture to ${_pc.value?.name ?: "your PC"}.")
+                if (!swapCovers(merged, theirs)) return failed("Couldn't send a playlist cover to ${_pc.value?.name ?: "your PC"}.")
+                val picture = swapPicture(merged, theirs) ?: return failed("Couldn't send your profile picture to ${_pc.value?.name ?: "your PC"}.")
                 val put = call("/v1/sync/put", JSONObject().put("version", got.getString("version")).put("snapshot", LinkSync.toJson(merged)), 30_000)
                     ?: return done("Couldn't reach ${_pc.value?.name ?: "your PC"}.")
                 if (put.status == 409) return@repeat // changed on the PC meanwhile: merge again
                 if (put.status == 423) return done("${_pc.value?.name ?: "Your PC"} is still scanning its music. Try again in a moment.")
-                if (put.status != 200) return done("The PC refused the sync (${put.status}).")
+                if (put.status != 200) return failed("The PC refused the sync (${put.status}).")
                 // Changed here while waiting for the PC (a playlist made meanwhile): kept on top of what was agreed, sent next time.
                 val meanwhile = fingerprint() != before
-                withContext(Dispatchers.IO) { lists.keep(mine, merged) }
+                withContext(Dispatchers.IO) { lists.keep(mine, merged) }.let { ListHistory.noteIfMany(it, "Settings → Your PC") }
                 apply(if (meanwhile) LinkSync.merge(mine, snapshot(base, known), merged) else merged, known)
                 Overrides.synced(upTo = takenAt) // a restore made meanwhile goes next time
                 // Your profile picture as agreed: the PC's, or none.
@@ -195,17 +195,25 @@ object Link {
                 synced = if (meanwhile) before else fingerprint() // what came from the PC isn't news for it
                 withContext(Dispatchers.IO) {
                     val f = File(dir, "link-base.json")
-                    File(f.path + ".tmp").apply { writeText(JSONObject().put("base", LinkSync.toJson(merged)).put("known", LinkSync.songsToJson(known)).toString()) }.renameTo(f)
+                    File(f.path + ".tmp").apply { writeText(JSONObject().put("base", LinkSync.toJson(merged.copy(problems = null))).put("known", LinkSync.songsToJson(known)).toString()) }.renameTo(f)
                 }
                 adoptNames(merged.names)
                 if (meanwhile) syncLater() // the watcher skipped it while this sync ran
                 return done("Synced " + java.time.LocalTime.now().withNano(0).withSecond(0))
             }
-            done("Your PC kept changing; try again.")
+            failed("Your PC kept changing; try again.")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Onda used to close here; now the sync ends, you see why, and nothing half-done is agreed.
+            failed("The sync stopped: ${e.message ?: e.javaClass.simpleName}", e.stackTraceToString())
         } finally {
             syncing.value = false
         }
     }
+
+    /** A sync that went wrong with the PC there (a PC that's off is no problem), for the Problems page. */
+    private fun failed(msg: String, detail: String = ""): String { ProblemLog.note("link", msg, detail); return done(msg) }
 
     private fun done(msg: String): String {
         status.value = msg
@@ -251,6 +259,7 @@ object Link {
             restores = Overrides.restoresForSync(raw),
             names = Overrides.names.value,
             loud = Loudness.forSync(MusicLibrary.tracks.value),
+            problems = ProblemLog.forSync(),
             last = io.github.realkhfan.onda.player.LastSession.current?.takeIf { it.at > 0 }?.let { s ->
                 val q = io.github.realkhfan.onda.player.RemotePlayer.queueOf(s.items, s.positionMs)
                 val (songs, start) = LinkSync.around(q.songs, s.index)
@@ -284,6 +293,7 @@ object Link {
         val lib = LinkSync.Library(shown, raw, emptyMap(), own = copies())
         val coverFiles = coverFiles()
         s.loud?.let { Loudness.fromSync(it, MusicLibrary.tracks.value) }
+        s.problems?.let { p -> ProblemLog.take(p).let { if (it > Server.problemsSeen.value) Server.seeProblems(it) } }
         PlaylistStore.fromSync(
             s.playlists.map { p -> PlaylistStore.Playlist(p.id, p.name, p.songs.map(lib::id).distinct(), p.description, p.cover?.let { coverFiles[it] }, p.folder) },
             s.folders.map { PlaylistStore.Folder(it.id, it.name) },
@@ -394,7 +404,7 @@ object Link {
         UserCollection.followed.value, UserCollection.albums.value, UserCollection.hidden.value, UserCollection.blocked.value,
         UserCollection.aiMarked.value, Overrides.meta.value, Profile.picture?.path,
         Prefs.shared(app), Prefs.pinned(app), Prefs.searches(app), Prefs.lyricsPicks(app), Mixes.mixes.value,
-        io.github.realkhfan.onda.player.LastSession.state.value, Overrides.names.value,
+        io.github.realkhfan.onda.player.LastSession.state.value, Overrides.names.value, ProblemLog.mark(),
     ).hashCode()
 
     /** Changes here reach the PC a few seconds later (while Onda runs). */
@@ -404,6 +414,7 @@ object Link {
             PlaylistStore.playlists, PlaylistStore.folders, PlaylistStore.liked, PlaylistStore.want, UserCollection.followed, UserCollection.albums,
             UserCollection.hidden, UserCollection.blocked, UserCollection.aiMarked, Overrides.meta,
             androidx.compose.runtime.snapshotFlow { Profile.picture }, Prefs.changed, Mixes.mixes, io.github.realkhfan.onda.player.LastSession.state, Overrides.names,
+            ProblemLog.problems,
         )
         scope.launch {
             kotlinx.coroutines.flow.combine(flows) { fingerprint() }.collectLatest { f ->

@@ -86,6 +86,9 @@ object RenameJob {
             if (failed > 0) Watchdog.event("Renaming files: $failed not renamed: " + (here.failed +
                 (if (listed && left == 0) sent.filterNot { it in inDrive }.map { it.from } else emptyList())).take(40).joinToString(", ") { "“$it”" })
             problem?.let { Watchdog.event("Renaming files: Onda Server stopped: $it") }
+            if (failed > 0) ProblemLog.note("rename", "$failed ${if (failed == 1) "file" else "files"} couldn't be renamed", (here.failed +
+                (if (listed && left == 0) sent.filterNot { it in inDrive }.map { it.from } else emptyList())).joinToString("\n"))
+            problem?.let { ProblemLog.note("rename", "Renaming stopped on Onda Server: $it", "$left left") }
             _state.value = State(
                 message = buildString {
                     append(if (undoing) "Put back $renamed old ${if (renamed == 1) "name" else "names"}." else "Renamed $renamed ${if (renamed == 1) "file" else "files"}.")

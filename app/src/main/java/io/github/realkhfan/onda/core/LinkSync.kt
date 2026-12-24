@@ -82,6 +82,9 @@ object LinkSync {
         return songs.subList(from, (from + max).coerceAtMost(songs.size)) to (start - from)
     }
 
+    /** [items]: a device's own problems; both hide those up to [cleared]; [seen]: up to when you've looked at them. */
+    data class Problems(val items: List<io.github.realkhfan.onda.data.Subsonic.Problem>, val cleared: Long = 0, val seen: Long = 0)
+
     data class Snapshot(
         val playlists: List<Playlist> = emptyList(),
         val folders: List<Folder> = emptyList(),
@@ -121,6 +124,8 @@ object LinkSync {
         val names: Map<String, Name>? = null,
         /** How loud your own files are, by [loudKey]: measured on one device, known on both. */
         val loud: Map<String, Loud>? = null,
+        /** What went wrong on each device, for the other's Problems page. */
+        val problems: Problems? = null,
         /** The songs in the PC's Proton Drive folders (the PC's list, sent to the phone, which plays them through the PC). */
         val proton: List<Song>? = null,
     )
@@ -213,6 +218,9 @@ object LinkSync {
             // The same play from both sides carries the same moment; loops of a short song a few seconds apart all stay.
             plays = (a.plays + b.plays).distinctBy { Triple(Match.norm(it.artist), Match.norm(it.title), it.atMs) }
                 .sortedBy { it.atMs }.takeLast(MAX_PLAYS),
+            problems = listOfNotNull(a.problems, b.problems).takeIf { it.isNotEmpty() }?.let { l ->
+                Problems(l.flatMap { it.items }.distinctBy { listOf(it.from, it.at, it.where, it.what) }, l.maxOf { it.cleared }, l.maxOf { it.seen })
+            },
             edits = edits(base?.edits, a, b),
             // The side that changed it since last time ([a] when both did).
             picture = when {
@@ -418,12 +426,21 @@ object LinkSync {
         .apply { s.restores?.let { put("restores", JSONObject(it)) } }
         .apply { s.names?.let { n -> put("names", JSONObject().apply { n.forEach { (k, v) -> put(k, JSONObject().put("n", v.stem).put("al", v.album).put("at", v.at)) } }) } }
         .apply { s.loud?.let { put("loud", loudToJson(it)) } }
+        .apply { s.problems?.let { put("problems", JSONObject().put("items", problemsToJson(it.items)).put("cleared", it.cleared).put("seen", it.seen)) } }
         .apply { s.proton?.let { put("proton", JSONArray(it.map(::song))) } }
         .apply {
             s.mixes?.let { m ->
                 put("mixes", JSONArray(m.map { JSONObject().put("kind", it.kind).put("period", it.period).put("tracks", JSONArray(it.tracks.map(::track))).put("basedOn", JSONArray(it.basedOn)) }))
             }
         }
+
+    fun problemsToJson(l: List<io.github.realkhfan.onda.data.Subsonic.Problem>) = JSONArray(l.map {
+        JSONObject().put("at", it.at).put("where", it.where).put("what", it.what).put("times", it.times).put("detail", it.detail).put("from", it.from)
+    })
+    fun problems(a: JSONArray?) = objects(a).map {
+        io.github.realkhfan.onda.data.Subsonic.Problem(it.optLong("at"), it.optString("where"), it.optString("what"), null, it.optInt("times", 1).coerceAtLeast(1),
+            it.optString("detail"), it.optString("from"))
+    }
 
     fun loudToJson(m: Map<String, Loud>) = JSONObject().apply { m.forEach { (k, l) -> put(k, JSONArray().put(l.gain).put(l.peak)) } }
     fun loudFromJson(o: JSONObject): Map<String, Loud> = o.keys().asSequence().mapNotNull { k ->
@@ -464,6 +481,7 @@ object LinkSync {
                 .filterValues { it.stem.isNotBlank() }
         },
         loud = o.optJSONObject("loud")?.let(::loudFromJson),
+        problems = o.optJSONObject("problems")?.let { Problems(problems(it.optJSONArray("items")), it.optLong("cleared"), it.optLong("seen")) },
         proton = if (!o.has("proton")) null else objects(o.optJSONArray("proton")).map(::songFromJson),
         mixes = if (!o.has("mixes")) null else objects(o.optJSONArray("mixes")).map {
             Mix(it.optString("kind"), it.optString("period"), objects(it.optJSONArray("tracks")).map(::track), strings(it.optJSONArray("basedOn")))

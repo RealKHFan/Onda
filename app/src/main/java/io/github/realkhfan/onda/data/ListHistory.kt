@@ -11,10 +11,10 @@ import java.io.File
 class ListHistory(private val dir: File) {
     class Entry(val file: File, val at: Long, val playlists: Int, val songs: Int, val left: Int)
 
-    /** Keeps [before] when [after] holds other songs. */
-    fun keep(before: LinkSync.Snapshot, after: LinkSync.Snapshot, at: Long = System.currentTimeMillis()) {
+    /** Keeps [before] when [after] holds other songs; returns how many left the lists. */
+    fun keep(before: LinkSync.Snapshot, after: LinkSync.Snapshot, at: Long = System.currentTimeMillis()): Int {
         val left = left(before, after)
-        if (left == 0 && count(before) == count(after)) return
+        if (left == 0 && count(before) == count(after)) return 0
         runCatching {
             dir.mkdirs()
             // Only the lists: no login, history or edits in these files.
@@ -22,6 +22,7 @@ class ListHistory(private val dir: File) {
             File(dir, "$at.tmp").apply { writeText(JSONObject().put("at", at).put("left", left).put("lists", LinkSync.toJson(lists)).toString()) }.renameTo(File(dir, "$at.json"))
             files().drop(KEEP).forEach { it.delete() }
         }
+        return left
     }
 
     fun entries(): List<Entry> = files().mapNotNull { f ->
@@ -46,6 +47,13 @@ class ListHistory(private val dir: File) {
 
     companion object {
         const val KEEP = 10
+        const val MANY = 10
+
+        /** A sync that takes [MANY] songs or more out of your lists is worth a look, with where to undo it. */
+        fun noteIfMany(left: Int, where: String) {
+            if (left >= MANY) ProblemLog.note("link", "A sync took many songs out of your playlists or Liked Songs. If you didn't do that on the other " +
+                "device: $where → Playlists before a sync… puts them back.", "$left songs")
+        }
 
         /** "23 Dec, 16:11 · 4 playlists, 212 songs · that sync took 2 out". */
         fun label(e: Entry): String = java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale.ENGLISH).format(java.util.Date(e.at)) +

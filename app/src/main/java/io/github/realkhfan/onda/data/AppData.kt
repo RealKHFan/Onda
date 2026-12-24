@@ -14,6 +14,7 @@ object AppData {
         loaded = true
         val c = context.applicationContext
         Prefs.watch(c)
+        ProblemLog.load(c.filesDir, ProblemLog.PHONE)
         MusicLibrary.load(c)
         PlaylistStore.load(c)
         Overrides.filePrefix = "file://" // the image loader takes your own cover pictures as file links

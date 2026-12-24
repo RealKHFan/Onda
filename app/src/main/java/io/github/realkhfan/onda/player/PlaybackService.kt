@@ -98,6 +98,7 @@ class PlaybackService : MediaLibraryService() {
             }
             override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
                 Watchdog.event(this@PlaybackService, "Audio output error: ${audioSinkError.message} · ${Effects.describe()}")
+                io.github.realkhfan.onda.data.ProblemLog.note("play", "The phone's audio output had an error", "${audioSinkError.message} · ${Effects.describe()}")
             }
         })
         player.addListener(PlayCounter(player) { item -> // counts with the screen closed too
@@ -388,6 +389,9 @@ class PlaybackService : MediaLibraryService() {
         val skip = !retry && ++failedInRow <= 3 && player.hasNextMediaItem()
         Watchdog.event(this, "Playback stopped: ${e.errorCodeName} (${e.message}) in \"${item.mediaMetadata.title}\" at ${player.currentPosition / 1000} s · " +
             (if (retry) "read again from the server" else if (skip) "skipped to the next song" else "stopped") + " · ${Effects.describe()}")
+        // (The server out of reach, above, is no problem of the song's: that's being away from home.)
+        io.github.realkhfan.onda.data.ProblemLog.note("play", "“${item.mediaMetadata.title}” stopped playing: ${e.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')}",
+            "${e.message} · at ${player.currentPosition / 1000} s · " + if (retry) "read again from the server" else if (skip) "skipped to the next song" else "stopped")
         if (retry) {
             retried[item.mediaId] = now
             runCatching { PlaybackCache.get(this).removeResource(PlaybackCache.key(uri)) }

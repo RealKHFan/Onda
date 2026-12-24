@@ -196,6 +196,7 @@ class Library:
         session = self.hub.session(self.owner)
         folders = self.hub.store.settings(self.owner)["folders"]
         found, images, lrcs = {}, {}, {}
+        unread = {}  # folder -> why
 
         def walk(root, path, depth):
             if depth > 12 or len(found) >= 50_000:
@@ -205,7 +206,8 @@ class Library:
             except Failed as e:
                 if e.signed_out or path == root:
                     raise
-                return  # a folder that can't be read is skipped
+                unread[path] = str(e)  # its songs stay as they were: they aren't gone, only not listed this time
+                return
             for n in sorted(nodes, key=lambda n: n.name.lower()):
                 p = f"{path}/{n.name}"
                 if n.folder:
@@ -223,7 +225,7 @@ class Library:
                 for f in folders:
                     walk(f, f, 0)
                 if twice:
-                    found.clear(); images.clear(); lrcs.clear()  # noqa: E702
+                    found.clear(); images.clear(); lrcs.clear(); unread.clear()  # noqa: E702
                     for f in folders:
                         walk(f, f, 0)
                 adopted = self._from_drive() if not self.songs and found else {}
@@ -242,11 +244,16 @@ class Library:
                         s.update(path=p, rel=rel, parent=parent, size=n.size, rev=n.rev)
                         new[sid] = s
                     for sid in old.keys() - new.keys():
-                        self._forget(old[sid])
+                        if any(old[sid]["path"].startswith(p + "/") for p in unread) and old[sid]["uid"] not in found:
+                            new[sid] = old[sid]
+                        else:
+                            self._forget(old[sid])
                     changed = new != old
                     self.songs, self.images, self.lrcs, self.scanned = new, images, lrcs, int(time.time())
                     self._dirty_drive |= changed
                 self.save()
+                for p, why in unread.items():
+                    self._note(f"The folder {p} couldn't be read, so new songs in it are missing: {why}", "scan")
             except Failed as e:
                 if e.signed_out:
                     self._signed_out(e)
@@ -395,6 +402,10 @@ class Library:
         except Exception as e:  # noqa: BLE001 — any failure ends this download for its listeners
             d.error = e if isinstance(e, Failed) else Failed(str(e))
         finally:
+            if d.error is not None and d.error.signed_out:
+                self._signed_out(d.error)
+            elif d.error is not None:
+                self._note(f"Couldn't get {s['rel']} from Proton Drive: {d.error}", "fetch")
             d.done.set()
             with self._lock:
                 self._downloads.pop(key, None)
@@ -862,8 +873,9 @@ class Library:
             session.make_folder(ROOT, DRIVE_FOLDER)
             session.upload(os.path.join(tmp, DRIVE_INDEX), f"{ROOT}/{DRIVE_FOLDER}")
             self._drive_sent = time.time()
-        except Failed:
+        except Failed as e:
             self._dirty_drive = True
+            self._note(f"Couldn't save Onda's song list ({DRIVE_INDEX}) to your Drive; it's tried again later: {e}", "write")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

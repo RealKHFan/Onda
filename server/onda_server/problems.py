@@ -1,4 +1,4 @@
-"""What went wrong on the server, kept for the apps' "Server problems" page: the newest 200, in <data>/problems.json."""
+"""What went wrong on the server, kept for the apps' Problems page: the newest 200 of the last two weeks, in <data>/problems.json."""
 import json
 import os
 import threading
@@ -6,6 +6,7 @@ import time
 import traceback
 
 KEEP = 200
+MAX_AGE = 14 * 24 * 3600  # seconds
 SAME_WITHIN = 3600  # the same problem again within an hour counts up instead of adding a line
 
 
@@ -32,12 +33,14 @@ class Problems:
             else:
                 self.items.append({"at": now, "where": where, "what": what, "user": user, "detail": detail, "times": 1})
                 del self.items[:-KEEP]
+            self._drop_old(now)
             self._save()
         print(f"Problem ({where}{', ' + user if user else ''}): {what}", flush=True)  # also in the container's log
 
     def seen_by(self, user, admin):
         """Newest first: yours and the whole server's; an admin sees everyone's."""
         with self._lock:
+            self._drop_old(int(time.time() * 1000))
             seen = [dict(i) for i in reversed(self.items) if admin or i["user"] in (None, user)]
         return sorted(seen, key=lambda i: i["at"], reverse=True)  # one seen again moves up
 
@@ -46,6 +49,9 @@ class Problems:
         with self._lock:
             self.items = [i for i in self.items if not (admin or i["user"] == user)]
             self._save()
+
+    def _drop_old(self, now):
+        self.items = [i for i in self.items if i["at"] > now - MAX_AGE * 1000]
 
     def _save(self):
         tmp = self.path + ".tmp"

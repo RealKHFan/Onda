@@ -51,7 +51,11 @@ object Link {
 
     /** Your lists from before each sync that changed them (Settings → Your phone). */
     val lists = io.github.realkhfan.onda.data.ListHistory(File(Store.data, "lists-before-sync"))
-    internal fun keepLists(before: LinkSync.Snapshot, after: LinkSync.Snapshot) = lists.keep(before, after)
+    internal fun keepLists(before: LinkSync.Snapshot, after: LinkSync.Snapshot) =
+        io.github.realkhfan.onda.data.ListHistory.noteIfMany(lists.keep(before, after), "Settings → Your phone")
+
+    /** Your phone syncs now, if Onda is open there (Problems → Refresh). */
+    fun askSync() = phones.filter(::connected).forEach { inbox.getOrPut(it.id) { LinkedBlockingQueue() }.offer(JSONObject().put("sync", true)) }
     private var codeUntil = 0L
     private var codeTries = 0
     private var server: HttpServer? = null
@@ -106,7 +110,10 @@ object Link {
         if (server != null) return
         try {
             server = HttpServer.create(InetSocketAddress(LinkCrypto.PORT), 16).apply {
-                createContext("/v1/") { ex -> runCatching { handle(ex) }.onFailure { runCatching { ex.sendResponseHeaders(500, -1) } }; ex.close() }
+                createContext("/v1/") { ex -> runCatching { handle(ex) }.onFailure { e ->
+                    // A phone that went away mid-answer is no problem.
+                    if (e !is java.io.IOException) io.github.realkhfan.onda.data.ProblemLog.note("link", "Answering your phone failed: ${e.javaClass.simpleName}: ${e.message}", "${ex.requestURI.path}\n${e.stackTraceToString()}")
+                    runCatching { ex.sendResponseHeaders(500, -1) } }; ex.close() }
                 executor = Executors.newFixedThreadPool(6) { r -> Thread(r, "onda-link").apply { isDaemon = true } }
                 start()
             }
@@ -128,6 +135,7 @@ object Link {
         } catch (e: Exception) {
             stop()
             problem = "Couldn't open port ${LinkCrypto.PORT}: ${e.message ?: e.javaClass.simpleName}"
+            io.github.realkhfan.onda.data.ProblemLog.note("link", "The link to your phone can't start. $problem")
         }
     }
 
@@ -273,8 +281,11 @@ object Link {
             "/v1/sync/get" -> runBlocking(Dispatchers.Swing) {
                 if (state.scanning) return@runBlocking null
                 val snap = LinkSync.toJson(state.linkSnapshot(foreignEdits, known))
-                // What played last goes along, but not into the version: while music plays it changes all the time.
-                JSONObject().put("version", version(snap)).put("snapshot", snap.apply { lastPlay()?.let { put("last", LinkSync.toJson(LinkSync.Snapshot(last = it)).get("last")) } })
+                // What played last and the problems go along, but not into the version: they may change while the phone merges.
+                JSONObject().put("version", version(snap)).put("snapshot", snap.apply {
+                    put("problems", LinkSync.toJson(LinkSync.Snapshot(problems = io.github.realkhfan.onda.data.ProblemLog.forSync())).get("problems"))
+                    lastPlay()?.let { put("last", LinkSync.toJson(LinkSync.Snapshot(last = it)).get("last")) }
+                })
             } ?: return ex.sendResponseHeaders(423, -1)
             "/v1/sync/put" -> {
                 val status = runBlocking(Dispatchers.Swing) {
@@ -443,6 +454,7 @@ object Link {
             return (file to (file.extension.lowercase().ifEmpty { state.suffixOf(id) })) to ""
         }
         Report.event("Sending “${song.artist} - ${song.title}” to your phone failed: $why")
+        io.github.realkhfan.onda.data.ProblemLog.note("link", "“${song.title}” by ${song.artist} couldn't be sent to your phone: $why")
         return null to why
     }
 
@@ -451,7 +463,8 @@ object Link {
         val song = LinkSync.songFromJson(req.getJSONObject("song"))
         val size = req.optLong("size")
         val ext = req.optString("ext").lowercase().filter { it.isLetterOrDigit() }.take(5).ifEmpty { "mp3" }
-        fun failed(why: String): JSONObject? { Report.event("Getting “${song.artist} - ${song.title}” from your phone failed: $why"); return null }
+        fun failed(why: String): JSONObject? { Report.event("Getting “${song.artist} - ${song.title}” from your phone failed: $why")
+            io.github.realkhfan.onda.data.ProblemLog.note("link", "“${song.title}” by ${song.artist} couldn't be got from your phone: $why"); return null }
         if (size <= 0 || size > 2L * 1024 * 1024 * 1024) return failed("its size ($size bytes) isn't one Onda takes")
         val dir = runBlocking(Dispatchers.Swing) { Downloads.target(state) }?.let { File(it, "Onda from phone") } ?: return failed("no music folder to put it in")
         val name = io.github.realkhfan.onda.core.FileNames.forSong(song.title, song.artist, ext) ?: return failed("no usable file name")

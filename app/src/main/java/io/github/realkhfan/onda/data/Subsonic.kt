@@ -76,10 +76,23 @@ object Subsonic {
         if (queued == null) emptySet() else sent.filterTo(HashSet()) { it.removePrefix(prefix) !in queued }
 
     /**
-     * Something Onda Server ran into (the Server problems page): [at] (ms), [where] it happened, whose library ([user]; null: the
+     * Something Onda Server or a device ran into (the Problems page): [at] (ms), [where] it happened, whose library ([user]; null: the
      * whole server), how often within an hour ([times]), and the error's details for a bug report ([detail], "" when none).
      */
-    data class Problem(val at: Long, val where: String, val what: String, val user: String?, val times: Int = 1, val detail: String = "")
+    data class Problem(val at: Long, val where: String, val what: String, val user: String?, val times: Int = 1, val detail: String = "",
+                       /** "server", or the device that noted it ([ProblemLog.PHONE], [ProblemLog.PC]). */
+                       val from: String = "server")
+
+    /** Whose problem it is, as the Problems page says it. */
+    fun problemFrom(p: Problem): String = when (p.from) { ProblemLog.PHONE -> "Phone"; ProblemLog.PC -> "PC"; else -> "Server" }
+
+    /** The Problems page's filters: "All", then who has some ("Phone 2"); none with only one of them. */
+    fun problemFilters(list: List<Problem>): List<Pair<String, String>> = list.groupingBy(::problemFrom).eachCount().takeIf { it.size > 1 }
+        ?.let { n -> listOf("" to "All ${list.size}") + listOf("Phone", "PC", "Server").mapNotNull { f -> n[f]?.let { f to "$f $it" } } }.orEmpty()
+
+    /** A problem's small line: "Phone · Downloads · 5 min ago · 3 times". */
+    fun problemLine(p: Problem, now: Long): String =
+        listOfNotNull(problemFrom(p), problemPlace(p.where).takeIf { it != "Onda Server" }, p.user, problemWhen(p.at, now), "${p.times} times".takeIf { p.times > 1 }).joinToString(" · ")
 
     fun parseProblems(r: JSONObject): List<Problem> {
         val a = r.optJSONObject("ondaProblems")?.optJSONArray("problem") ?: return emptyList()
@@ -102,6 +115,16 @@ object Subsonic {
         "identify" -> "Identify by sound"
         "proton" -> "Proton Drive sign-in"
         "web" -> "Answering an app"
+        "fetch" -> "Getting a song from Drive"
+        // Noted by the apps themselves.
+        "download" -> "Downloads"
+        "play" -> "Playback"
+        "link" -> "Phone and PC sync"
+        "connection" -> "Connection to your server"
+        "backup" -> "Backup"
+        "freeze" -> "Freeze"
+        "crash" -> "Crash"
+        "app" -> "Onda"
         else -> "Onda Server"
     }
 
@@ -119,6 +142,7 @@ object Subsonic {
     /** One problem as text to copy into a message or a bug report. */
     fun problemText(p: Problem, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String = buildString {
         append(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT).format(java.time.Instant.ofEpochMilli(p.at).atZone(zone)))
+        if (p.from != "server") append(" · ").append(problemFrom(p))
         append(" · ").append(problemPlace(p.where))
         p.user?.let { append(" · ").append(it) }
         if (p.times > 1) append(" · ${p.times} times")

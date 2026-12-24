@@ -343,12 +343,14 @@ object Downloads {
                         throw e
                     } catch (e: Exception) {
                         if (offline(e)) { // keep it and everything after it
+                            io.github.realkhfan.onda.data.ProblemLog.note("download", "Downloads paused: no connection", "${queue.size} songs left; they go on by themselves")
                             Report.event("Downloads paused: no connection (${e.javaClass.simpleName}: ${e.message.orEmpty().take(200)}), ${queue.size} left")
                             state = state.copy(paused = true); break@outer
                         }
                         if (e is Permanent || ++attempt >= 3) {
                             val why = "${item.artist} - ${item.title}: ${e.message ?: e.javaClass.simpleName}"
                             Report.event("Download failed: $why")
+                            io.github.realkhfan.onda.data.ProblemLog.note("download", "“${item.title}” by ${item.artist} couldn't be downloaded: ${e.message ?: e.javaClass.simpleName}")
                             state = state.copy(failed = state.failed + 1, failures = (state.failures + why).takeLast(50)); break
                         }
                         delay(attempt * 5_000L) // a short hiccup: try again
@@ -362,6 +364,7 @@ object Downloads {
             throw e
         } catch (e: Exception) {
             Report.event("Downloads stopped: ${e.message ?: e.javaClass.simpleName}")
+            io.github.realkhfan.onda.data.ProblemLog.note("download", "Downloads stopped: ${e.message ?: e.javaClass.simpleName}", "${state.total - state.done} songs left")
             state = state.copy(failed = state.failed + state.total - state.done, done = state.total) // no folder: none could go
             queue.clear()
             persist()

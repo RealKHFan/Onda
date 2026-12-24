@@ -81,6 +81,9 @@ object WriteJob {
         // The server's own reasons (0.1.19 gives one for every way a write can go wrong), and what couldn't be sent to it.
         why.take(40).forEach { Watchdog.event("Writing your edits: $it") }
         problem?.let { Watchdog.event("Writing your edits: Onda Server stopped: $it") }
+        if (failed > 0) ProblemLog.note("write", "Your edits couldn't be written into $failed ${if (failed == 1) "file" else "files"}",
+            ((if (listed && left == 0) sent.filterNot { it in written }.map { "“${it.from.title}”" } else emptyList()) + why).joinToString("\n"))
+        problem?.let { ProblemLog.note("write", "Writing your edits stopped on Onda Server: $it", "$left left") }
         _state.value = State(message = buildString {
             if (listed) append("Wrote your edits into $done ${if (done == 1) "file" else "files"}.")
             if (failed > 0) append(" $failed couldn't be written and kept their details; they show here again.")

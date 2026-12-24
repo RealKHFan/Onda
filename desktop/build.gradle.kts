@@ -22,6 +22,7 @@ sourceSets.main {
         "io/github/realkhfan/onda/data/Matcher.kt",
         "io/github/realkhfan/onda/data/Overrides.kt",
         "io/github/realkhfan/onda/data/ListHistory.kt",
+        "io/github/realkhfan/onda/data/ProblemLog.kt",
         "io/github/realkhfan/onda/data/Covers.kt",
         "io/github/realkhfan/onda/data/SpotifyLookup.kt",
         "io/github/realkhfan/onda/data/OwnLyrics.kt",
@@ -57,7 +58,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Rpm)
             packageName = "Onda"
-            packageVersion = "0.36.0"
+            packageVersion = "0.37.0"
             description = "Privacy-first music player"
             modules("java.instrument", "jdk.unsupported", "jdk.security.auth", "jdk.crypto.ec", "java.naming", "java.sql", "jdk.httpserver")
             linux { iconFile.set(project.file("src/main/resources/onda.png")) }

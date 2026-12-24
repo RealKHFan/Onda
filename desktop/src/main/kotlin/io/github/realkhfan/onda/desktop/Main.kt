@@ -55,6 +55,7 @@ fun main(args: Array<String>) {
     val files = args.filterNot { it.startsWith("--") }.map { java.io.File(it).absoluteFile }.filter(Scanner::isAudio).map { it.toURI().toString() }
     if (Instance.raiseExisting(files)) return // Onda is already running: it plays the files and comes to the front instead
     startLog()
+    io.github.realkhfan.onda.data.ProblemLog.load(Store.data, io.github.realkhfan.onda.data.ProblemLog.PC)
     Report.start() // notes when the window hangs, for Settings → Freeze or crash report
     val started = System.currentTimeMillis()
     application {

@@ -26,6 +26,7 @@ import io.github.realkhfan.onda.data.ListenBrainz
 import io.github.realkhfan.onda.data.Lrclib
 import io.github.realkhfan.onda.data.DriveLists
 import io.github.realkhfan.onda.data.Overrides
+import io.github.realkhfan.onda.data.ProblemLog
 import io.github.realkhfan.onda.data.Subsonic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -102,11 +103,30 @@ class AppState(private val scope: CoroutineScope) {
         return withContext(Dispatchers.IO) { runCatching { Subsonic.problems(cfg, clear) } }.onSuccess { serverProblems = it }.isSuccess
     }
 
+    /** This PC's and your phone's problems, with the server's: the Problems page. */
+    var deviceProblems by mutableStateOf(ProblemLog.problems.value); private set
+    init { scope.launch { ProblemLog.problems.collect { deviceProblems = it } } }
+    val problems: List<Subsonic.Problem> get() = ProblemLog.all(serverProblems, deviceProblems)
+    val newProblems: Int get() = problems.count { it.at > problemsSeen }
+
     /** A quick look at Onda Server's status, which says when its newest problem came; the list is read when that's new. */
-    suspend fun checkProblems() { settings.server?.takeIf { canShowProblems }?.let { serverStatus(it) } }
+    suspend fun checkProblems() {
+        val cfg = settings.server?.takeIf { canShowProblems } ?: return
+        // Twice in a row (5 minutes apart): a server that's really away, noted once until it's back.
+        if (serverStatus(cfg) != null) unanswered = 0
+        else if (++unanswered == 2) ProblemLog.note("connection", "Your music server doesn't answer")
+    }
+    private var unanswered = 0
+
+    /** Clears this PC's and your phone's (there with the next sync), and the server's when it answers. */
+    fun clearProblems(onMessage: (String) -> Unit) {
+        ProblemLog.clear()
+        if (canShowProblems) launch { if (!loadProblems(clear = true)) onMessage("Onda Server can't be reached right now, so its own stay") }
+    }
 
     fun seeProblems(at: Long = System.currentTimeMillis()) {
         problemsSeen = at
+        ProblemLog.see(at)
         runCatching { Store.data.mkdirs(); problemsSeenFile.writeText(at.toString()) }
     }
     var recent by mutableStateOf(Store.recent()); private set
@@ -624,9 +644,10 @@ class AppState(private val scope: CoroutineScope) {
 
     /** Once a day into the chosen folder, keeping the newest 5 of Onda's own backups there. Call off the UI thread. */
     fun dailyBackup() {
-        val dir = settings.backupDir?.let { java.io.File(it) }?.takeIf { it.isDirectory } ?: return
+        val dir = java.io.File(settings.backupDir ?: return)
+        if (!dir.isDirectory) return ProblemLog.note("backup", "The daily backup couldn't be saved: its folder isn't there", dir.path)
         if (backupsIn(dir).firstOrNull()?.let { System.currentTimeMillis() - it.lastModified() < 20 * 3_600_000L } == true) return
-        runCatching { backupToFolder() }
+        runCatching { backupToFolder() }.onFailure { ProblemLog.note("backup", "The daily backup couldn't be saved: ${it.message ?: it.javaClass.simpleName}", dir.path) }
     }
 
     private fun backupsIn(dir: java.io.File) =
@@ -820,7 +841,7 @@ class AppState(private val scope: CoroutineScope) {
     fun setCrossfade(s: Int) = update(settings.copy(crossfade = s.coerceIn(0, 12)))
 
     /** What a sync carries, as one number (history aside): the phone is told to sync when it changes. */
-    fun linkFingerprint(): Int = listOf(collection, meta, settings.picture, sharedSettings(), settings.pinned, settings.searches, settings.picks, mixes, names).hashCode()
+    fun linkFingerprint(): Int = listOf(collection, meta, settings.picture, sharedSettings(), settings.pinned, settings.searches, settings.picks, mixes, names, deviceProblems.let { ProblemLog.mark() }).hashCode()
 
     /** The settings both apps share ([LinkSync.SETTINGS]) as text; "server" only when logged in, so a missing one never logs the phone out. */
     fun sharedSettings(): Map<String, String> = settings.let { s ->
@@ -907,6 +928,7 @@ class AppState(private val scope: CoroutineScope) {
         val c = collection
         Link.keepLists(linkSnapshot(emptyMap(), HashMap(known)), s)
         s.loud?.let { Loudness.fromSync(it, local, serverTracks) }
+        s.problems?.let { p -> ProblemLog.take(p).let { if (it > problemsSeen) seeProblems(it) } }
         val covers = coverFiles()
         change(c.copy(
             playlists = s.playlists.map { p -> Store.Playlist(p.id, p.name, p.songs.map(lib::id).distinct(), p.description, p.cover?.let { covers[it] }, p.folder) },
@@ -1328,6 +1350,10 @@ class AppState(private val scope: CoroutineScope) {
             (if (failed.size > 40) " and ${failed.size - 40} more" else ""))
         why.take(40).forEach { Report.event("$what: $it") }
         stuck?.let { Report.event("$what: Onda Server stopped: $it") }
+        val where = if (what.startsWith("Writing")) "write" else "rename"
+        if (failed.isNotEmpty()) ProblemLog.note(where, failed.size.let { n -> val files = if (n == 1) "file" else "files"
+            if (where == "write") "Your edits couldn't be written into $n $files" else "$n $files couldn't be renamed" }, (failed.map { "“$it”" } + why).joinToString("\n"))
+        stuck?.let { ProblemLog.note(where, "$what: Onda Server stopped: $it") }
     }
 
     /** Drive songs only this PC's own sign-in lists (with your edits), as files "Rename files" can name: a folder of their own per Drive folder. */
@@ -1448,15 +1474,16 @@ class AppState(private val scope: CoroutineScope) {
             val songs = localFiles()
             withContext(Dispatchers.IO) { tidyCopies(done, songs, roots, fromPhone, dir) }
             val todo = songs.filter { it !in done }
-            var copied = 0; var failed = 0
+            var copied = 0; var failed = 0; var why = ""
             for ((i, id) in todo.withIndex()) {
                 if (todo.size > 3) copyNote = "Copying new songs: ${i + 1} of ${todo.size}…"
                 val r = withContext(Dispatchers.IO) { runCatching { copyOne(java.io.File(java.net.URI(id)).absoluteFile, roots, fromPhone, dir) }.also { if (it.isFailure && !dir.isDirectory) return@withContext null } }
                     ?: break // the folder went away (share disconnected): the rest waits for the next check
-                if (r.isSuccess) { done += id; if (r.getOrThrow()) copied++ } else failed++
+                if (r.isSuccess) { done += id; if (r.getOrThrow()) copied++ } else { failed++; why += "$id: ${r.exceptionOrNull()?.message}\n" }
                 if (i % 25 == 24) withContext(Dispatchers.IO) { writeCopied(done) }
             }
             withContext(Dispatchers.IO) { writeCopied(done) }
+            if (failed > 0) ProblemLog.note("backup", "Some new songs couldn't be copied to your folder", "$failed this time\n$why")
             copyNote = "Checked at ${java.time.LocalTime.now().withSecond(0).withNano(0)}: " +
                 (if (copied == 0) "no new songs" else if (copied == 1) "1 new song copied" else "$copied new songs copied") +
                 (if (failed > 0) " · $failed couldn't be copied (Onda tries again in 30 minutes)" else "")
@@ -1545,8 +1572,10 @@ class AppState(private val scope: CoroutineScope) {
                 loadProblems()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 serverNote = "Your server isn't reachable right now. Showing the last list."
+                if (e is Subsonic.ApiError || e.message.orEmpty().startsWith("HTTP "))
+                    ProblemLog.note("connection", "Your music server refused to give its song list: ${e.message}")
             } finally {
                 syncing = false
             }

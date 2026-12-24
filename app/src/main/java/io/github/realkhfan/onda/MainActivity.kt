@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
         io.github.realkhfan.onda.data.Watchdog.start(applicationContext) // notes hangs for Settings → Freeze or crash report
         AppData.load(this)
         Downloads.resume(this) // downloads that didn't finish last time
-        lifecycleScope.launch(Dispatchers.IO) { Backup.autoIfDue(applicationContext) }
+        lifecycleScope.launch(Dispatchers.IO) { io.github.realkhfan.onda.data.ExitReports.noteProblems(applicationContext); Backup.autoIfDue(applicationContext) }
         if (Prefs.releaseAlerts(this)) ReleaseJob.schedule(this)
         openReleaseFrom(intent)
         OpenWith.from(this, intent)

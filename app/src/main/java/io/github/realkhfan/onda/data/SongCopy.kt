@@ -104,14 +104,15 @@ object SongCopy {
             }
             val done = readCopied(ctx)
             val todo = songs(ctx).filter { it.uri.toString() !in done }
-            var copied = 0; var failed = 0
+            var copied = 0; var failed = 0; var why = ""
             for ((i, s) in todo.withIndex()) {
                 if (todo.size > 3) note = "Copying new songs: ${i + 1} of ${todo.size}…"
                 val r = runCatching { copyOne(ctx, s, tree, root) }
-                if (r.isSuccess) { done += s.uri.toString(); if (r.getOrThrow()) copied++ } else failed++
+                if (r.isSuccess) { done += s.uri.toString(); if (r.getOrThrow()) copied++ } else { failed++; why += "${s.path}: ${r.exceptionOrNull()?.message}\n" }
                 if (i % 25 == 24) writeCopied(ctx, done)
             }
             writeCopied(ctx, done)
+            if (failed > 0) ProblemLog.note("backup", "Some new songs couldn't be copied to your folder", "$failed this time\n$why")
             note = "Checked at ${java.time.LocalTime.now().withSecond(0).withNano(0)}: " +
                 (if (copied == 0) "no new songs" else if (copied == 1) "1 new song copied" else "$copied new songs copied") +
                 (if (failed > 0) " · $failed couldn't be copied (Onda tries again in 30 minutes)" else "")
@@ -198,6 +199,7 @@ class SongCopyJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         scope.launch {
             try {
+                ProblemLog.ensure(applicationContext.filesDir, ProblemLog.PHONE)
                 MusicLibrary.load(applicationContext)
                 SongCopy.run(applicationContext)
             } catch (e: CancellationException) {

@@ -69,6 +69,19 @@ class LinkTest {
             // The same old version again: changed meanwhile, so the phone must merge again.
             assertEquals(409, call("/v1/sync/put", JSONObject().put("version", got.getString("version")).put("snapshot", LinkSync.toJson(snap))).first)
             assertNotNull(call("/v1/player/state").second)
+            // Problems go along both ways, and one noted while the phone merges doesn't make it start over.
+            val log = io.github.realkhfan.onda.data.ProblemLog
+            log.load(java.nio.file.Files.createTempDirectory("link-problems").toFile(), log.PC)
+            log.clear(); Thread.sleep(5) // what other tests noted
+            log.note("write", "Your edits couldn't be written into 1 file", "why")
+            val withProblems = call("/v1/sync/get").second!!
+            val pcs = LinkSync.fromJson(withProblems.getJSONObject("snapshot"))
+            assertEquals(listOf("pc"), pcs.problems!!.items.map { it.from })
+            log.note("play", "meanwhile")
+            val phones = io.github.realkhfan.onda.data.Subsonic.Problem(System.currentTimeMillis(), "download", "The phone's", null, 1, "", "phone")
+            assertEquals(200, call("/v1/sync/put", JSONObject().put("version", withProblems.getString("version"))
+                .put("snapshot", LinkSync.toJson(pcs.copy(problems = pcs.problems!!.copy(items = pcs.problems!!.items + phones))))).first)
+            assertEquals(setOf("The phone's", "meanwhile", "Your edits couldn't be written into 1 file"), log.problems.value.map { it.what }.toSet())
             // A stranger (or a changed message) gets nothing.
             assertEquals(401, post("/v1/sync/get", LinkCrypto.seal(LinkCrypto.linkKey("nope"), "{}".toByteArray(), "/v1/sync/get"), "test-phone").first)
             assertEquals(401, post("/v1/sync/get", LinkCrypto.seal(link, "{}".toByteArray(), "/v1/sync/get"), "someone-else").first)

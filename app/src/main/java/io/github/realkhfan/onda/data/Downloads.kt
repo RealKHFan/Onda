@@ -220,6 +220,7 @@ object Downloads {
                             _state.value = _state.value.let { it.copy(failed = it.failed + 1, failures = it.failures + "${item.title}: $why") }
                             Watchdog.event(ctx, "Download failed: “${item.title}” by ${item.artist} from ${from(item)}, " +
                                 "after ${maxOf(attempt, 1)} ${if (attempt > 1) "tries" else "try"} · $why")
+                            ProblemLog.note("download", "“${item.title}” by ${item.artist} couldn't be downloaded from ${from(item)}: $why")
                             break
                         }
                         delay(attempt * retryMs) // a short hiccup: try again
@@ -231,7 +232,8 @@ object Downloads {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            ProblemLog.note("download", "Downloads stopped: ${e.message ?: e.javaClass.simpleName}", "${_state.value.total - _state.value.done} songs left")
             _state.value = _state.value.let { it.copy(failed = it.failed + it.total - it.done, done = it.total) } // no folder: none could go
             queue.clear()
             persist()
@@ -252,6 +254,8 @@ object Downloads {
 
     private fun pause(ctx: Context, why: String) {
         _state.value = _state.value.copy(paused = true, why = why)
+        // The phone being offline is no problem; the PC or the server not answering may be one.
+        if (why != "no connection") ProblemLog.note("download", "Downloads paused: $why", "${_state.value.total - _state.value.done} songs left; they go on the next time Onda opens")
         Watchdog.event(ctx, "Downloads paused: $why, ${_state.value.total - _state.value.done} left (they go on the next time Onda opens)")
     }
 

@@ -43,6 +43,15 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(len(p.items), KEEP)
         self.assertEqual(p.items[-1]["what"], f"problem {KEEP + 4}")
 
+    def test_two_weeks_later_they_leave(self):
+        p = Problems(self.dir)
+        p.note("old", user="tim")
+        p.note("newer", user="tim")
+        p.items[0]["at"] -= 15 * 24 * 3600 * 1000
+        self.assertEqual([i["what"] for i in p.seen_by("tim", admin=False)], ["newer"])
+        p.note("another")
+        self.assertEqual([i["what"] for i in Problems(self.dir).items], ["newer", "another"])
+
     def test_who_sees_and_clears_what(self):
         p = Problems(self.dir)
         p.note("server-wide")
@@ -74,6 +83,56 @@ class ProblemsTest(unittest.TestCase):
             self.assertEqual(len(q.items), count)
         finally:
             threading.excepthook, sys.excepthook = old_thread, old_main
+
+
+class SilentFailuresTest(Base):
+    """0.1.20: failures the server used to keep to itself."""
+
+    def failing(self, method, when):
+        """Proton's session where [method] fails for the calls [when] says yes to."""
+        from unittest import mock
+        from onda_server.proton import Failed, Session
+        real = getattr(Session, method)
+
+        def call(self, *a, **k):
+            if when(*a):
+                raise Failed("Proton Drive didn't answer in time.")
+            return real(self, *a, **k)
+        return mock.patch.object(Session, method, call)
+
+    def noted(self):
+        return [i["what"] for i in self.hub.problems.items]
+
+    def test_a_folder_that_cant_be_read_keeps_its_songs(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        before = {s["id"] for s in lib.list()}
+        sub = next(s["parent"] for s in lib.list() if s["parent"] not in self.hub.store.settings("tim")["folders"])
+        with self.failing("list", lambda path, *_: path == sub):
+            lib.scan()
+        self.assertEqual({s["id"] for s in lib.list()}, before)
+        self.assertTrue(any(f"The folder {sub} couldn't be read" in w for w in self.noted()), self.noted())
+        # Really deleted: gone at the next look.
+        import shutil
+        shutil.rmtree(os.path.join(self.drive, sub[len("/my-files/"):]))
+        lib.scan()
+        self.assertFalse(any(s["parent"] == sub for s in lib.list()))
+
+    def test_a_song_drive_doesnt_give_and_an_index_that_isnt_saved_are_noted(self):
+        self.read_library()
+        lib = self.hub.library("tim")
+        s = lib.list()[0]
+        with self.failing("download", lambda *_: True):
+            from onda_server.library import Download
+            d = Download(s["size"])
+            lib._download(s, d, "k")
+        self.assertIn("didn't answer", str(d.error))
+        self.assertTrue(any(w.startswith(f"Couldn't get {s['rel']} from Proton Drive") for w in self.noted()), self.noted())
+        lib._dirty_drive = True
+        with self.failing("upload", lambda *_: True):
+            lib.send_index(force=True)
+        self.assertTrue(lib._dirty_drive)  # tried again later
+        self.assertTrue(any("Couldn't save Onda's song list" in w for w in self.noted()), self.noted())
 
 
 class ServerProblemsTest(Base):

@@ -80,6 +80,7 @@ object Server {
 
     fun seeProblems(at: Long = System.currentTimeMillis()) {
         _problemsSeen.value = at
+        ProblemLog.see(at)
         seenFile?.let { f -> runCatching { f.writeText(at.toString()) } }
     }
 
@@ -203,8 +204,11 @@ object Server {
                 loadProblems()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _problem.value = "Couldn't sync: your server isn't reachable right now. Showing the last list."
+                // Not answering at all is normal away from home; an answer that says no isn't.
+                if (e is Subsonic.ApiError || e.message.orEmpty().startsWith("HTTP "))
+                    ProblemLog.note("connection", "Your music server refused to give its song list: ${e.message}")
             } finally {
                 _syncing.value = false
             }

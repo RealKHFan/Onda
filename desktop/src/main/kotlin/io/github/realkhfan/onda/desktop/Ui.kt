@@ -302,8 +302,8 @@ private sealed interface View {
     data object History : View
     data object Duplicates : View
     data object NoCover : View
-    /** What went wrong on Onda Server (0.1.13), to check without going to the server. */
-    data object ServerProblems : View
+    /** What went wrong on this PC, your phone and Onda Server; [only]: "Server" when opened from its settings. */
+    data class Problems(val only: String = "") : View
     /** null: your music folders. */
     data class Folder(val path: String?) : View
     data class LibraryArtist(val name: String) : View
@@ -419,7 +419,7 @@ fun OndaDesktop(state: AppState, player: Player?) {
                         View.History -> HistoryPage(ctx)
                         View.Duplicates -> DuplicatesPage(ctx, back)
                         View.NoCover -> NoCoverPage(ctx, back)
-                        View.ServerProblems -> ServerProblemsPage(ctx, back)
+                        is View.Problems -> ProblemsPage(ctx, back, v.only)
                         is View.Folder -> FolderPage(ctx, v.path, back)
                         is View.LibraryArtist -> LibraryArtistPage(ctx, v.name, back)
                         View.Search -> Search(ctx)
@@ -1277,8 +1277,7 @@ private fun Sidebar(state: AppState, top: View, go: (View) -> Unit, dialog: (Nam
         Entry(View.Search, "Search", Icons.Rounded.Search, big = true)
         Entry(View.Stats, "Your stats", Icons.Rounded.BarChart)
         Entry(View.History, "History", Icons.Rounded.History)
-        if (state.canShowProblems) Entry(View.ServerProblems, "Server problems", Icons.Rounded.ReportProblem,
-            badge = state.serverProblems.count { it.at > state.problemsSeen })
+        Entry(View.Problems(), "Problems", Icons.Rounded.ReportProblem, badge = state.newProblems)
         Row(Modifier.padding(top = 18.dp, start = if (compact) 0.dp else 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!compact) {
                 Text("Your library", color = TextDim, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -2068,10 +2067,10 @@ private fun CatalogAlbumPage(ctx: Ctx, album: RemoteAlbum, back: (() -> Unit)?) 
     }
 }
 
-/** Settings → Music server: connect (address, name, password; only a token is kept), or the connected server and its options. */
 /** Opens a page in the browser; replaced in tests. */
 internal var openPage: (String) -> Unit = { runCatching { ProcessBuilder("xdg-open", it).start() } }
 
+/** Settings → Music server: connect (address, name, password; only a token is kept), or the connected server and its options. */
 @Composable
 internal fun MusicServerSettings(state: AppState, openProblems: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
@@ -2207,7 +2206,7 @@ private fun SettingsPage(ctx: Ctx) {
             }
         }
         item { Section("Music server") }
-        item { MusicServerSettings(state) { ctx.push(View.ServerProblems) } }
+        item { MusicServerSettings(state) { ctx.push(View.Problems("Server")) } }
         item { Section("Proton Drive") }
         item { ProtonSettings(ctx) }
         item { Section("Match metadata online") }
@@ -3862,40 +3861,52 @@ private fun DuplicatesPage(ctx: Ctx, back: (() -> Unit)?) {
 }
 
 /**
- * What went wrong on Onda Server, newest first: a file it couldn't read, rename or write, Proton asking to sign in again, an error
- * or a crash. Opening the page marks them seen; Copy gives one (with its details) for a message or a bug report.
+ * What went wrong on this PC, your phone and Onda Server, newest first: failed downloads, writes and syncs, playback errors, freezes and
+ * crashes. Opening the page marks them seen; Copy gives one (with its details) for a message or a bug report.
  */
 @Composable
-private fun ServerProblemsPage(ctx: Ctx, back: (() -> Unit)?) {
+private fun ProblemsPage(ctx: Ctx, back: (() -> Unit)?, only: String = "") {
     val state = ctx.state
     val seenBefore = remember { state.problemsSeen } // new when you came: they stay marked while you're here
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var round by remember { mutableIntStateOf(0) }
     var clearing by remember { mutableStateOf(false) }
-    LaunchedEffect(round) { loading = true; failed = !state.loadProblems(); loading = false; state.seeProblems() }
-    val list = state.serverProblems
+    LaunchedEffect(round) {
+        loading = true
+        Link.askSync() // your phone's come with a sync
+        failed = state.canShowProblems && !state.loadProblems()
+        loading = false
+    }
+    val all = state.problems
+    LaunchedEffect(all, loading) { if (!loading) state.seeProblems() }
+    var from by remember { mutableStateOf(only) }
+    val filters = Subsonic.problemFilters(all)
+    val list = if (filters.none { it.first == from }) all else all.filter { from.isEmpty() || Subsonic.problemFrom(it) == from }
+    val phone = Link.phones.isNotEmpty()
     val now = remember(list, loading) { System.currentTimeMillis() }
     LazyColumn(Modifier.fillMaxSize()) {
-        item { Header("Server problems", "What went wrong on Onda Server" + if (list.isNotEmpty()) " · ${list.size}" else "", back = back) }
+        item { Header("Problems", "What went wrong on this PC" + (if (phone && state.canShowProblems) ", your phone and Onda Server" else if (phone) " and your phone"
+            else if (state.canShowProblems) " and Onda Server" else "") + " in the last 2 weeks", back = back) }
         item {
             Row(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { round++ }, enabled = !loading) { Text("Refresh") }
                 if (list.isNotEmpty()) OutlinedButton(onClick = { ctx.copy(list.joinToString("\n\n---\n\n") { Subsonic.problemText(it) }, "Problems") }) { Text("Copy all") }
-                if (list.isNotEmpty()) TextButton(onClick = { clearing = true }) { Text("Clear", color = TextDim) }
+                if (all.isNotEmpty()) TextButton(onClick = { clearing = true }) { Text("Clear", color = TextDim) }
+                filters.forEach { (f, label) -> FilterChip(from == f, { from = f }, { Text(label) }) }
             }
         }
         if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth().padding(24.dp), color = Accent, trackColor = Raised) }
         if (failed && !loading) item { Note("Onda Server can't be reached right now. What it noted before is below.") }
-        if (list.isEmpty() && !loading && !failed) item {
-            Note("No problems. Onda Server notes here what goes wrong while it works: a file it couldn't read, rename or write, Proton asking you " +
-                "to sign in again, an error, or a crash and restart.")
+        if (list.isEmpty() && !loading) item {
+            Note("No problems. What goes wrong shows here: a download, a write or a sync that failed, a song that couldn't play, a freeze or a crash.")
         }
-        items(list, key = { "${it.at}|${it.where}|${it.what}" }) { p -> ProblemRow(ctx, p, p.at > seenBefore, now) }
+        items(list, key = { "${it.from}|${it.at}|${it.where}|${it.what}" }) { p -> ProblemRow(ctx, p, p.at > seenBefore, now) }
     }
     if (clearing) AlertDialog(onDismissRequest = { clearing = false }, title = { Text("Clear the problems?") },
-        text = { Text("They're removed on Onda Server too${if (list.any { it.user != null && it.user != state.settings.server?.user }) ", also other listeners' (you're its admin)" else ""}.") },
-        confirmButton = { TextButton(onClick = { clearing = false; state.launch { if (!state.loadProblems(clear = true)) ctx.toast("Onda Server can't be reached right now") } }) { Text("Clear", color = Accent) } },
+        text = { Text("They're removed on this PC" + (if (phone) ", on your phone with the next sync" else "") + (if (state.canShowProblems) " and on Onda Server" else "") +
+            (if (all.any { it.user != null && it.user != state.settings.server?.user }) ", also other listeners' (you're its admin)" else "") + ".") },
+        confirmButton = { TextButton(onClick = { clearing = false; state.clearProblems { ctx.toast(it) } }) { Text("Clear", color = Accent) } },
         dismissButton = { TextButton(onClick = { clearing = false }) { Text("Cancel", color = TextDim) } })
 }
 
@@ -3908,7 +3919,7 @@ private fun ProblemRow(ctx: Ctx, p: Subsonic.Problem, new: Boolean, now: Long) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (new) Text("New", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(6.dp)).background(ErrorRed).padding(horizontal = 6.dp, vertical = 1.dp))
-                    Text(listOfNotNull(Subsonic.problemPlace(p.where), p.user, Subsonic.problemWhen(p.at, now), "${p.times} times".takeIf { p.times > 1 }).joinToString(" · "),
+                    Text(Subsonic.problemLine(p, now),
                         color = TextDim, fontSize = 12.sp)
                 }
                 androidx.compose.foundation.text.selection.SelectionContainer { Text(p.what, color = TextMain, modifier = Modifier.padding(top = 4.dp)) }

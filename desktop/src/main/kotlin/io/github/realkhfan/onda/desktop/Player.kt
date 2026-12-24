@@ -147,6 +147,7 @@ class Player(private val scope: CoroutineScope, audioSink: String? = null) {
                 if (b !== bin) { cancelCrossfade(); return@launch } // the next song's start failed: it just starts normally
                 if (of != loadToken) return@launch // from stopping a song you already left
                 error = "Couldn't play “${current?.title.orEmpty()}”: $message"
+                io.github.realkhfan.onda.data.ProblemLog.note("play", "“${current?.title.orEmpty()}” stopped playing: $message", "at ${positionMs / 1000} s")
                 next(auto = true, afterError = true)
             }
         })
@@ -362,16 +363,19 @@ class Player(private val scope: CoroutineScope, audioSink: String? = null) {
         // A catalog song may turn out to be a 30-second preview: its full length would show until then.
         durationMs = if (item.preview) 0 else item.durationMs
         scope.launch {
+            var why = "nothing to play was found"
             val r = try {
                 withContext(Dispatchers.IO) { resolver(item) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                why = e.message ?: e.javaClass.simpleName
                 null
             }
             if (token != loadToken) return@launch // skipped meanwhile
             if (r == null) {
                 error = "Couldn't play “${item.title}” right now."
+                io.github.realkhfan.onda.data.ProblemLog.note("play", "“${item.title}” by ${item.artist} couldn't be played", why)
                 return@launch next(auto = true, afterError = true)
             }
             fullFrom = r.fullFrom
